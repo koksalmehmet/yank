@@ -28,7 +28,10 @@ import { ServerConfigService } from '../services/server-config.service';
 
       <a class="brand" routerLink="/history" [class.desktop-only-nav]="mobileBackLabel()" aria-label="Yank">
         <yank-mark />
-        <span class="brand-name">Yank</span>
+        <span class="identity-text">
+          <span class="brand-name">Yank</span>
+          <span class="brand-word">Trail</span>
+        </span>
       </a>
 
       <ng-content select="[slot-search]" />
@@ -78,7 +81,7 @@ import { ServerConfigService } from '../services/server-config.service';
     @if (clips.pendingDeletes().length > 0) {
       <div class="undo-bar" role="status" aria-live="polite">
         <span class="undo-text">{{ undoDeleteLabel() }}</span>
-        <button type="button" class="btn primary compact" (click)="undoPendingDeletes()">Undo</button>
+        <button type="button" class="btn primary" (click)="undoPendingDeletes()">Undo</button>
       </div>
     }
 

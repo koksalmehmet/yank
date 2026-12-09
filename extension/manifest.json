@@ -4,6 +4,12 @@
   "version": "1.0.0",
   "description": "Save a page, a link or the selected text to your Yank.",
   "minimum_chrome_version": "133",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
   "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*", "http://[::1]/*"],
   "background": {
@@ -11,7 +17,11 @@
     "scripts": ["seal.js", "page-text.js", "background.js"]
   },
   "action": {
-    "default_title": "Save to Yank"
+    "default_title": "Save to Yank",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
   },
   "options_ui": {
     "page": "options.html",

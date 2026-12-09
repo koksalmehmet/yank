@@ -5,14 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Yank: everything you copied, on every device</title>
 <meta name="description" content="One key on your computer. One tap on your phone. End-to-end encrypted clipboard history for Mac, iPhone, Windows, Linux, Android and the web.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/web-favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="img/web-apple-touch-180.png">
 <link rel="stylesheet" href="site.css">
 <script src="site.js" defer></script>
 </head>
 <body>
 <header class="nav">
-  <a class="brand" href="./" aria-label="Yank home"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="var(--text-2)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.75 7H16a2.75 2.75 0 0 1 2.75 2.75V16A2.75 2.75 0 0 1 16 18.75H9.75A2.75 2.75 0 0 1 7 16v-1.25" /><rect x="1.25" y="1.25" width="12" height="12" rx="3" /><path d="M10 10 4.75 4.75m0 0h4m-4 0v4" stroke="var(--focus)" stroke-width="2" /></svg>Yank</a>
+  <a class="brand" href="./" aria-label="Yank home"><span class="tile" aria-hidden="true"></span><span class="identity-text"><span class="brand-name">Yank</span><span class="brand-word">Trail</span></span></a>
   <nav aria-label="Site">
     <a href="https://github.com/koksalmehmet/yank/blob/main/PRIVACY.md">Privacy</a>
     <a href="https://github.com/koksalmehmet/yank/blob/main/server/README.md">Self-hosting</a>
@@ -44,7 +46,7 @@
   <div class="shot">
     <picture>
       <source media="(max-width: 720px)" srcset="img/panel-narrow.png" width="343" height="300">
-      <img src="img/panel.png" width="880" height="544" alt="The Yank panel listing recent clips, with a link selected and ready to paste.">
+      <img src="img/panel.png" width="880" height="550" alt="The Yank panel listing recent clips, with a link selected and ready to paste.">
     </picture>
   </div>
 </main>

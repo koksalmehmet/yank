@@ -4,6 +4,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY angular.json tsconfig.json tsconfig.app.json ./
 COPY src ./src
+COPY public ./public
 RUN npx ng build
 
 FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0

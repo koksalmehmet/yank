@@ -126,11 +126,11 @@ interface SavedSection {
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
         <aside class="list-pane" aria-label="Saved">
           <div class="list-tools">
-            <button type="button" class="btn primary compact" (click)="openDraft()">New note</button>
+            <button type="button" class="btn primary" (click)="openDraft()">New note</button>
             <div class="menu-wrap">
               <button
                 type="button"
-                class="btn compact"
+                class="btn"
                 aria-label="More"
                 aria-haspopup="menu"
                 [attr.aria-expanded]="addMenuOpen()"
@@ -176,7 +176,7 @@ interface SavedSection {
             @if (store.error(); as err) {
               <div class="list-state list-state-column" role="alert">
                 <p class="error-text">{{ err }}</p>
-                <button type="button" class="btn compact" (click)="store.refresh()">Retry</button>
+                <button type="button" class="btn" (click)="store.refresh()">Retry</button>
               </div>
             }
             @if (clips.syncError(); as err) {
@@ -270,7 +270,7 @@ interface SavedSection {
               </p>
               <h2 #previewHeading tabindex="-1">{{ row.name }}</h2>
               <div class="actions">
-                <button type="button" class="btn primary" (click)="copyRow(row)">
+                <button type="button" class="btn hl" (click)="copyRow(row)">
                   <yank-icon name="copy" />
                   {{ copiedKey() === row.key ? 'Copied' : 'Copy' }}
                 </button>
@@ -286,7 +286,7 @@ interface SavedSection {
             </div>
 
             <div class="mobile-actions">
-              <button type="button" class="btn primary" (click)="copyRow(row)">
+              <button type="button" class="btn hl" (click)="copyRow(row)">
                 {{ copiedKey() === row.key ? 'Copied' : 'Copy' }}
               </button>
             </div>

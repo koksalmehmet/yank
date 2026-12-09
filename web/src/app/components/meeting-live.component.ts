@@ -19,7 +19,7 @@ const SPEAKER_NAMES: Readonly<Record<string, string>> = { S1: 'You', S2: 'Them' 
     </div>
     @if (meetings.phase() === 'unsaved') {
       <p class="error-text" role="alert">{{ meetings.notice() }}</p>
-      <button type="button" class="btn primary compact" (click)="retry()">Try again</button>
+      <button type="button" class="btn primary" (click)="retry()">Try again</button>
     }
     @if (meetings.error(); as message) {
       <p class="error-text" role="alert">{{ message }}</p>

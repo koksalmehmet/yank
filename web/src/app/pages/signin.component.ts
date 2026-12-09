@@ -45,7 +45,10 @@ function buildProviderDiff(
       <main class="auth-panel" aria-label="Sign in">
         <div class="brand-lockup">
           <yank-mark />
-          <h1 class="brand-name">Yank</h1>
+          <div class="identity-text">
+            <h1 class="brand-name">Yank</h1>
+            <span class="brand-word">Trail</span>
+          </div>
           @if (!editingServer() && !serverConfig.pendingSwitch() && serverHost()) {
             <span class="server-bar">
               <span class="server-host" [title]="serverOrigin() ?? ''">{{ serverHost() }}</span>
