@@ -3,17 +3,13 @@
 
 package com.thepatientzero.yank.ui.speech
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,16 +23,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.thepatientzero.yank.sync.SyncDeviceEntry
+import com.thepatientzero.yank.ui.components.YankChoiceRow
 import com.thepatientzero.yank.ui.theme.LocalYankColors
-import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
@@ -66,8 +59,7 @@ fun TypeOnChooser(
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
             text = "Type on",
-            fontSize = YankType.body,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s3),
         )
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
@@ -95,7 +87,7 @@ fun TypeOnSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = YankRadius.sheet, topEnd = YankRadius.sheet),
+        shape = RoundedCornerShape(topStart = YankRadius.block, topEnd = YankRadius.block),
     ) {
         TypeOnChooser(
             computers = computers,
@@ -110,20 +102,17 @@ fun TypeOnSheet(
 @Composable
 private fun TypeOnRow(icon: ImageVector, name: String, selected: Boolean, onClick: () -> Unit) {
     val colors = LocalYankColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = YankControlTarget.touch)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = YankSpace.s4),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(YankSpace.s4),
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = colors.text2, modifier = Modifier.size(ROW_ICON))
+    YankChoiceRow(selected = selected, onClick = onClick) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) colors.ink else colors.text2,
+            modifier = Modifier.size(ROW_ICON),
+        )
         Text(text = name, fontSize = YankType.body, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Box(modifier = Modifier.size(ROW_ICON)) {
             if (selected) {
-                Icon(imageVector = Icons.Outlined.Check, contentDescription = "In use", tint = colors.accentText, modifier = Modifier.size(ROW_ICON))
+                Icon(imageVector = Icons.Outlined.Check, contentDescription = "In use", modifier = Modifier.size(ROW_ICON))
             }
         }
     }

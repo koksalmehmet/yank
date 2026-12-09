@@ -34,12 +34,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -65,7 +63,9 @@ import com.thepatientzero.yank.speech.TranscriptSegment
 import com.thepatientzero.yank.ui.components.GroupCard
 import com.thepatientzero.yank.ui.components.GroupRow
 import com.thepatientzero.yank.ui.components.GroupTitle
+import com.thepatientzero.yank.ui.components.YankButton
 import com.thepatientzero.yank.ui.components.YankField
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
@@ -115,7 +115,7 @@ fun MeetingsScreen(
     }
 
     val recording = state as? MeetingState.Recording
-    Column(modifier = Modifier.fillMaxSize().background(colors.group).statusBarsPadding()) {
+    Column(modifier = Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().height(TOP_BAR_HEIGHT).padding(horizontal = YankSpace.s2),
             verticalAlignment = Alignment.CenterVertically,
@@ -126,7 +126,7 @@ fun MeetingsScreen(
             Text(
                 text = recording?.name ?: "Meetings",
                 fontSize = YankType.body,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 textAlign = if (recording == null) TextAlign.Center else TextAlign.Start,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -142,10 +142,10 @@ fun MeetingsScreen(
                 MeetingState.Idle -> {
                     if (!ready) {
                         Hint("To record, allow the microphone and get a speech model under Dictation.")
-                        TextButton(
+                        YankSecondaryButton(
                             onClick = onOpenDictation,
                             modifier = Modifier.padding(horizontal = YankSpace.s3),
-                        ) { Text("Open Dictation", color = colors.accentText) }
+                        ) { Text("Open Dictation", color = colors.text) }
                     }
                     Column(modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s2)) {
                         YankField(
@@ -167,7 +167,7 @@ fun MeetingsScreen(
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth().padding(YankSpace.s4)) {
-                        Button(onClick = ::startRecording, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("Record a meeting") }
+                        YankButton(onClick = ::startRecording, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("Record a meeting") }
                     }
                     Hint(
                         "The audio stays on this phone until you delete it. Only the written transcript is saved and synced. " +
@@ -178,7 +178,7 @@ fun MeetingsScreen(
                     Text(
                         text = "Writing down ${current.name}",
                         fontSize = YankType.body,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s3),
                     )
                     LinearProgressIndicator(
@@ -190,9 +190,9 @@ fun MeetingsScreen(
                 is MeetingState.Saved -> {
                     Hint("Saved. You find it under Saved, with its transcript.")
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = YankSpace.s4)) {
-                        Button(onClick = { recorder.acknowledge(); onOpenSaved(current.itemId) }) { Text("Open it") }
+                        YankButton(onClick = { recorder.acknowledge(); onOpenSaved(current.itemId) }) { Text("Open it") }
                         Spacer(modifier = Modifier.width(YankSpace.s2))
-                        TextButton(onClick = recorder::acknowledge) { Text("Done") }
+                        YankSecondaryButton(onClick = recorder::acknowledge) { Text("Done") }
                     }
                 }
                 is MeetingState.Failed -> {
@@ -202,7 +202,7 @@ fun MeetingsScreen(
                         color = colors.bad,
                         modifier = Modifier.padding(YankSpace.s4),
                     )
-                    TextButton(onClick = recorder::acknowledge, modifier = Modifier.padding(horizontal = YankSpace.s3)) { Text("OK") }
+                    YankSecondaryButton(onClick = recorder::acknowledge, modifier = Modifier.padding(horizontal = YankSpace.s3)) { Text("OK") }
                 }
             }
             if (unfinished.isNotEmpty() && state !is MeetingState.Processing) {
@@ -231,12 +231,12 @@ fun MeetingsScreen(
             title = { Text("Throw this recording away?") },
             text = { Text("The audio is deleted and nothing is written down.") },
             confirmButton = {
-                TextButton(onClick = {
+                YankSecondaryButton(onClick = {
                     confirmDiscard = false
                     recorder.discardRecording()
                 }) { Text("Discard recording", color = colors.bad) }
             },
-            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Cancel") } },
+            dismissButton = { YankSecondaryButton(onClick = { confirmDiscard = false }) { Text("Cancel") } },
         )
     }
 }
@@ -272,12 +272,12 @@ private fun ColumnScope.RecordingBody(recording: MeetingState.Recording, onStop:
         modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(YankSpace.s4),
         verticalArrangement = Arrangement.spacedBy(YankSpace.s2),
     ) {
-        Button(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
+        YankButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(STOP_ICON))
             Spacer(modifier = Modifier.width(YankSpace.s2))
             Text("Stop and write notes")
         }
-        TextButton(onClick = onDiscard, modifier = Modifier.fillMaxWidth()) { Text("Discard", color = colors.bad) }
+        YankSecondaryButton(onClick = onDiscard, modifier = Modifier.fillMaxWidth()) { Text("Discard", color = colors.bad) }
     }
 }
 
@@ -299,8 +299,8 @@ private fun UnfinishedRow(recording: UnfinishedRecording, divider: Boolean, read
         divider = divider,
         trailing = {
             Row {
-                TextButton(onClick = onFinish, enabled = ready) { Text("Write it down") }
-                TextButton(onClick = onDiscard) { Text("Delete") }
+                YankSecondaryButton(onClick = onFinish, enabled = ready) { Text("Write it down") }
+                YankSecondaryButton(onClick = onDiscard) { Text("Delete") }
             }
         },
     )

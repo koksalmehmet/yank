@@ -65,7 +65,7 @@ fun RecoveryKeyScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.background)
             .imePadding(),
     ) {
         FormTopBar(title = "Use recovery key", onClose = onClose)
@@ -159,7 +159,7 @@ fun ConnectServerScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.background)
             .imePadding(),
     ) {
         FormTopBar(title = "Connect to your Yank server", onClose = onClose)

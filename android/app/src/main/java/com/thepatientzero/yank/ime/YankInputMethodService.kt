@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,10 +40,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
-import androidx.compose.material.icons.outlined.Keyboard
-import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Abc
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -80,6 +78,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -104,8 +103,8 @@ import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetExpansion
 import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
-import com.thepatientzero.yank.ime.typing.TypingController
 import com.thepatientzero.yank.ime.typing.CLIP_TAB_LABELS
+import com.thepatientzero.yank.ime.typing.TypingController
 import com.thepatientzero.yank.ime.typing.TypingKeyboardPanel
 import com.thepatientzero.yank.ime.typing.TypingLanguage
 import com.thepatientzero.yank.ime.typing.TypingLanguages
@@ -113,10 +112,15 @@ import com.thepatientzero.yank.ime.typing.TypingLexicon
 import com.thepatientzero.yank.speech.DictationSession
 import com.thepatientzero.yank.sync.SyncDeviceEntry
 import com.thepatientzero.yank.sync.SyncUiState
+import com.thepatientzero.yank.ui.components.YankAppTile
+import com.thepatientzero.yank.ui.components.YankButton
+import com.thepatientzero.yank.ui.components.YankKeyCap
+import com.thepatientzero.yank.ui.components.YankKeyboardBar
 import com.thepatientzero.yank.ui.components.YankSegmented
 import com.thepatientzero.yank.ui.speech.typeOnComputers
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankHairline
 import com.thepatientzero.yank.ui.theme.YankHaptic
 import com.thepatientzero.yank.ui.theme.YankMotion
@@ -125,6 +129,8 @@ import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
 import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
+import com.thepatientzero.yank.ui.theme.yankCardShadow
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -135,7 +141,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 
 private const val IME_TAG = "YankIme"
 
@@ -630,15 +635,13 @@ class YankInputMethodService :
 
 private const val RECENT_TAB = 0
 private const val SAVED_TAB = 1
-private val KEYBOARD_TOP = 6.dp
-private val KEYBOARD_LIST_HEIGHT = 226.dp
-private val KEYBOARD_ROW_HEIGHT = 44.dp
-private val KEYBOARD_EDGE = 8.dp
-private val KEY_HEIGHT = 42.dp
-private val KEY_MIN_WIDTH = 44.dp
+private val KEYBOARD_LIST_HEIGHT = YankControlTarget.keyboardRow * 5
+private val KEYBOARD_EDGE = YankSpace.s2
+private val KEY_MIN_WIDTH = 50.dp
+private val TYPING_KEY_WIDTH = 60.dp
+private val RETURN_KEY_WIDTH = 88.dp
 private val KEY_ICON = 20.dp
-private val KEY_HORIZONTAL_PADDING = 12.dp
-private val ROW_GAP = 10.dp
+private val ROW_META_WIDTH = 148.dp
 private val KEY_GAP = 6.dp
 
 private sealed interface KeyboardItem {
@@ -731,7 +734,7 @@ private fun YankKeyboardContent(
             .fillMaxWidth()
             .background(colors.keyboardBackground)
             .navigationBarsPadding()
-            .padding(top = KEYBOARD_TOP),
+            .padding(top = KEYBOARD_EDGE),
     ) {
         if (flashedKey != null) {
             Box(
@@ -763,31 +766,35 @@ private fun YankKeyboardContent(
                 Text(
                     text = "Open Yank to unlock",
                     fontSize = YankType.body,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                 )
                 Spacer(modifier = Modifier.height(YankSpace.s3))
-                Button(onClick = onOpenYankToUnlock) {
+                YankButton(onClick = onOpenYankToUnlock) {
                     Text(text = "Open Yank")
                 }
             }
         } else {
-            YankSegmented(
-                options = CLIP_TAB_LABELS,
-                selectedIndex = tab,
-                onSelect = {
-                    tab = it
-                    statusError = null
-                    performYankHaptic(view, YankHaptic.TAP)
-                },
-                modifier = Modifier.padding(start = KEYBOARD_EDGE, end = KEYBOARD_EDGE, bottom = KEYBOARD_TOP),
-            )
+            YankKeyboardBar(modifier = Modifier.padding(start = KEYBOARD_EDGE, end = KEYBOARD_EDGE, bottom = KEYBOARD_EDGE)) {
+                YankAppTile(small = true)
+                YankSegmented(
+                    options = CLIP_TAB_LABELS,
+                    selectedIndex = tab,
+                    onSelect = {
+                        tab = it
+                        statusError = null
+                        performYankHaptic(view, YankHaptic.TAP)
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = KEYBOARD_EDGE)
                     .height(KEYBOARD_LIST_HEIGHT)
-                    .clip(RoundedCornerShape(YankRadius.keyboardList))
-                    .background(MaterialTheme.colorScheme.surface),
+                    .yankCardShadow()
+                    .clip(RoundedCornerShape(YankRadius.card))
+                    .background(colors.card),
             ) {
                 if (items.isEmpty()) {
                     KeyboardEmptyHint(
@@ -840,7 +847,7 @@ private fun YankKeyboardContent(
                 val errorText = statusError
                 if (errorText != null) {
                     Surface(
-                        shape = RoundedCornerShape(YankRadius.row),
+                        shape = RoundedCornerShape(YankRadius.inset),
                         color = MaterialTheme.colorScheme.inverseSurface,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -850,7 +857,7 @@ private fun YankKeyboardContent(
                         Text(
                             text = errorText,
                             fontSize = YankType.meta,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.inverseOnSurface,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = YankSpace.s3, vertical = YankSpace.s2),
@@ -868,7 +875,7 @@ private fun YankKeyboardContent(
             horizontalArrangement = Arrangement.spacedBy(KEY_GAP),
         ) {
             KeyCapButton(
-                icon = Icons.Outlined.Keyboard,
+                icon = Icons.Outlined.Language,
                 contentDescription = "Switch keyboard",
                 onClick = {
                     performYankHaptic(view, YankHaptic.TAP)
@@ -876,7 +883,8 @@ private fun YankKeyboardContent(
                 },
             )
             KeyCapButton(
-                icon = Icons.Outlined.TextFields,
+                icon = Icons.Outlined.Abc,
+                minWidth = TYPING_KEY_WIDTH,
                 contentDescription = "Typing keys",
                 onClick = {
                     performYankHaptic(view, YankHaptic.TAP)
@@ -892,6 +900,7 @@ private fun YankKeyboardContent(
             )
             KeyCapButton(
                 icon = Icons.AutoMirrored.Outlined.KeyboardReturn,
+                minWidth = RETURN_KEY_WIDTH,
                 contentDescription = "Enter",
                 onClick = {
                     performYankHaptic(view, YankHaptic.TAP)
@@ -932,28 +941,29 @@ private fun KeyboardRow(
     val reduceMotion = LocalReduceMotion.current
     val colors = LocalYankColors.current
     val background by animateColorAsState(
-        targetValue = if (flashed) colors.accentSoft else Color.Transparent,
+        targetValue = if (flashed) colors.tint else Color.Transparent,
         animationSpec = if (reduceMotion) snap() else tween(durationMillis = YankMotion.QUICK_MS),
         label = "rowFlash",
     )
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .height(YankControlTarget.keyboardRow)
             .background(background)
             .clickable(onClick = onClick),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(KEYBOARD_ROW_HEIGHT)
-                .padding(horizontal = KEY_HORIZONTAL_PADDING),
+                .weight(1f)
+                .padding(horizontal = YankSpace.s4),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ROW_GAP),
+            horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
         ) {
             Text(
                 text = title,
-                fontSize = if (titleMono) YankType.code else YankType.body,
-                fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.SansSerif,
+                style = MaterialTheme.typography.bodyLarge,
+                fontFamily = if (titleMono) FontFamily.Monospace else null,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -961,15 +971,17 @@ private fun KeyboardRow(
             if (trailing.isNotEmpty()) {
                 Text(
                     text = trailing,
-                    fontSize = YankType.meta,
-                    fontFamily = if (trailingMono) FontFamily.Monospace else FontFamily.SansSerif,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = if (trailingMono) FontFamily.Monospace else null,
                     color = colors.text2,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = ROW_META_WIDTH),
                 )
             }
         }
         if (showDivider) {
-            HorizontalDivider(thickness = YankHairline.width, color = colors.line)
+            HorizontalDivider(thickness = YankHairline.width, color = colors.divider)
         }
     }
 }
@@ -978,12 +990,12 @@ private fun KeyboardRow(
 private fun KeyCapButton(
     icon: ImageVector,
     contentDescription: String,
+    minWidth: Dp = KEY_MIN_WIDTH,
     repeatOnHold: Boolean = false,
     onClick: () -> Unit,
 ) {
     val view = LocalView.current
     val reduceMotion = LocalReduceMotion.current
-    val colors = LocalYankColors.current
     val scope = rememberCoroutineScope()
     var pressed by remember { mutableStateOf(false) }
 
@@ -1032,24 +1044,20 @@ private fun KeyCapButton(
             .clickable(onClick = onClick)
     }
 
-    Surface(
-        shape = RoundedCornerShape(YankRadius.keyboardKey),
-        color = colors.keyboardKey,
+    YankKeyCap(
         modifier = Modifier
             .graphicsLayer { alpha = if (pressed && !reduceMotion) PRESSED_KEY_ALPHA else 1f }
             .then(interactionModifier),
     ) {
         Box(
             modifier = Modifier
-                .heightIn(min = KEY_HEIGHT)
-                .widthIn(min = KEY_MIN_WIDTH)
-                .padding(horizontal = KEY_HORIZONTAL_PADDING),
+                .height(YankControlTarget.keyboardRow)
+                .widthIn(min = minWidth),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = if (repeatOnHold) null else contentDescription,
-                tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(KEY_ICON),
             )
         }

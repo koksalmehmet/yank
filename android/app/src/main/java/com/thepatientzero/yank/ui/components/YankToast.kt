@@ -86,7 +86,7 @@ fun YankToast(
                 Text(
                     text = label,
                     fontSize = YankType.body,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }

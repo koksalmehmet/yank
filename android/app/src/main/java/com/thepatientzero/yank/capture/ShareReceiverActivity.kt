@@ -28,13 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -53,6 +49,8 @@ import com.thepatientzero.yank.data.LinkCleaner
 import com.thepatientzero.yank.data.PageFetcher
 import com.thepatientzero.yank.data.SaveFileResult
 import com.thepatientzero.yank.data.SavedRecord
+import com.thepatientzero.yank.ui.components.YankButton
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
@@ -89,7 +87,7 @@ class ShareReceiverActivity : ComponentActivity() {
                         title = { Text(failureTitle) },
                         text = { Text(message) },
                         confirmButton = {
-                            TextButton(onClick = { finish() }) {
+                            YankSecondaryButton(onClick = { finish() }) {
                                 Text("Close")
                             }
                         },
@@ -205,7 +203,6 @@ private const val SHEET_DISMISS_MS = 5_000L
 private const val SCRIM_ALPHA = 0.2f
 private val CHECK_BADGE = 28.dp
 private val CHECK_ICON = 16.dp
-private val SHEET_BUTTON = 48.dp
 
 @Composable
 private fun SavedSheet(
@@ -228,7 +225,7 @@ private fun SavedSheet(
                 .clickable(onClick = onDone),
         )
         Surface(
-            shape = RoundedCornerShape(topStart = YankRadius.sheet, topEnd = YankRadius.sheet),
+            shape = RoundedCornerShape(topStart = YankRadius.block, topEnd = YankRadius.block),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -247,20 +244,19 @@ private fun SavedSheet(
                         modifier = Modifier
                             .size(CHECK_BADGE)
                             .clip(CircleShape)
-                            .background(colors.ok),
+                            .background(colors.success),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Check,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = colors.onSuccess,
                             modifier = Modifier.size(CHECK_ICON),
                         )
                     }
                     Text(
                         text = heading,
-                        fontSize = YankType.body,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
                     )
                 }
                 Text(
@@ -273,26 +269,12 @@ private fun SavedSheet(
                 )
                 Spacer(modifier = Modifier.height(YankSpace.s5))
                 Row(horizontalArrangement = Arrangement.spacedBy(YankSpace.s2)) {
-                    if (canUndo) Button(
-                        onClick = onUndo,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.field,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(SHEET_BUTTON),
-                    ) {
-                        Text("Undo")
+                    if (canUndo) {
+                        YankSecondaryButton(onClick = onUndo, modifier = Modifier.weight(1f)) {
+                            Text("Undo")
+                        }
                     }
-                    Button(
-                        onClick = onDone,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(SHEET_BUTTON),
-                    ) {
+                    YankButton(onClick = onDone, modifier = Modifier.weight(1f)) {
                         Text("Done")
                     }
                 }

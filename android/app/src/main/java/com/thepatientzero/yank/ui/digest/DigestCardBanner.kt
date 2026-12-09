@@ -28,6 +28,7 @@ import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
+import com.thepatientzero.yank.ui.theme.yankCardShadow
 
 private const val MAX_LINES = 3
 
@@ -45,8 +46,9 @@ fun DigestCardBanner(card: DigestCard, onOpen: () -> Unit, onDismiss: () -> Unit
             .fillMaxWidth()
             .padding(horizontal = YankSpace.s4)
             .padding(top = YankSpace.s3)
-            .clip(RoundedCornerShape(YankRadius.group))
-            .background(colors.group)
+            .yankCardShadow()
+            .clip(RoundedCornerShape(YankRadius.card))
+            .background(colors.card)
             .clickable(onClick = onOpen)
             .padding(start = YankSpace.s4),
         verticalAlignment = Alignment.CenterVertically,
@@ -55,7 +57,7 @@ fun DigestCardBanner(card: DigestCard, onOpen: () -> Unit, onDismiss: () -> Unit
             modifier = Modifier.weight(1f).padding(vertical = YankSpace.s3),
             verticalArrangement = Arrangement.spacedBy(YankSpace.s1),
         ) {
-            Text(text = "This morning", fontSize = YankType.meta, fontWeight = FontWeight.SemiBold, color = colors.text2)
+            Text(text = "This morning", fontSize = YankType.meta, fontWeight = FontWeight.Bold, color = colors.text2)
             for (line in lines) {
                 Row(horizontalArrangement = Arrangement.spacedBy(YankSpace.s3)) {
                     Text(text = line.title, fontSize = YankType.body, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

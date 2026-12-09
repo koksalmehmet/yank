@@ -39,7 +39,6 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -47,9 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,7 +58,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -77,20 +72,22 @@ import com.thepatientzero.yank.data.SavedItemEntity
 import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SavedRepository
 import com.thepatientzero.yank.data.SavedRowWords
-import com.thepatientzero.yank.data.SavedTodo
 import com.thepatientzero.yank.speech.MeetingTranscript
 import com.thepatientzero.yank.speech.ReadAloud
 import com.thepatientzero.yank.speech.ReadAloudState
 import com.thepatientzero.yank.sync.SyncEngine
+import com.thepatientzero.yank.ui.components.YankButton
 import com.thepatientzero.yank.ui.components.YankField
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
+import com.thepatientzero.yank.ui.components.YankTextField
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Date
-import java.util.Locale
 
 /** The route argument that means "a note that does not exist yet". */
 const val NEW_NOTE_ID = "new"
@@ -145,7 +142,7 @@ private fun ScreenFrame(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
         Row(
@@ -162,8 +159,7 @@ private fun ScreenFrame(
             }
             Text(
                 text = title,
-                fontSize = YankType.body,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -205,8 +201,8 @@ private fun TextInputDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { YankField(label = label, value = value, onValueChange = { value = it }) },
-        confirmButton = { TextButton(onClick = { onConfirm(value) }) { Text(confirmLabel) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { YankSecondaryButton(onClick = { onConfirm(value) }) { Text(confirmLabel) } },
+        dismissButton = { YankSecondaryButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
@@ -216,8 +212,8 @@ private fun ConfirmDeleteDialog(what: String, onDismiss: () -> Unit, onConfirm: 
         onDismissRequest = onDismiss,
         title = { Text("Delete $what?") },
         text = { Text("It is removed from every device you have connected.") },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("Delete") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { YankSecondaryButton(onClick = onConfirm) { Text("Delete") } },
+        dismissButton = { YankSecondaryButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
@@ -297,7 +293,7 @@ private fun SectionLabel(text: String) {
     Text(
         text = text,
         fontSize = YankType.meta,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.Bold,
         color = LocalYankColors.current.text2,
         modifier = Modifier.padding(top = YankSpace.s4, bottom = YankSpace.s1),
     )
@@ -307,8 +303,8 @@ private fun SectionLabel(text: String) {
 private fun ActionRow(vararg actions: Pair<String, () -> Unit>) {
     Row(horizontalArrangement = Arrangement.spacedBy(YankSpace.s2), modifier = Modifier.padding(top = YankSpace.s3)) {
         for ((label, onClick) in actions) {
-            TextButton(onClick = onClick) {
-                Text(label, fontSize = YankType.body, fontWeight = FontWeight.SemiBold, color = LocalYankColors.current.accentText)
+            YankSecondaryButton(onClick = onClick) {
+                Text(label, fontSize = YankType.body, fontWeight = FontWeight.Bold, color = LocalYankColors.current.text)
             }
         }
     }
@@ -385,16 +381,10 @@ private fun NoteScreen(item: SavedItemEntity?, saved: SavedRepository, onBack: (
 
     ScreenFrame(title = current?.name ?: "New note", onBack = ::leave, menu = menu) {
         Column(modifier = Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
-            TextField(
+            YankTextField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = { Text("Write a note", color = LocalYankColors.current.text2) },
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
+                placeholder = "Write a note",
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             (readState as? ReadAloudState.Failed)?.let {
@@ -531,13 +521,13 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
                     .padding(horizontal = YankSpace.s4),
             ) {
                 record?.title?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, fontSize = YankType.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = YankSpace.s3))
+                    Text(it, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = YankSpace.s3))
                 }
                 address?.let { url ->
                     Text(
                         text = url,
                         fontSize = YankType.meta,
-                        color = LocalYankColors.current.accentText,
+                        color = LocalYankColors.current.text,
                         textDecoration = TextDecoration.Underline,
                         modifier = Modifier.padding(vertical = YankSpace.s2).clickable { openAddress(context, url) },
                     )
@@ -587,7 +577,7 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
             title = { Text("Ask about this") },
             text = { YankField(label = "Question", value = question, onValueChange = { question = it }) },
             confirmButton = {
-                TextButton(
+                YankSecondaryButton(
                     enabled = question.isNotBlank() && !text.isNullOrBlank(),
                     onClick = {
                         asking = false
@@ -595,7 +585,7 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
                     },
                 ) { Text("Ask") }
             },
-            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+            dismissButton = { YankSecondaryButton(onClick = { asking = false }) { Text("Cancel") } },
         )
     }
 }
@@ -622,7 +612,7 @@ private fun ReaderFooter(
         failure?.let { Text(it, fontSize = YankType.meta, color = colors.bad) }
         if (resumes) Text("Opens where you left off", fontSize = YankType.meta, color = colors.text2)
         Row(horizontalArrangement = Arrangement.spacedBy(YankSpace.s2), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onReadAloud) {
+            YankButton(onClick = onReadAloud) {
                 Icon(
                     imageVector = if (reading) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.VolumeUp,
                     contentDescription = null,
@@ -632,11 +622,11 @@ private fun ReaderFooter(
                 Text(if (reading) "Stop" else "Read aloud")
             }
             if (canUseAi) {
-                TextButton(onClick = onSummarise, enabled = working == null) {
-                    Text(if (working == AiAction.SUMMARISE) "Summarising…" else "Summarise", color = colors.accentText)
+                YankSecondaryButton(onClick = onSummarise, enabled = working == null) {
+                    Text(if (working == AiAction.SUMMARISE) "Summarising…" else "Summarise")
                 }
-                TextButton(onClick = onAsk, enabled = working == null) {
-                    Text(if (working == AiAction.ASK) "Asking…" else "Ask", color = colors.accentText)
+                YankSecondaryButton(onClick = onAsk, enabled = working == null) {
+                    Text(if (working == AiAction.ASK) "Asking…" else "Ask")
                 }
             }
         }
@@ -714,7 +704,7 @@ private fun FileScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = YankSpace.s4),
         ) {
             val colors = LocalYankColors.current
-            Text(record?.fileName ?: item.name, fontSize = YankType.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = YankSpace.s3))
+            Text(record?.fileName ?: item.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = YankSpace.s3))
             record?.size?.let {
                 Text(Formatter.formatShortFileSize(context, it), fontSize = YankType.meta, color = colors.text2)
             }
@@ -843,13 +833,13 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
             title = { Text("Delete the audio?") },
             text = { Text("The transcript stays. The recording cannot be brought back.") },
             confirmButton = {
-                TextButton(onClick = {
+                YankSecondaryButton(onClick = {
                     confirmAudioDelete = false
                     meetings.deleteAudio(item.id)
                     audioOnPhone = false
                 }) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { confirmAudioDelete = false }) { Text("Cancel") } },
+            dismissButton = { YankSecondaryButton(onClick = { confirmAudioDelete = false }) { Text("Cancel") } },
         )
     }
 }

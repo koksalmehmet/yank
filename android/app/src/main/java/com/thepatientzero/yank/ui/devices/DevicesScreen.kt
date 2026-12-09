@@ -28,7 +28,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +49,7 @@ import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.GroupCard
 import com.thepatientzero.yank.ui.components.GroupRow
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.components.YankToast
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
@@ -115,7 +115,7 @@ fun DevicesScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.group),
+            .background(colors.canvas),
     ) {
         Column(
             modifier = Modifier
@@ -136,17 +136,16 @@ fun DevicesScreen(
                 }
                 Text(
                     text = "Devices",
-                    fontSize = YankType.body,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleMedium,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onAddDevice) {
+                YankSecondaryButton(onClick = onAddDevice) {
                     Text(
                         text = "Add device",
                         fontSize = YankType.body,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.accentText,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.text,
                     )
                 }
             }
@@ -291,7 +290,7 @@ fun DevicesScreen(
                 Text(lines.joinToString(" "))
             },
             confirmButton = {
-                TextButton(
+                YankSecondaryButton(
                     onClick = {
                         deviceToRemove = null
                         scope.launch {
@@ -320,7 +319,7 @@ fun DevicesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deviceToRemove = null }) {
+                YankSecondaryButton(onClick = { deviceToRemove = null }) {
                     Text("Cancel")
                 }
             },
@@ -336,7 +335,7 @@ fun DevicesScreen(
                 Text(if (firstSeparateKey) "Your devices keep working. Yank shows the new key once." else "The old one stops working.")
             },
             confirmButton = {
-                TextButton(
+                YankSecondaryButton(
                     onClick = {
                         showNewRecoveryKey = false
                         scope.launch {
@@ -357,7 +356,7 @@ fun DevicesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showNewRecoveryKey = false }) {
+                YankSecondaryButton(onClick = { showNewRecoveryKey = false }) {
                     Text("Cancel")
                 }
             },
@@ -375,7 +374,7 @@ fun DevicesScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                YankSecondaryButton(
                     onClick = {
                         showTurnOffSync = false
                         scope.launch {
@@ -395,7 +394,7 @@ fun DevicesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showTurnOffSync = false }) {
+                YankSecondaryButton(onClick = { showTurnOffSync = false }) {
                     Text("Cancel")
                 }
             },

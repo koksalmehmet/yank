@@ -24,12 +24,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.thepatientzero.yank.speech.DictationSession
@@ -51,7 +48,9 @@ import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.GroupCard
 import com.thepatientzero.yank.ui.components.GroupRow
+import com.thepatientzero.yank.ui.components.YankButton
 import com.thepatientzero.yank.ui.components.YankField
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
@@ -96,7 +95,7 @@ fun TypeOnScreen(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(colors.group).statusBarsPadding()) {
+    Column(modifier = Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().height(TOP_BAR_HEIGHT).padding(horizontal = YankSpace.s2),
             verticalAlignment = Alignment.CenterVertically,
@@ -109,8 +108,7 @@ fun TypeOnScreen(
             }
             Text(
                 text = "Type on a computer",
-                fontSize = YankType.body,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f),
             )
@@ -142,9 +140,9 @@ fun TypeOnScreen(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = YankSpace.s4, vertical = YankSpace.s3),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = { heard = ""; status = null }, enabled = heard.isNotEmpty()) { Text("Clear") }
+                        YankSecondaryButton(onClick = { heard = ""; status = null }, enabled = heard.isNotEmpty()) { Text("Clear") }
                         Spacer(modifier = Modifier.weight(1f))
-                        Button(
+                        YankButton(
                             enabled = heard.isNotBlank() && chosen != null,
                             onClick = {
                                 val target = chosen ?: return@Button
@@ -212,7 +210,7 @@ private fun TalkKey(session: DictationSession) {
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Surface(
             shape = CircleShape,
-            color = if (listening) colors.accent else colors.field,
+            color = if (listening) colors.highlight else colors.fill,
             modifier = Modifier
                 .size(TALK_KEY_SIZE)
                 .pointerInput(Unit) {
@@ -231,7 +229,7 @@ private fun TalkKey(session: DictationSession) {
                 Icon(
                     imageVector = Icons.Outlined.Mic,
                     contentDescription = "Hold to speak",
-                    tint = if (listening) colors.accentInk else colors.text2,
+                    tint = if (listening) colors.ink else colors.text2,
                     modifier = Modifier.size(TALK_ICON_SIZE),
                 )
             }

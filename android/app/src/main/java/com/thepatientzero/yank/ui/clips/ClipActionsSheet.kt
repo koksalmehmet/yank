@@ -34,9 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +60,8 @@ import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipKind
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.SavedContent
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
+import com.thepatientzero.yank.ui.components.YankTextField
 import com.thepatientzero.yank.ui.components.decodeSampledBitmap
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHairline
@@ -128,7 +128,7 @@ internal fun ClipActionsSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = YankRadius.sheet, topEnd = YankRadius.sheet),
+        shape = RoundedCornerShape(topStart = YankRadius.block, topEnd = YankRadius.block),
     ) {
         Column(
             modifier = Modifier
@@ -140,8 +140,8 @@ internal fun ClipActionsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = YankSpace.s4)
-                    .clip(RoundedCornerShape(YankRadius.group))
-                    .background(colors.group)
+                    .clip(RoundedCornerShape(YankRadius.card))
+                    .background(colors.fill)
                     .then(if (isImage && imageBitmap != null) Modifier.clickable(onClick = onOpenImage) else Modifier)
                     .padding(YankSpace.s4),
             ) {
@@ -154,7 +154,7 @@ internal fun ClipActionsSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = PREVIEW_MAX_HEIGHT)
-                                .clip(RoundedCornerShape(YankRadius.row)),
+                                .clip(RoundedCornerShape(YankRadius.inset)),
                         )
                     } else {
                         Text(
@@ -166,18 +166,18 @@ internal fun ClipActionsSheet(
                 } else {
                     Text(
                         text = previewText,
-                        fontSize = if (isCode) YankType.code else YankType.body,
-                        fontFamily = if (isCode) FontFamily.Monospace else FontFamily.SansSerif,
+                        fontSize = YankType.body,
+                        fontFamily = if (isCode) FontFamily.Monospace else null,
                         modifier = Modifier
                             .heightIn(max = PREVIEW_MAX_HEIGHT)
                             .verticalScroll(rememberScrollState()),
                     )
                     if (clip.type == ClipRepository.TYPE_TEXT) {
-                        TextButton(
+                        YankSecondaryButton(
                             onClick = onEdit,
                             modifier = Modifier.align(Alignment.End),
                         ) {
-                            Text(text = "Edit…", color = colors.accentText)
+                            Text(text = "Edit…", color = colors.text)
                         }
                     }
                 }
@@ -195,7 +195,7 @@ internal fun ClipActionsSheet(
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = YankSpace.s1),
                 thickness = YankHairline.width,
-                color = colors.line,
+                color = colors.divider,
             )
             ActionRow(Icons.Outlined.Delete, "Delete", onDelete)
         }
@@ -290,7 +290,7 @@ internal fun EditClipDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit clip") },
         text = {
-            OutlinedTextField(
+            YankTextField(
                 value = text,
                 onValueChange = { text = it },
                 minLines = 3,
@@ -299,7 +299,7 @@ internal fun EditClipDialog(
             )
         },
         confirmButton = {
-            TextButton(
+            YankSecondaryButton(
                 enabled = text.isNotBlank(),
                 onClick = { onSave(text) },
             ) {
@@ -307,7 +307,7 @@ internal fun EditClipDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            YankSecondaryButton(onClick = onDismiss) {
                 Text("Cancel")
             }
         },

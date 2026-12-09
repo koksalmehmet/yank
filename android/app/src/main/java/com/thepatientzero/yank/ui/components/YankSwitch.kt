@@ -3,14 +3,17 @@
 
 package com.thepatientzero.yank.ui.components
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.yankPillFocus
 
-/** Amber when on, outlined when off. */
 @Composable
 fun YankSwitch(
     checked: Boolean,
@@ -18,17 +21,20 @@ fun YankSwitch(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalYankColors.current
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
-        modifier = modifier,
+        modifier = modifier.yankPillFocus(focused, colors.highlight),
+        interactionSource = source,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.White,
-            checkedTrackColor = colors.accent,
-            checkedBorderColor = colors.accent,
-            uncheckedThumbColor = colors.segmentBorder,
-            uncheckedTrackColor = colors.field,
-            uncheckedBorderColor = colors.segmentBorder,
+            checkedThumbColor = colors.checkedThumb,
+            checkedTrackColor = colors.checkedTrack,
+            checkedBorderColor = colors.checkedTrack,
+            uncheckedThumbColor = colors.card,
+            uncheckedTrackColor = colors.fill,
+            uncheckedBorderColor = colors.controlBorder,
         ),
     )
 }

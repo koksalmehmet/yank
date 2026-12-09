@@ -34,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.thepatientzero.yank.data.DigestSetting
@@ -71,7 +70,7 @@ fun DigestScreen(
     var card by remember { mutableStateOf<DigestCard?>(null) }
     LaunchedEffect(Unit) { card = builder.build(System.currentTimeMillis()) }
 
-    Column(modifier = Modifier.fillMaxSize().background(colors.group).statusBarsPadding()) {
+    Column(modifier = Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().height(TOP_BAR_HEIGHT).padding(horizontal = YankSpace.s2),
             verticalAlignment = Alignment.CenterVertically,
@@ -81,8 +80,7 @@ fun DigestScreen(
             }
             Text(
                 text = "Daily digest",
-                fontSize = YankType.body,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f),
             )

@@ -36,13 +36,11 @@ import com.thepatientzero.yank.ui.theme.LocalYankColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Width and height of the mark at the start of a clip row. */
-val CLIP_MARK_SIZE = 22.dp
+val CLIP_MARK_SIZE = 20.dp
 private val PREVIEW_GLYPH = 18.dp
-private val PREVIEW_CORNER = 4.dp
+private val PREVIEW_CORNER = 6.dp
 private const val THUMBNAIL_SAMPLE_PX = 160
 
-/** The 22 dp leading mark of a clip row: a glyph for text, links and code, a swatch for colours, a thumbnail for images. */
 @Composable
 fun ClipPreview(
     clip: ClipEntity,
@@ -83,7 +81,7 @@ fun ClipPreview(
             Box(modifier = modifier.size(CLIP_MARK_SIZE), contentAlignment = Alignment.Center) {
                 Box(
                     modifier = Modifier
-                        .size(PREVIEW_GLYPH)
+                        .size(CLIP_MARK_SIZE)
                         .clip(RoundedCornerShape(PREVIEW_CORNER))
                         .background(if (colorInt != null) Color(colorInt) else colors.text2),
                 )

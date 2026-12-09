@@ -8,9 +8,13 @@ import android.provider.Settings
 import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.annotation.FontRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -25,16 +29,34 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontLoadingStrategy
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.thepatientzero.yank.R
 
 /** Spacing scale from the redesign boards: 4, 8, 12, 16, 24, 32, 48. */
 object YankSpace {
@@ -48,29 +70,32 @@ object YankSpace {
 }
 
 object YankRadius {
-    val row = 8.dp
-    val group = 14.dp
-    val sheet = 20.dp
-    val keyboardKey = 8.dp
-    val keyboardList = 12.dp
-    val field = 12.dp
+    val block = 28.dp
+    val card = 18.dp
+    val field = 14.dp
+    val inset = 12.dp
+    val keyboardBar = 20.dp
+    val smallTile = 11.dp
 }
 
-/** Touch type scale from the boards: meta 13, body 17, title 20, display 28. */
 object YankType {
     val meta = 13.sp
-    val body = 17.sp
-    val title = 20.sp
+    val body = 16.sp
+    val title = 22.sp
     val display = 28.sp
-    val code = 15.sp
+    val large = 40.sp
 }
 
 object YankControlTarget {
     val touch = 48.dp
+    val button = 44.dp
+    val phoneRow = 56.dp
+    val keyboardRow = 44.dp
+    val keyboardBar = 52.dp
 }
 
 object YankHairline {
-    val width = 0.5.dp
+    val width = 1.dp
 }
 
 object YankMotion {
@@ -81,54 +106,90 @@ object YankMotion {
 
 @Immutable
 data class YankColors(
-    val accent: Color,
-    val accentInk: Color,
-    val accentText: Color,
-    val accentSoft: Color,
+    val canvas: Color,
+    val card: Color,
+    val text: Color,
     val text2: Color,
-    val line: Color,
-    val field: Color,
-    val group: Color,
-    val segmentBorder: Color,
-    val ok: Color,
-    val bad: Color,
+    val divider: Color,
+    val fill: Color,
+    val controlBorder: Color,
+    val tint: Color,
     val keyboardBackground: Color,
-    val keyboardKey: Color,
+    val checkedTrack: Color,
+    val checkedThumb: Color,
+    val bad: Color,
+    val success: Color,
+    val onSuccess: Color,
+    val cardShadow: Color,
+    val keyShadow: Color,
+    val onGround: Color,
+) {
+    val ground = Midnight
+    val highlight = Tangerine
+    val ink = Ink
+    val groundWash = Color.White.copy(alpha = 0.10f)
+}
+
+private val Midnight = Color(0xFF040444)
+private val Tangerine = Color(0xFFFF9B42)
+private val Ink = Color(0xFF14110F)
+private val Forest = Color(0xFF0F3D2E)
+private val SafetyTint = Color(0xFFE8F0DE)
+private val LateInk = Color(0xFFA42B18)
+private val LateTint = Color(0xFFFFE1D8)
+
+private fun yankColors(dark: Boolean, sand: Color, darkCanvas: Color): YankColors {
+    val sandDark = Color(0xFFE7E1D5)
+    return YankColors(
+        canvas = if (dark) darkCanvas else sand,
+        card = if (dark) Color(0xFF26221E) else Color.White,
+        text = if (dark) sand else Ink,
+        text2 = if (dark) Color(0xFFA89F93) else Color(0xFF625B52),
+        divider = if (dark) sand.copy(alpha = 0.10f) else sandDark,
+        fill = if (dark) sand.copy(alpha = 0.08f) else sandDark,
+        controlBorder = if (dark) Color(0xFF6E675E) else Color(0xFF847F75),
+        tint = if (dark) Color(0xFF4D3824) else Color(0xFFFFEBD9),
+        keyboardBackground = if (dark) Color(0xFF2B2722) else sandDark,
+        checkedTrack = if (dark) Tangerine else Midnight,
+        checkedThumb = if (dark) Ink else Tangerine,
+        bad = if (dark) LateTint else LateInk,
+        success = if (dark) SafetyTint else Forest,
+        onSuccess = if (dark) Forest else SafetyTint,
+        cardShadow = if (dark) Color.Black.copy(alpha = 0.7f) else Ink.copy(alpha = 0.25f),
+        keyShadow = (if (dark) Color.Black else Ink).copy(alpha = 0.25f),
+        onGround = sand,
+    )
+}
+
+val LocalYankColors = staticCompositionLocalOf<YankColors> { error("YankTheme is required") }
+
+@Composable
+fun Modifier.yankCardShadow(): Modifier = dropShadow(
+    shape = YankShapes.medium,
+    shadow = Shadow(
+        radius = 32.dp,
+        spread = (-16).dp,
+        offset = DpOffset(0.dp, 12.dp),
+        color = LocalYankColors.current.cardShadow,
+    ),
 )
 
-private val LightYankColors = YankColors(
-    accent = Color(0xFFF2A900),
-    accentInk = Color(0xFF1F1600),
-    accentText = Color(0xFF8A5A00),
-    accentSoft = Color(0xFFF2A900).copy(alpha = 0.18f),
-    text2 = Color(0xFF6B6B70),
-    line = Color(0x17000000),
-    field = Color(0xFFEEEEF1),
-    group = Color(0xFFF5F5F7),
-    segmentBorder = Color(0xFF79747E),
-    ok = Color(0xFF1E7F45),
-    bad = Color(0xFFC2342C),
-    keyboardBackground = Color(0xFFE8E8EC),
-    keyboardKey = Color(0xFFACB0BA),
-)
+private val FocusOutset = 2.dp
 
-private val DarkYankColors = YankColors(
-    accent = Color(0xFFF2A900),
-    accentInk = Color(0xFF1F1600),
-    accentText = Color(0xFFF2B533),
-    accentSoft = Color(0xFFF2A900).copy(alpha = 0.24f),
-    text2 = Color(0xFFA1A1A6),
-    line = Color(0x1AFFFFFF),
-    field = Color(0xFF353537),
-    group = Color(0xFF232325),
-    segmentBorder = Color(0xFF938F99),
-    ok = Color(0xFF48BB78),
-    bad = Color(0xFFFF6B5A),
-    keyboardBackground = Color(0xFF2A2A2D),
-    keyboardKey = Color(0xFF4A4A50),
-)
-
-val LocalYankColors = staticCompositionLocalOf { LightYankColors }
+fun Modifier.yankPillFocus(focused: Boolean, color: Color): Modifier {
+    if (!focused) return this
+    return drawWithContent {
+        drawContent()
+        val outset = FocusOutset.toPx()
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(-outset, -outset),
+            size = Size(size.width + 2 * outset, size.height + 2 * outset),
+            cornerRadius = CornerRadius(size.height / 2f + outset),
+            style = Stroke(YankHairline.width.toPx()),
+        )
+    }
+}
 
 val LocalReduceMotion = staticCompositionLocalOf { false }
 
@@ -155,87 +216,107 @@ fun performYankHaptic(view: View, kind: YankHaptic) {
 
 enum class YankHaptic { TAP, CONFIRM, LONG_PRESS, REJECT }
 
-private fun yankLightScheme(c: YankColors): ColorScheme = lightColorScheme(
-    primary = c.accent,
-    onPrimary = c.accentInk,
-    primaryContainer = c.accentSoft,
-    onPrimaryContainer = Color(0xFF1D1D1F),
-    secondary = c.text2,
-    onSecondary = Color.White,
-    secondaryContainer = c.accentSoft,
-    onSecondaryContainer = Color(0xFF1D1D1F),
-    background = Color.White,
-    onBackground = Color(0xFF1D1D1F),
-    surface = Color.White,
-    onSurface = Color(0xFF1D1D1F),
-    surfaceVariant = c.field,
-    onSurfaceVariant = c.text2,
-    surfaceContainerLowest = Color.White,
-    surfaceContainerLow = c.group,
-    surfaceContainer = c.group,
-    surfaceContainerHigh = c.field,
-    surfaceContainerHighest = c.field,
-    outline = c.segmentBorder,
-    outlineVariant = Color(0x17000000),
-    error = c.bad,
-    onError = Color.White,
-    inverseSurface = Color(0xFF1D1D1F),
-    inverseOnSurface = Color.White,
-    scrim = Color.Black,
-)
-
-private fun yankDarkScheme(c: YankColors): ColorScheme = darkColorScheme(
-    primary = c.accent,
-    onPrimary = c.accentInk,
-    primaryContainer = c.accentSoft,
-    onPrimaryContainer = Color(0xFFF2F2F4),
-    secondary = c.text2,
-    onSecondary = Color(0xFF1C1C1E),
-    secondaryContainer = c.accentSoft,
-    onSecondaryContainer = Color(0xFFF2F2F4),
-    background = Color(0xFF1C1C1E),
-    onBackground = Color(0xFFF2F2F4),
-    surface = Color(0xFF1C1C1E),
-    onSurface = Color(0xFFF2F2F4),
-    surfaceVariant = c.field,
-    onSurfaceVariant = c.text2,
-    surfaceContainerLowest = Color(0xFF161618),
-    surfaceContainerLow = c.group,
-    surfaceContainer = c.group,
-    surfaceContainerHigh = c.field,
-    surfaceContainerHighest = c.field,
-    outline = c.segmentBorder,
-    outlineVariant = Color(0x1AFFFFFF),
-    error = c.bad,
-    onError = Color(0xFF1C1C1E),
-    inverseSurface = Color(0xFFF2F2F4),
-    inverseOnSurface = Color(0xFF1C1C1E),
-    scrim = Color.Black,
-)
+private fun yankScheme(dark: Boolean, colors: YankColors): ColorScheme {
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    val elevatedCard = colors.fill.compositeOver(colors.card)
+    return base.copy(
+        primary = colors.text,
+        onPrimary = colors.canvas,
+        primaryContainer = colors.tint,
+        onPrimaryContainer = colors.text,
+        inversePrimary = if (dark) colors.ground else colors.highlight,
+        secondary = colors.text2,
+        onSecondary = colors.canvas,
+        secondaryContainer = colors.highlight,
+        onSecondaryContainer = colors.ink,
+        tertiary = colors.text,
+        onTertiary = colors.canvas,
+        tertiaryContainer = colors.tint,
+        onTertiaryContainer = colors.text,
+        background = colors.canvas,
+        onBackground = colors.text,
+        surface = colors.card,
+        onSurface = colors.text,
+        surfaceTint = Color.Transparent,
+        surfaceVariant = elevatedCard,
+        onSurfaceVariant = colors.text2,
+        surfaceDim = colors.canvas,
+        surfaceBright = colors.card,
+        surfaceContainerLowest = colors.card,
+        surfaceContainerLow = colors.card,
+        surfaceContainer = colors.card,
+        surfaceContainerHigh = colors.card,
+        surfaceContainerHighest = elevatedCard,
+        outline = colors.controlBorder,
+        outlineVariant = colors.divider,
+        error = colors.bad,
+        onError = if (dark) LateInk else LateTint,
+        errorContainer = LateTint,
+        onErrorContainer = LateInk,
+        inverseSurface = colors.text,
+        inverseOnSurface = colors.canvas,
+        scrim = Color.Black,
+    )
+}
 
 private val YankShapes = Shapes(
-    extraSmall = RoundedCornerShape(YankRadius.row),
-    small = RoundedCornerShape(YankRadius.row),
-    medium = RoundedCornerShape(YankRadius.group),
-    large = RoundedCornerShape(YankRadius.group),
-    extraLarge = RoundedCornerShape(YankRadius.sheet),
+    extraSmall = RoundedCornerShape(YankRadius.inset),
+    small = RoundedCornerShape(YankRadius.field),
+    medium = RoundedCornerShape(YankRadius.card),
+    large = RoundedCornerShape(YankRadius.card),
+    extraLarge = RoundedCornerShape(YankRadius.block),
 )
 
-private val BODY_LINE = 24.sp
-private val META_LINE = 18.sp
+@OptIn(ExperimentalTextApi::class)
+private fun variableFont(@FontRes resId: Int, weight: FontWeight) = Font(
+    resId = resId,
+    weight = weight,
+    loadingStrategy = FontLoadingStrategy.OptionalLocal,
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
+)
+
+private val Bricolage = FontFamily(
+    variableFont(R.font.bricolage_grotesque, FontWeight.Bold),
+    variableFont(R.font.bricolage_grotesque, FontWeight.ExtraBold),
+)
+
+private val DmSans = FontFamily(
+    variableFont(R.font.dm_sans, FontWeight.Normal),
+    variableFont(R.font.dm_sans, FontWeight.Bold),
+)
+
+private fun heading(size: TextUnit, line: TextUnit, weight: FontWeight, tracking: TextUnit) =
+    TextStyle(fontFamily = Bricolage, fontSize = size, lineHeight = line, fontWeight = weight, letterSpacing = tracking)
+
+private val Body = TextStyle(
+    fontFamily = DmSans,
+    fontSize = YankType.body,
+    lineHeight = 24.sp,
+    fontWeight = FontWeight.Normal,
+)
+private val Meta = Body.copy(fontSize = YankType.meta, lineHeight = 18.sp)
+private val HeadingLarge = heading(YankType.large, 44.sp, FontWeight.ExtraBold, (-0.03).em)
+private val HeadingDisplay = heading(YankType.display, 32.sp, FontWeight.ExtraBold, (-0.03).em)
+private val HeadingTitle = heading(YankType.title, 28.sp, FontWeight.Bold, (-0.02).em)
+
+val YankSectionLabel = Meta.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.08.em)
 
 private val YankTypography = Typography(
-    displaySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.display, lineHeight = 36.sp),
-    headlineMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.title, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.title, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.body, lineHeight = BODY_LINE, fontWeight = FontWeight.Medium),
-    titleSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE, fontWeight = FontWeight.Medium),
-    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.body, lineHeight = BODY_LINE),
-    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE),
-    bodySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE),
-    labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.body, lineHeight = BODY_LINE, fontWeight = FontWeight.Medium),
-    labelMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE, fontWeight = FontWeight.Medium),
+    displayLarge = HeadingLarge,
+    displayMedium = HeadingDisplay,
+    displaySmall = HeadingDisplay,
+    headlineLarge = HeadingDisplay,
+    headlineMedium = HeadingTitle,
+    headlineSmall = HeadingTitle,
+    titleLarge = HeadingTitle,
+    titleMedium = heading(YankType.body, 24.sp, FontWeight.Bold, (-0.02).em),
+    titleSmall = heading(YankType.meta, 18.sp, FontWeight.Bold, (-0.02).em),
+    bodyLarge = Body,
+    bodyMedium = Body,
+    bodySmall = Meta,
+    labelLarge = Body.copy(fontWeight = FontWeight.Bold),
+    labelMedium = Meta.copy(fontWeight = FontWeight.Bold),
+    labelSmall = Meta.copy(fontWeight = FontWeight.Bold),
 )
 
 @Composable
@@ -257,8 +338,10 @@ fun YankTheme(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val colors = if (darkTheme) DarkYankColors else LightYankColors
-    val scheme = if (darkTheme) yankDarkScheme(colors) else yankLightScheme(colors)
+    val sand = colorResource(R.color.yank_sand)
+    val darkCanvas = colorResource(R.color.yank_dark_canvas)
+    val colors = remember(darkTheme, sand, darkCanvas) { yankColors(darkTheme, sand, darkCanvas) }
+    val scheme = remember(darkTheme, colors) { yankScheme(darkTheme, colors) }
 
     CompositionLocalProvider(
         LocalYankColors provides colors,
@@ -268,7 +351,12 @@ fun YankTheme(
             colorScheme = scheme,
             shapes = YankShapes,
             typography = YankTypography,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides colors.text,
+                LocalTextSelectionColors provides TextSelectionColors(colors.text, colors.highlight.copy(alpha = 0.4f)),
+                content = content,
+            )
+        }
     }
 }

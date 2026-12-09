@@ -27,13 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,7 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 import com.thepatientzero.yank.capture.ClipboardCapture
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.sync.PairingApprovalResult
@@ -75,7 +71,9 @@ import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.GroupCard
 import com.thepatientzero.yank.ui.components.GroupRow
 import com.thepatientzero.yank.ui.components.GroupTitle
+import com.thepatientzero.yank.ui.components.YankButton
 import com.thepatientzero.yank.ui.components.YankField
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.components.YankToast
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankControlTarget
@@ -84,12 +82,12 @@ import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
+import java.net.SocketTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.net.SocketTimeoutException
 
 private const val ADD_DEVICE_TAG = "YankAddDevice"
 private const val TOAST_DURATION_MS = 1500L
@@ -99,10 +97,8 @@ private const val QR_SIZE_PX = 480
 private val QR_SIZE = 220.dp
 private val QR_PADDING = 12.dp
 private val CONFIRM_TOP = 120.dp
-private val CONFIRM_CODE_SIZE = 28.sp
 private const val CONFIRM_CODE_SPACING = 0.16f
 private val FORM_TOP_BAR_HEIGHT = 52.dp
-private val BUTTON_HEIGHT = 48.dp
 private val BOTTOM_BUTTON_GAP = 48.dp
 
 /** A close button and title in the 52 dp bar the Add device boards share. */
@@ -117,27 +113,21 @@ internal fun FormTopBar(title: String, onClose: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(text = title, fontSize = YankType.body, fontWeight = FontWeight.SemiBold)
+        Text(text = title, fontSize = YankType.body, fontWeight = FontWeight.Bold)
         IconButton(onClick = onClose) {
             Icon(Icons.Outlined.Close, contentDescription = "Close")
         }
     }
 }
 
-/** The big amber button at the bottom of a form; [label] is the board's word. */
 @Composable
 internal fun PrimaryButton(label: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val colors = LocalYankColors.current
-    Button(
+    YankButton(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(YankRadius.group),
-        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentInk),
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = BUTTON_HEIGHT),
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Text(text = label, fontSize = YankType.body, fontWeight = FontWeight.SemiBold)
+        Text(text = label, fontSize = YankType.body, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -189,7 +179,7 @@ fun AddDeviceScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface),
+            .background(MaterialTheme.colorScheme.background),
     ) {
         if (startedConnected) {
             OfferDevice(
@@ -215,7 +205,7 @@ fun AddDeviceScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = BOTTOM_BUTTON_GAP + BUTTON_HEIGHT + YankSpace.s4),
+                .padding(bottom = BOTTOM_BUTTON_GAP + YankControlTarget.touch + YankSpace.s4),
         )
     }
 }
@@ -420,7 +410,7 @@ private fun OfferDevice(
         ) {
             if (offer != null && picked != null && !isExpired) {
                 Spacer(modifier = Modifier.height(CONFIRM_TOP))
-                Text(text = "Add “${picked.name}”?", fontSize = YankType.title, fontWeight = FontWeight.SemiBold)
+                Text(text = "Add “${picked.name}”?", style = MaterialTheme.typography.titleLarge)
                 Text(
                     text = "Check that it shows the same number.",
                     fontSize = YankType.body,
@@ -447,7 +437,7 @@ private fun OfferDevice(
                         contentDescription = "Code to scan on the other device",
                         modifier = Modifier
                             .size(QR_SIZE)
-                            .clip(RoundedCornerShape(YankRadius.group))
+                            .clip(RoundedCornerShape(YankRadius.card))
                             .background(Color.White)
                             .padding(QR_PADDING),
                     )
@@ -457,7 +447,7 @@ private fun OfferDevice(
                         color = colors.text2,
                         textAlign = TextAlign.Center,
                     )
-                    TextButton(
+                    YankSecondaryButton(
                         onClick = {
                             val copied = ClipboardCapture.copyPlainText(context, repository, link, sensitive = true)
                             performYankHaptic(view, if (copied) YankHaptic.CONFIRM else YankHaptic.REJECT)
@@ -465,7 +455,7 @@ private fun OfferDevice(
                         },
                         modifier = Modifier.heightIn(min = YankControlTarget.touch),
                     ) {
-                        Text(text = "Copy link", color = colors.accentText, fontSize = YankType.body)
+                        Text(text = "Copy link", color = colors.text, fontSize = YankType.body)
                     }
                 }
                 Text(
@@ -521,13 +511,11 @@ private fun OfferDevice(
                     enabled = !starting,
                     onClick = { requestOffer() },
                 )
-                pairing2 && picked == null -> TextButton(
+                pairing2 && picked == null -> YankSecondaryButton(
                     onClick = { scanning = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = BUTTON_HEIGHT),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(text = "Scan a code", color = colors.accentText, fontSize = YankType.body)
+                    Text(text = "Scan a code", color = colors.text, fontSize = YankType.body)
                 }
                 else -> PrimaryButton(
                     label = "Add device",
@@ -547,11 +535,9 @@ private fun OfferDevice(
                     },
                 )
             }
-            TextButton(
+            YankSecondaryButton(
                 onClick = { closeAndCancel() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = BUTTON_HEIGHT),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
                     text = if (picked != null && !waitingForDevice) "Don’t add" else "Cancel",
@@ -576,8 +562,8 @@ private fun readClipboardLink(context: Context): SyncLink? {
 private fun CheckDigits(text: String) {
     Text(
         text = text,
-        fontSize = CONFIRM_CODE_SIZE,
-        fontWeight = FontWeight.SemiBold,
+        fontSize = YankType.display,
+        fontWeight = FontWeight.Bold,
         fontFamily = FontFamily.Monospace,
         letterSpacing = CONFIRM_CODE_SPACING.em,
         textAlign = TextAlign.Center,
@@ -756,15 +742,15 @@ private fun JoinDevice(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (request == null) {
-                Text(text = "Joining…", fontSize = YankType.title, fontWeight = FontWeight.SemiBold)
+                Text(text = "Joining…", style = MaterialTheme.typography.titleLarge)
             } else {
                 val remaining = (request.expiresAt - nowEpochSec).coerceAtLeast(0L)
                 val digits = checkDigits
                 val typedCode = request.confirmationSpaced
                 if (digits == null && typedCode.isEmpty()) {
-                    Text(text = "Waiting for the other device", fontSize = YankType.title, fontWeight = FontWeight.SemiBold)
+                    Text(text = "Waiting for the other device", style = MaterialTheme.typography.titleLarge)
                 } else {
-                    Text(text = "Confirm on your other device", fontSize = YankType.title, fontWeight = FontWeight.SemiBold)
+                    Text(text = "Confirm on your other device", style = MaterialTheme.typography.titleLarge)
                     Spacer(modifier = Modifier.height(YankSpace.s2))
                     Text(
                         text = if (digits != null) "It shows the same number." else "It shows the same code.",

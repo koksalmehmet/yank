@@ -31,15 +31,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -60,8 +56,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -78,14 +74,14 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.thepatientzero.yank.sync.SyncLink
 import com.thepatientzero.yank.sync.SyncLinks
+import com.thepatientzero.yank.ui.components.YankButton
+import com.thepatientzero.yank.ui.components.YankButtonStyle
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.components.YankToast
-import com.thepatientzero.yank.ui.theme.LocalYankColors
-import com.thepatientzero.yank.ui.theme.YankControlTarget
-import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
-import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
+import kotlinx.coroutines.delay
 
 private const val QR_SCANNER_TAG = "YankQrScanner"
 private const val INVALID_CODE_CLEAR_MS = 2500L
@@ -95,7 +91,6 @@ private val FRAME_STROKE = 3.dp
 private const val FRAME_TOP_FRACTION = 0.296f
 private val HINT_ABOVE_FRAME = 80.dp
 private const val DIM_ALPHA = 0.55f
-private const val PASTE_BUTTON_ALPHA = 0.16f
 private val PASTE_BOTTOM = 48.dp
 private val TOAST_ABOVE_PASTE = 72.dp
 private val TOP_BAR_HEIGHT = 52.dp
@@ -110,7 +105,6 @@ fun QrScannerScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val colors = LocalYankColors.current
 
     var hasPermission by remember {
         mutableStateOf(
@@ -192,7 +186,7 @@ fun QrScannerScreen(
                     color = Color.White,
                     textAlign = TextAlign.Center,
                 )
-                Button(
+                YankButton(
                     onClick = {
                         if (permanentlyDenied) {
                             val settingsIntent = Intent(
@@ -208,15 +202,11 @@ fun QrScannerScreen(
                             launcher.launch(Manifest.permission.CAMERA)
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accent,
-                        contentColor = colors.accentInk,
-                    ),
-                    modifier = Modifier.heightIn(min = YankControlTarget.touch),
+                    style = YankButtonStyle.Highlight,
                 ) {
                     Text(
                         text = if (permanentlyDenied) "Open settings" else "Allow camera",
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
             }
@@ -393,7 +383,7 @@ fun QrScannerScreen(
             Text(
                 text = "Add device",
                 fontSize = YankType.body,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 color = Color.White,
             )
             IconButton(onClick = onClose) {
@@ -401,21 +391,15 @@ fun QrScannerScreen(
             }
         }
 
-        Button(
+        YankSecondaryButton(
             onClick = onPasteLink,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color.White.copy(alpha = PASTE_BUTTON_ALPHA),
-                contentColor = Color.White,
-            ),
-            shape = RoundedCornerShape(YankRadius.group),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .fillMaxWidth()
-                .padding(start = YankSpace.s5, end = YankSpace.s5, bottom = PASTE_BOTTOM)
-                .heightIn(min = YankControlTarget.touch),
+                .padding(start = YankSpace.s5, end = YankSpace.s5, bottom = PASTE_BOTTOM),
         ) {
-            Text("Paste link", fontSize = YankType.body, fontWeight = FontWeight.SemiBold)
+            Text("Paste link", fontSize = YankType.body, fontWeight = FontWeight.Bold)
         }
 
         YankToast(

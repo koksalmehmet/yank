@@ -10,7 +10,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,6 +21,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import com.thepatientzero.yank.data.AiProvider
 import com.thepatientzero.yank.data.AiProviderException
 import com.thepatientzero.yank.ui.components.YankField
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
@@ -65,7 +65,7 @@ fun ProviderDialog(provider: AiProvider, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            YankSecondaryButton(onClick = {
                 try {
                     provider.save(address, model, key)
                     onDismiss()
@@ -74,6 +74,6 @@ fun ProviderDialog(provider: AiProvider, onDismiss: () -> Unit) {
                 }
             }) { Text("Save") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { YankSecondaryButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

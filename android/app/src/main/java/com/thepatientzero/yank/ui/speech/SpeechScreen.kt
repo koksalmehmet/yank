@@ -31,7 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,7 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -62,13 +60,14 @@ import com.thepatientzero.yank.speech.hasMicrophonePermission
 import com.thepatientzero.yank.ui.components.GroupCard
 import com.thepatientzero.yank.ui.components.GroupRow
 import com.thepatientzero.yank.ui.components.GroupTitle
-import com.thepatientzero.yank.ui.components.YankSwitch
 import com.thepatientzero.yank.ui.components.YankField
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
+import com.thepatientzero.yank.ui.components.YankSwitch
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
-import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 private val TOP_BAR_HEIGHT = 56.dp
 private val TOP_BAR_SIDE = 48.dp
@@ -101,7 +100,7 @@ fun SpeechScreen(
     var editingReplacement by remember { mutableStateOf<ReplacementEdit?>(null) }
     val chosen = models.catalog.byId(settings.speechModel)
 
-    Column(modifier = Modifier.fillMaxSize().background(colors.group).statusBarsPadding()) {
+    Column(modifier = Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().height(TOP_BAR_HEIGHT).padding(horizontal = YankSpace.s2),
             verticalAlignment = Alignment.CenterVertically,
@@ -111,8 +110,7 @@ fun SpeechScreen(
             }
             Text(
                 text = "Dictation",
-                fontSize = YankType.body,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f),
             )
@@ -312,8 +310,8 @@ private fun ModelRow(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete “${model.label}”?") },
             text = { Text("It frees ${model.megabytes} MB. You can download it again.") },
-            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+            confirmButton = { YankSecondaryButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") } },
+            dismissButton = { YankSecondaryButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
     }
     GroupRow(
@@ -357,7 +355,7 @@ private fun LanguageDialog(options: List<String>, current: String, onDismiss: ()
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        confirmButton = { YankSecondaryButton(onClick = onDismiss) { Text("Close") } },
     )
 }
 
@@ -380,7 +378,7 @@ private fun TermDialog(edit: TermEdit, onDismiss: () -> Unit, onSave: (Vocabular
             }
         },
         confirmButton = {
-            TextButton(
+            YankSecondaryButton(
                 enabled = term.isNotBlank(),
                 onClick = {
                     onSave(VocabularyEntry(term.trim(), spellings.split(',').map { it.trim() }.filter { it.length >= MIN_SPELLING }))
@@ -389,8 +387,8 @@ private fun TermDialog(edit: TermEdit, onDismiss: () -> Unit, onSave: (Vocabular
         },
         dismissButton = {
             Row {
-                if (edit.original != null) TextButton(onClick = onDelete) { Text("Delete") }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                if (edit.original != null) YankSecondaryButton(onClick = onDelete) { Text("Delete") }
+                YankSecondaryButton(onClick = onDismiss) { Text("Cancel") }
             }
         },
     )
@@ -411,12 +409,12 @@ private fun ReplacementDialog(edit: ReplacementEdit, onDismiss: () -> Unit, onSa
             }
         },
         confirmButton = {
-            TextButton(enabled = from.isNotBlank(), onClick = { onSave(WordReplacement(from.trim(), to.trim())) }) { Text("Save") }
+            YankSecondaryButton(enabled = from.isNotBlank(), onClick = { onSave(WordReplacement(from.trim(), to.trim())) }) { Text("Save") }
         },
         dismissButton = {
             Row {
-                if (edit.original != null) TextButton(onClick = onDelete) { Text("Delete") }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                if (edit.original != null) YankSecondaryButton(onClick = onDelete) { Text("Delete") }
+                YankSecondaryButton(onClick = onDismiss) { Text("Cancel") }
             }
         },
     )

@@ -22,14 +22,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,16 +39,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.thepatientzero.yank.R
 import com.thepatientzero.yank.capture.SaveClipboardTileService
-import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.components.YankButton
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
+import com.thepatientzero.yank.ui.components.YankTextField
 import com.thepatientzero.yank.ui.theme.YankHaptic
 import com.thepatientzero.yank.ui.theme.YankSpace
-import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 import kotlinx.coroutines.delay
 
@@ -65,10 +60,8 @@ enum class TileAddOutcome {
 }
 
 private val TITLE_TOP = 56.dp
-private val TITLE_LINE = 36.sp
 private val FIELD_TOP = YankSpace.s6
 private val ACTIONS_BOTTOM = 40.dp
-private val ACTION_HEIGHT = 48.dp
 
 @Composable
 fun FirstRunScreen(onContinue: () -> Unit) {
@@ -76,7 +69,6 @@ fun FirstRunScreen(onContinue: () -> Unit) {
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val windowInfo = LocalWindowInfo.current
-    val colors = LocalYankColors.current
 
     var keyboardEnabled by remember { mutableStateOf(isYankKeyboardEnabled(context)) }
     var keyboardSelected by remember { mutableStateOf(isYankKeyboardSelected(context)) }
@@ -127,7 +119,7 @@ fun FirstRunScreen(onContinue: () -> Unit) {
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.background,
     ) {
         Column(
             modifier = Modifier
@@ -144,18 +136,13 @@ fun FirstRunScreen(onContinue: () -> Unit) {
             ) {
                 Text(
                     text = "Paste from Yank in any app",
-                    fontSize = YankType.display,
-                    lineHeight = TITLE_LINE,
+                    style = MaterialTheme.typography.displayLarge,
                 )
                 Spacer(modifier = Modifier.height(FIELD_TOP))
-                TextField(
+                YankTextField(
                     value = tryText,
                     onValueChange = { tryText = it },
-                    placeholder = { Text("Try the Yank keyboard here", color = colors.text2) },
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = colors.field,
-                        unfocusedContainerColor = colors.field,
-                    ),
+                    placeholder = "Try the Yank keyboard here",
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -166,7 +153,7 @@ fun FirstRunScreen(onContinue: () -> Unit) {
                     .padding(start = YankSpace.s5, end = YankSpace.s5, bottom = ACTIONS_BOTTOM),
                 verticalArrangement = Arrangement.spacedBy(YankSpace.s2),
             ) {
-                Button(
+                YankButton(
                     onClick = {
                         performYankHaptic(view, YankHaptic.TAP)
                         when {
@@ -178,9 +165,7 @@ fun FirstRunScreen(onContinue: () -> Unit) {
                             }
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(ACTION_HEIGHT),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = when {
@@ -191,12 +176,9 @@ fun FirstRunScreen(onContinue: () -> Unit) {
                     )
                 }
                 if (!ready) {
-                    TextButton(
+                    YankSecondaryButton(
                         onClick = onContinue,
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(ACTION_HEIGHT),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Later")
                     }

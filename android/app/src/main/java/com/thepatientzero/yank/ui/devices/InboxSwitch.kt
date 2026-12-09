@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +35,7 @@ import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.sync.InboxTokenInfo
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.ui.components.GroupRow
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.components.YankSwitch
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
@@ -235,7 +235,7 @@ internal fun InboxSwitchRow(
                 title = token.name,
                 divider = index < otherTokens.lastIndex,
                 trailing = {
-                    TextButton(
+                    YankSecondaryButton(
                         enabled = !busy,
                         modifier = Modifier.semantics { contentDescription = "Revoke ${token.name}" },
                         onClick = { revoke(token) },
@@ -253,12 +253,12 @@ internal fun InboxSwitchRow(
             title = { Text("Turn off sending by email?") },
             text = { Text("The email address and the webhook address stop working straight away.") },
             confirmButton = {
-                TextButton(enabled = !busy, onClick = { turnOff() }) {
+                YankSecondaryButton(enabled = !busy, onClick = { turnOff() }) {
                     Text(text = if (busy) "Turning off…" else "Turn off", color = colors.bad)
                 }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { offOpen = false }) {
+                YankSecondaryButton(enabled = !busy, onClick = { offOpen = false }) {
                     Text("Cancel")
                 }
             },
@@ -291,7 +291,7 @@ internal fun InboxSwitchRow(
                                     fontSize = YankType.meta,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(
+                                YankSecondaryButton(
                                     modifier = Modifier.semantics { contentDescription = "Copy ${field.label}" },
                                     onClick = {
                                         if (ClipboardCapture.copyPlainText(context, repository, field.value, sensitive = true)) {
@@ -306,7 +306,7 @@ internal fun InboxSwitchRow(
                                         }
                                     },
                                 ) {
-                                    Text(text = if (copiedLabel == field.label) "Copied" else "Copy", color = colors.accentText)
+                                    Text(text = if (copiedLabel == field.label) "Copied" else "Copy", color = colors.text)
                                 }
                             }
                         }
@@ -315,7 +315,7 @@ internal fun InboxSwitchRow(
                 }
             },
             confirmButton = {
-                TextButton(
+                YankSecondaryButton(
                     onClick = {
                         created = null
                         copiedLabel = null

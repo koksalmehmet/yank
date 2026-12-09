@@ -9,12 +9,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.thepatientzero.yank.YankApplication
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.theme.YankTheme
 import kotlinx.coroutines.launch
 
@@ -36,18 +36,18 @@ class CaptureActivity : ComponentActivity() {
                         text = { Text(message) },
                         confirmButton = {
                             if (canRetry) {
-                                TextButton(onClick = { runCapture() }) {
+                                YankSecondaryButton(onClick = { runCapture() }) {
                                     Text("Try again")
                                 }
                             } else {
-                                TextButton(onClick = { finish() }) {
+                                YankSecondaryButton(onClick = { finish() }) {
                                     Text("Close")
                                 }
                             }
                         },
                         dismissButton = if (canRetry) {
                             {
-                                TextButton(onClick = { finish() }) {
+                                YankSecondaryButton(onClick = { finish() }) {
                                     Text("Close")
                                 }
                             }

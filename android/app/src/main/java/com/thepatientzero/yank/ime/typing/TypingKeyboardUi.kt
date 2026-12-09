@@ -13,7 +13,6 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
@@ -35,13 +33,9 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardCapslock
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,7 +56,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -86,14 +79,20 @@ import androidx.compose.ui.unit.dp
 import com.thepatientzero.yank.speech.DictationSession
 import com.thepatientzero.yank.speech.DictationState
 import com.thepatientzero.yank.sync.SyncDeviceEntry
+import com.thepatientzero.yank.ui.components.YankButton
+import com.thepatientzero.yank.ui.components.YankButtonStyle
+import com.thepatientzero.yank.ui.components.YankGroundIconButton
+import com.thepatientzero.yank.ui.components.YankKeyCap
+import com.thepatientzero.yank.ui.components.YankKeyboardBar
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.components.YankSegmented
 import com.thepatientzero.yank.ui.speech.TYPE_ON_THIS_PHONE
 import com.thepatientzero.yank.ui.speech.TypeOnChooser
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankHaptic
 import com.thepatientzero.yank.ui.theme.YankRadius
-import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
@@ -105,16 +104,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-private val KEY_ROW_HEIGHT = 44.dp
+private val KEY_ROW_HEIGHT = YankControlTarget.keyboardRow
 private val KEY_GAP = 5.dp
 private val EDGE = 4.dp
-private val STRIP_HEIGHT = 44.dp
+private val STRIP_HEIGHT = YankControlTarget.keyboardBar
 private val KEY_ICON = 20.dp
 private val SEGMENT_WIDTH = 150.dp
-private val MIC_PILL_WIDTH = 40.dp
-private val MIC_PILL_HEIGHT = 34.dp
-private val STOP_HEIGHT = 50.dp
-private val STOP_SIDE_PADDING = 32.dp
 private val WAVE_WIDTH = 112.dp
 private val WAVE_HEIGHT = 40.dp
 private val WAVE_BAR_WIDTH = 2.dp
@@ -122,7 +117,6 @@ private val WAVE_BAR_PITCH = 4.dp
 private val WAVE_MIN_BAR = 4.dp
 private const val WAVE_BARS = 28
 private const val KEY_ROWS = 4
-private const val MIC_PILL_ALPHA = 0.7f
 private const val NO_SEGMENT_SELECTED = -1
 private const val REPEAT_DELAY_MS = 400L
 private const val REPEAT_INTERVAL_MS = 55L
@@ -213,19 +207,16 @@ private fun DictatingPanel(level: Float, destinationName: String, onChooseDestin
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Typing on ", fontSize = YankType.body, color = colors.text2)
-                Text("$destinationName ›", fontSize = YankType.body, fontWeight = FontWeight.SemiBold)
+                Text("$destinationName ›", fontSize = YankType.body, fontWeight = FontWeight.Bold)
             }
         }
         Waveform(level = level, color = MaterialTheme.colorScheme.onSurface)
         Text("Listening", fontSize = YankType.body, color = colors.text2)
-        Button(
+        YankButton(
             onClick = onStop,
-            shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentInk),
-            contentPadding = PaddingValues(horizontal = STOP_SIDE_PADDING),
-            modifier = Modifier.height(STOP_HEIGHT),
+            style = YankButtonStyle.Highlight,
         ) {
-            Text("Stop", fontSize = YankType.body, fontWeight = FontWeight.SemiBold)
+            Text("Stop", fontSize = YankType.body, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -260,32 +251,29 @@ private fun Strip(
     tap: () -> Unit,
 ) {
     val colors = LocalYankColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().height(STRIP_HEIGHT),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    YankKeyboardBar(modifier = Modifier.padding(horizontal = EDGE)) {
         when (val state = dictation.state) {
             DictationState.Working -> Text(
                 text = "Writing it down…",
                 fontSize = YankType.meta,
-                color = colors.text2,
+                color = colors.onGround,
                 modifier = Modifier.weight(1f).padding(horizontal = YankSpace.s3),
             )
             is DictationState.Notice -> {
                 Text(
                     text = state.message,
                     fontSize = YankType.meta,
-                    color = colors.text2,
+                    color = colors.onGround,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(horizontal = YankSpace.s3),
                 )
                 if (state.needsSetup) {
-                    TextButton(onClick = { dictation.dismissNotice(); onOpenSetup() }) {
-                        Text("Open Yank", fontSize = YankType.meta, fontWeight = FontWeight.SemiBold, color = colors.accentText)
+                    YankSecondaryButton(onClick = { dictation.dismissNotice(); onOpenSetup() }) {
+                        Text("Open Yank", fontSize = YankType.meta, fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    StripIcon(Icons.Outlined.Close, "Dismiss") { dictation.dismissNotice() }
+                    YankGroundIconButton(Icons.Outlined.Close, "Dismiss", { dictation.dismissNotice() }, small = true)
                 }
             }
             // The dictating panel stands in for the whole keyboard while listening, so Listening does not reach the strip.
@@ -310,6 +298,7 @@ private fun Strip(
                             Text(
                                 text = word,
                                 fontSize = YankType.body,
+                                color = colors.onGround,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = YankSpace.s1),
@@ -317,44 +306,13 @@ private fun Strip(
                         }
                     }
                 }
-                MicKey { tap(); dictation.toggle() }
+                YankGroundIconButton(Icons.Outlined.Mic, "Dictate", { tap(); dictation.toggle() }, small = true)
             }
         }
     }
 }
 
 private const val SUGGESTION_SLOTS = 3
-
-/** The mic at the right end of the strip: a light pill inside a full-size touch target. */
-@Composable
-private fun MicKey(onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(YankControlTarget.touch, STRIP_HEIGHT)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "Dictate" },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(MIC_PILL_WIDTH, MIC_PILL_HEIGHT)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = MIC_PILL_ALPHA), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Outlined.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(KEY_ICON))
-        }
-    }
-}
-
-@Composable
-private fun StripIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier.size(STRIP_HEIGHT).clickable(onClick = onClick).semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = LocalYankColors.current.text2, modifier = Modifier.size(KEY_ICON))
-    }
-}
 
 /** A letter key held down: the characters it offers and the one the finger is over. */
 private data class Held(val key: Char, val options: List<String>, val selected: Int)
@@ -463,7 +421,7 @@ private fun LetterBlock(typing: TypingController, tap: () -> Unit) {
                     }
                     drawPath(
                         path = line,
-                        color = colors.accent,
+                        color = colors.highlight,
                         alpha = TRAIL_ALPHA,
                         style = Stroke(width = TRAIL_WIDTH.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
@@ -496,22 +454,22 @@ private fun LetterBlock(typing: TypingController, tap: () -> Unit) {
             Row(
                 modifier = Modifier
                     .offset { IntOffset((left - origin.x).roundToInt(), (keyRect.top - origin.y - optionCell * OPTION_HEIGHT_RATIO).roundToInt()) }
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(YankRadius.keyboardKey)),
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(YankRadius.inset)),
             ) {
                 current.options.forEachIndexed { index, option ->
                     Box(
                         modifier = Modifier
                             .size(OPTION_CELL, OPTION_CELL * OPTION_HEIGHT_RATIO)
                             .background(
-                                if (index == current.selected) colors.accent else Color.Transparent,
-                                RoundedCornerShape(YankRadius.keyboardKey),
+                                if (index == current.selected) colors.highlight else Color.Transparent,
+                                RoundedCornerShape(YankRadius.inset),
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = option,
                             fontSize = YankType.title,
-                            color = if (index == current.selected) colors.accentInk else MaterialTheme.colorScheme.onSurface,
+                            color = if (index == current.selected) colors.ink else MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
@@ -523,12 +481,9 @@ private fun LetterBlock(typing: TypingController, tap: () -> Unit) {
 /** A letter key's look. The gesture on the block does the touching; the key only reports where it is. */
 @Composable
 private fun RowScope.LetterKey(letter: Char, capital: Boolean, pressed: Boolean, bounds: MutableMap<Char, Rect>) {
-    val colors = LocalYankColors.current
     val reduceMotion = LocalReduceMotion.current
     val shown = if (capital) letter.uppercase() else letter.toString()
-    Surface(
-        shape = RoundedCornerShape(YankRadius.keyboardKey),
-        color = colors.keyboardKey.copy(alpha = LIGHT_KEY_ALPHA),
+    YankKeyCap(
         modifier = Modifier
             .weight(1f)
             .height(KEY_ROW_HEIGHT)
@@ -537,7 +492,7 @@ private fun RowScope.LetterKey(letter: Char, capital: Boolean, pressed: Boolean,
             .semantics { contentDescription = shown },
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-            Text(shown, fontSize = YankType.title, color = MaterialTheme.colorScheme.onSurface)
+            Text(shown, fontSize = YankType.title)
         }
     }
 }
@@ -593,7 +548,7 @@ private fun BottomRow(typing: TypingController, onSwitchKeyboard: () -> Unit, ta
         }
         IconKey(Icons.Outlined.Keyboard, "Switch keyboard", weight = 1f) { tap(); onSwitchKeyboard() }
         CharKey(",", false) { tap(); typing.punctuation(",") }
-        TextKey("space", weight = 2.6f, light = true) { tap(); typing.space() }
+        TextKey("space", weight = 2.6f) { tap(); typing.space() }
         if (!typing.language.hasApostropheKey || typing.plane != KeyPlane.LETTERS) {
             CharKey("'", false) { tap(); typing.type("'") }
         }
@@ -610,22 +565,22 @@ private fun RowScope.Spacer(weight: Float) {
 @Composable
 private fun RowScope.CharKey(label: String, capital: Boolean, onPress: () -> Unit) {
     val shown = if (capital) label.uppercase(Locale.ROOT) else label
-    KeyBase(weight = 1f, description = shown, onPress = onPress, light = true) {
-        Text(shown, fontSize = YankType.title, color = MaterialTheme.colorScheme.onSurface)
+    KeyBase(weight = 1f, description = shown, onPress = onPress) {
+        Text(shown, fontSize = YankType.title)
     }
 }
 
 @Composable
-private fun RowScope.TextKey(label: String, weight: Float, light: Boolean = false, onPress: () -> Unit) {
-    KeyBase(weight = weight, description = label, onPress = onPress, light = light) {
-        Text(label, fontSize = YankType.meta, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
+private fun RowScope.TextKey(label: String, weight: Float, onPress: () -> Unit) {
+    KeyBase(weight = weight, description = label, onPress = onPress) {
+        Text(label, fontSize = YankType.meta, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
 private fun RowScope.IconKey(icon: ImageVector, description: String, weight: Float, highlighted: Boolean = false, onPress: () -> Unit) {
     KeyBase(weight = weight, description = description, onPress = onPress, highlighted = highlighted) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(KEY_ICON))
+        Icon(icon, contentDescription = null, modifier = Modifier.size(KEY_ICON))
     }
 }
 
@@ -633,7 +588,7 @@ private fun RowScope.IconKey(icon: ImageVector, description: String, weight: Flo
 private fun RowScope.BackspaceKey(typing: TypingController, weight: Float = BACKSPACE_WEIGHT) {
     val view = LocalView.current
     KeyBase(weight = weight, description = "Delete", repeat = true, onPress = { performYankHaptic(view, YankHaptic.TAP); typing.backspace() }) {
-        Icon(Icons.AutoMirrored.Outlined.Backspace, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(KEY_ICON))
+        Icon(Icons.AutoMirrored.Outlined.Backspace, contentDescription = null, modifier = Modifier.size(KEY_ICON))
     }
 }
 
@@ -643,24 +598,16 @@ private fun RowScope.KeyBase(
     weight: Float,
     description: String,
     onPress: () -> Unit,
-    light: Boolean = false,
     highlighted: Boolean = false,
     repeat: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val colors = LocalYankColors.current
     val reduceMotion = LocalReduceMotion.current
     val scope = rememberCoroutineScope()
     val action by rememberUpdatedState(onPress)
     var pressed by remember { mutableStateOf(false) }
-    val container = when {
-        highlighted -> colors.accentSoft.compositeOver(colors.keyboardKey)
-        light -> colors.keyboardKey.copy(alpha = LIGHT_KEY_ALPHA)
-        else -> colors.keyboardKey
-    }
-    Surface(
-        shape = RoundedCornerShape(YankRadius.keyboardKey),
-        color = container,
+    YankKeyCap(
+        selected = highlighted,
         modifier = Modifier
             .weight(weight)
             .height(KEY_ROW_HEIGHT)
@@ -701,5 +648,4 @@ private fun RowScope.KeyBase(
     }
 }
 
-private const val LIGHT_KEY_ALPHA = 0.55f
 private const val BACKSPACE_WEIGHT = 1.5f

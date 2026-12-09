@@ -8,21 +8,28 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -40,13 +47,13 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -54,7 +61,6 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,14 +79,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.thepatientzero.yank.R
 import com.thepatientzero.yank.capture.ClipboardCapture
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipKind
@@ -102,18 +108,26 @@ import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.CLIP_MARK_SIZE
 import com.thepatientzero.yank.ui.components.ClipGlyph
 import com.thepatientzero.yank.ui.components.ClipPreview
+import com.thepatientzero.yank.ui.components.SectionLabel
+import com.thepatientzero.yank.ui.components.YankAppTile
+import com.thepatientzero.yank.ui.components.YankButton
+import com.thepatientzero.yank.ui.components.YankButtonStyle
+import com.thepatientzero.yank.ui.components.YankGroundIconButton
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.components.YankSegmented
 import com.thepatientzero.yank.ui.components.YankToast
-import com.thepatientzero.yank.ui.digest.DigestCardBanner
 import com.thepatientzero.yank.ui.devices.formatShortDate
+import com.thepatientzero.yank.ui.digest.DigestCardBanner
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
-import com.thepatientzero.yank.ui.theme.YankHaptic
+import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankHairline
+import com.thepatientzero.yank.ui.theme.YankHaptic
 import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
+import com.thepatientzero.yank.ui.theme.yankCardShadow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -123,20 +137,19 @@ import kotlinx.coroutines.withContext
 private const val CLIPS_TAG = "YankClipsScreen"
 private const val TOAST_DURATION_MS = 1500L
 private const val QUERY_BLANK = "{query}"
-private val ROW_MIN_HEIGHT = 52.dp
-private val HEADER_HEIGHT = 56.dp
 private val SEARCH_HEIGHT = 48.dp
 private val SEARCH_ICON = 20.dp
 private val SEARCH_PADDING = 18.dp
 private val LATEST_PADDING_V = 14.dp
-private val GROUP_BOTTOM = 6.dp
-private val LATEST_COPY_HEIGHT = 36.dp
+private val GROUP_LABEL_INSET = 22.dp
+private val GROUP_GAP = 14.dp
+private val ROW_META_WIDTH = 148.dp
 private val STATUS_MIN_HEIGHT = 40.dp
 private val STATUS_DOT = 8.dp
 private val SKELETON_WIDTHS = listOf(260.dp, 200.dp, 300.dp)
 private val SKELETON_BAR = 10.dp
 private val SKELETON_MARK_CORNER = 4.dp
-private val TOAST_BOTTOM = YankSpace.s6
+private val TOAST_BOTTOM = SEARCH_HEIGHT + YankSpace.s6
 private const val RECENT_TAB = 0
 private const val SAVED_TAB = 1
 private val TAB_LABELS = listOf("Recent", "Saved")
@@ -145,7 +158,7 @@ private data class FileSearchHits(val needle: String, val ids: Set<String>)
 
 private sealed interface RecentRow {
     data class Header(val group: ClipTimeGroup) : RecentRow
-    data class Item(val clip: ClipEntity, val showDivider: Boolean) : RecentRow
+    data class Item(val clip: ClipEntity, val first: Boolean, val last: Boolean) : RecentRow
 }
 
 private sealed interface SavedRow {
@@ -470,7 +483,7 @@ fun ClipsScreen(
                 if (items.isEmpty()) continue
                 add(RecentRow.Header(group))
                 items.forEachIndexed { index, clip ->
-                    add(RecentRow.Item(clip, showDivider = index < items.lastIndex))
+                    add(RecentRow.Item(clip, first = index == 0, last = index == items.lastIndex))
                 }
             }
         }
@@ -506,47 +519,19 @@ fun ClipsScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(HEADER_HEIGHT)
-                        .padding(start = YankSpace.s4, end = YankSpace.s1),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "Yank",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Settings",
-                        )
-                    }
-                }
-
-                SearchField(
-                    query = query,
-                    onQueryChange = { query = it },
-                    modifier = Modifier.padding(start = YankSpace.s4, end = YankSpace.s4, top = YankSpace.s1, bottom = YankSpace.s3),
-                )
-
-                YankSegmented(
-                    options = TAB_LABELS,
-                    selectedIndex = tab,
-                    onSelect = { tab = it },
-                    modifier = Modifier.padding(horizontal = YankSpace.s4),
-                )
+                ClipsHeader(tab = tab, onSelect = { tab = it }, onOpenSettings = onOpenSettings)
 
                 if (capturePaused) {
                     StatusRow(
@@ -609,7 +594,7 @@ fun ClipsScreen(
                             )
                         tab == RECENT_TAB -> LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = YankSpace.s5),
+                            contentPadding = PaddingValues(top = YankSpace.s4, bottom = YankSpace.s4),
                         ) {
                             if (digestCard != null) {
                                 item(key = "digest") {
@@ -646,7 +631,7 @@ fun ClipsScreen(
                                     is RecentRow.Item -> SwipeableClipRow(
                                         clip = row.clip,
                                         meta = ClipRepository.metaFor(row.clip, repository.deviceName),
-                                        showDivider = row.showDivider,
+                                        showDivider = !row.last,
                                         repository = repository,
                                         onTap = { copyClip(row.clip) },
                                         onLongPress = {
@@ -658,14 +643,14 @@ fun ClipsScreen(
                                             savingClip = row.clip
                                         },
                                         onDelete = { deleteClip(row.clip) },
-                                        modifier = itemModifier,
+                                        modifier = itemModifier.listCardRow(row.first, row.last),
                                     )
                                 }
                             }
                         }
                         else -> LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = YankSpace.s5),
+                            contentPadding = PaddingValues(top = YankSpace.s4, bottom = YankSpace.s4),
                         ) {
                             item(key = "new_note") {
                                 YankRow(
@@ -677,12 +662,14 @@ fun ClipsScreen(
                                     showDivider = savedRows.isNotEmpty(),
                                     onClick = onNewNote,
                                     onLongClick = null,
-                                    modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
+                                    modifier = (if (reduceMotion) Modifier else Modifier.animateItem())
+                                        .listCardRow(first = true, last = savedRows.isEmpty()),
                                 )
                             }
                             itemsIndexed(items = savedRows, key = { _, row -> row.key }) { index, row ->
-                                val itemModifier = if (reduceMotion) Modifier else Modifier.animateItem()
                                 val showDivider = index < savedRows.lastIndex
+                                val itemModifier = (if (reduceMotion) Modifier else Modifier.animateItem())
+                                    .listCardRow(first = false, last = !showDivider)
                                 when (row) {
                                     is SavedRow.Snippet -> YankRow(
                                         leading = {
@@ -754,6 +741,15 @@ fun ClipsScreen(
                         }
                     }
                 }
+
+                SearchField(
+                    query = query,
+                    onQueryChange = { query = it },
+                    modifier = Modifier.padding(
+                        start = YankSpace.s4, end = YankSpace.s4,
+                        top = YankSpace.s3, bottom = YankSpace.s4,
+                    ),
+                )
             }
 
             YankToast(
@@ -763,7 +759,6 @@ fun ClipsScreen(
                 isError = toastIsError,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
                     .padding(bottom = TOAST_BOTTOM),
             )
         }
@@ -864,18 +859,64 @@ fun ClipsScreen(
 }
 
 @Composable
+private fun ClipsHeader(tab: Int, onSelect: (Int) -> Unit, onOpenSettings: () -> Unit) {
+    val colors = LocalYankColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = YankSpace.s2)
+            .clip(RoundedCornerShape(bottomStart = YankRadius.block, bottomEnd = YankRadius.block))
+            .background(colors.ground)
+            .statusBarsPadding()
+            .padding(bottom = YankSpace.s4),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = SEARCH_PADDING, top = LATEST_PADDING_V, end = SEARCH_PADDING, bottom = YankSpace.s4),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
+        ) {
+            YankAppTile()
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    color = colors.onGround,
+                    style = MaterialTheme.typography.displaySmall,
+                )
+                Text(
+                    text = stringResource(R.string.identity_word),
+                    color = colors.highlight,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            YankGroundIconButton(Icons.Outlined.Settings, "Settings", onOpenSettings)
+        }
+        YankSegmented(
+            options = TAB_LABELS,
+            selectedIndex = tab,
+            onSelect = onSelect,
+            modifier = Modifier.padding(horizontal = YankSpace.s4),
+        )
+    }
+}
+
+@Composable
 private fun SearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalYankColors.current
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(SEARCH_HEIGHT)
+            .heightIn(min = SEARCH_HEIGHT)
             .clip(CircleShape)
-            .background(colors.field)
+            .background(colors.card)
+            .border(YankHairline.width, if (focused) colors.highlight else colors.controlBorder, CircleShape)
             .padding(start = SEARCH_PADDING, end = if (query.isNotEmpty()) YankSpace.s1 else SEARCH_PADDING),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
@@ -883,7 +924,7 @@ private fun SearchField(
         Icon(
             imageVector = Icons.Outlined.Search,
             contentDescription = null,
-            tint = colors.text2,
+            tint = colors.text,
             modifier = Modifier.size(SEARCH_ICON),
         )
         Box(
@@ -897,8 +938,9 @@ private fun SearchField(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
-                textStyle = TextStyle(fontSize = YankType.body, color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(colors.accentText),
+                interactionSource = source,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
+                cursorBrush = SolidColor(colors.text),
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics { contentDescription = "Search clips" },
@@ -931,8 +973,8 @@ private fun StatusRow(
             .fillMaxWidth()
             .padding(horizontal = YankSpace.s4)
             .padding(top = YankSpace.s3)
-            .clip(RoundedCornerShape(YankRadius.row))
-            .background(colors.group)
+            .clip(RoundedCornerShape(YankRadius.inset))
+            .background(colors.card)
             .heightIn(min = STATUS_MIN_HEIGHT)
             .padding(start = YankSpace.s3, end = YankSpace.s1),
         verticalAlignment = Alignment.CenterVertically,
@@ -952,11 +994,11 @@ private fun StatusRow(
             modifier = Modifier.weight(1f),
         )
         if (secondaryLabel != null && onSecondary != null) {
-            TextButton(onClick = onSecondary) {
+            YankSecondaryButton(onClick = onSecondary) {
                 Text(text = secondaryLabel, fontSize = YankType.meta)
             }
         }
-        TextButton(onClick = onAction) {
+        YankSecondaryButton(onClick = onAction) {
             Text(text = actionLabel, fontSize = YankType.meta)
         }
     }
@@ -974,49 +1016,52 @@ private fun LatestCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = YankSpace.s4)
-            .padding(top = YankSpace.s3)
-            .clip(RoundedCornerShape(YankRadius.group))
-            .background(colors.group)
-            .padding(horizontal = YankSpace.s4, vertical = LATEST_PADDING_V),
+            .yankCardShadow()
+            .clip(RoundedCornerShape(YankRadius.card))
+            .background(colors.card)
+            .padding(start = SEARCH_PADDING, end = LATEST_PADDING_V, top = LATEST_PADDING_V, bottom = LATEST_PADDING_V),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "From $meta",
-                fontSize = YankType.meta,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodySmall,
                 color = colors.text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = ClipRepository.displayTitle(clip),
-                fontSize = YankType.body,
+                style = MaterialTheme.typography.labelLarge,
+                fontFamily = if (ClipRepository.classify(clip).kind == ClipKind.CODE) FontFamily.Monospace else null,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = YankSpace.s1),
             )
         }
-        Button(
-            onClick = onCopy,
-            contentPadding = PaddingValues(horizontal = YankSpace.s4),
-            modifier = Modifier.height(LATEST_COPY_HEIGHT),
-        ) {
-            Text(text = "Copy", fontSize = YankType.body)
+        YankButton(onClick = onCopy, style = YankButtonStyle.Highlight) {
+            Text(text = "Copy")
         }
     }
 }
 
 @Composable
 private fun GroupHeader(title: String, modifier: Modifier = Modifier) {
-    Text(
+    SectionLabel(
         text = title,
-        fontSize = YankType.meta,
-        fontWeight = FontWeight.Medium,
-        color = LocalYankColors.current.text2,
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = YankSpace.s4, end = YankSpace.s4, top = YankSpace.s4, bottom = GROUP_BOTTOM),
+            .padding(horizontal = GROUP_LABEL_INSET, vertical = GROUP_GAP),
     )
+}
+
+@Composable
+private fun Modifier.listCardRow(first: Boolean, last: Boolean): Modifier {
+    val top = if (first) YankRadius.card else 0.dp
+    val bottom = if (last) YankRadius.card else 0.dp
+    val row = padding(horizontal = YankSpace.s4)
+    return (if (last) row.yankCardShadow() else row)
+        .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom))
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1033,45 +1078,44 @@ private fun YankRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalYankColors.current
-    Row(
+    val rowHeight = YankControlTarget.phoneRow - (if (showDivider) YankHairline.width else 0.dp)
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = YankSpace.s4),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(colors.card)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
-        leading()
-        Spacer(modifier = Modifier.width(YankSpace.s3))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = ROW_MIN_HEIGHT),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
-            ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = rowHeight)
+                .padding(horizontal = YankSpace.s4),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
+        ) {
+            leading()
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontFamily = if (titleMono) FontFamily.Monospace else null,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (trailing.isNotEmpty()) {
                 Text(
-                    text = title,
-                    fontSize = if (titleMono) YankType.code else YankType.body,
-                    fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.SansSerif,
+                    text = trailing,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = if (trailingMono) FontFamily.Monospace else null,
+                    color = colors.text2,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.widthIn(max = ROW_META_WIDTH),
                 )
-                if (trailing.isNotEmpty()) {
-                    Text(
-                        text = trailing,
-                        fontSize = YankType.meta,
-                        fontFamily = if (trailingMono) FontFamily.Monospace else FontFamily.SansSerif,
-                        color = colors.text2,
-                        maxLines = 1,
-                    )
-                }
             }
-            if (showDivider) {
-                HorizontalDivider(thickness = YankHairline.width, color = colors.line)
-            }
+        }
+        if (showDivider) {
+            HorizontalDivider(thickness = YankHairline.width, color = colors.divider)
         }
     }
 }
@@ -1119,7 +1163,7 @@ private fun SwipeableClipRow(
                     .fillMaxSize()
                     .background(
                         when {
-                            saving -> colors.accent
+                            saving -> colors.highlight
                             deleting -> colors.bad
                             else -> Color.Transparent
                         },
@@ -1131,13 +1175,13 @@ private fun SwipeableClipRow(
                     Icon(
                         imageVector = Icons.Outlined.BookmarkBorder,
                         contentDescription = "Save…",
-                        tint = colors.accentInk,
+                        tint = colors.ink,
                     )
                 } else if (deleting) {
                     Icon(
                         imageVector = Icons.Outlined.Delete,
                         contentDescription = "Delete",
-                        tint = Color.White,
+                        tint = MaterialTheme.colorScheme.onError,
                     )
                 }
             }
@@ -1181,7 +1225,7 @@ private fun LoadingRows() {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = ROW_MIN_HEIGHT)
+                    .heightIn(min = YankControlTarget.phoneRow)
                     .padding(horizontal = YankSpace.s4)
                     .semantics { contentDescription = "Loading" },
                 verticalAlignment = Alignment.CenterVertically,
@@ -1191,14 +1235,14 @@ private fun LoadingRows() {
                     modifier = Modifier
                         .size(CLIP_MARK_SIZE)
                         .clip(RoundedCornerShape(SKELETON_MARK_CORNER))
-                        .background(colors.field),
+                        .background(colors.fill),
                 )
                 Box(
                     modifier = Modifier
                         .width(width)
                         .height(SKELETON_BAR)
                         .clip(RoundedCornerShape(SKELETON_BAR / 2))
-                        .background(colors.field),
+                        .background(colors.fill),
                 )
             }
         }

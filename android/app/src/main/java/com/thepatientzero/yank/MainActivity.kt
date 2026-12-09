@@ -14,29 +14,28 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,20 +45,23 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.thepatientzero.yank.capture.CaptureResult
 import com.thepatientzero.yank.capture.ClipboardCapture
+import com.thepatientzero.yank.digest.DigestCard
 import com.thepatientzero.yank.ui.clips.ClipsScreen
+import com.thepatientzero.yank.ui.components.YankButton
 import com.thepatientzero.yank.ui.devices.AddDeviceScreen
 import com.thepatientzero.yank.ui.devices.ConnectServerScreen
 import com.thepatientzero.yank.ui.devices.DevicesScreen
 import com.thepatientzero.yank.ui.devices.RecoveryKeyGate
 import com.thepatientzero.yank.ui.devices.RecoveryKeyScreen
-import com.thepatientzero.yank.digest.DigestCard
 import com.thepatientzero.yank.ui.digest.DigestScreen
 import com.thepatientzero.yank.ui.meetings.MeetingsScreen
 import com.thepatientzero.yank.ui.onboarding.FirstRunScreen
@@ -70,15 +72,14 @@ import com.thepatientzero.yank.ui.speech.SpeechScreen
 import com.thepatientzero.yank.ui.speech.TypeOnScreen
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
-import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankMotion
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
 import com.thepatientzero.yank.ui.theme.YankType
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private val app: YankApplication get() = requireNotNull(application as? YankApplication)
@@ -138,7 +139,8 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            YankTheme {
+            val darkTheme = isSystemInDarkTheme()
+            YankTheme(darkTheme = darkTheme) {
                 val reduceMotion = LocalReduceMotion.current
                 val revealBlur = remember { Animatable(0f) }
                 val revealAlpha = remember { Animatable(1f) }
@@ -168,6 +170,7 @@ class MainActivity : FragmentActivity() {
                 }
 
                 if (isLocked) {
+                    StatusBarAppearance(darkIcons = !darkTheme)
                     AppLockOverlay(
                         errorMessage = lockErrorMessage,
                         onUnlock = {
@@ -178,6 +181,9 @@ class MainActivity : FragmentActivity() {
                 } else {
                     val navController = rememberNavController()
                     val startDestination = if (settings.firstRunCompleted) ROUTE_CLIPS else ROUTE_FIRST_RUN
+                    val currentEntry by navController.currentBackStackEntryAsState()
+                    val route = currentEntry?.destination?.route ?: startDestination
+                    StatusBarAppearance(darkIcons = !darkTheme && route != ROUTE_CLIPS)
                     // A tap on a notification is answered once: the request is cleared, so a later lock and unlock does not repeat it.
                     LaunchedEffect(digestRequested, settings.firstRunCompleted) {
                         if (digestRequested && settings.firstRunCompleted) {
@@ -203,7 +209,7 @@ class MainActivity : FragmentActivity() {
                         )
                         .graphicsLayer { alpha = revealAlpha.value }
 
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         Box(modifier = contentModifier) {
                             NavHost(
                                 navController = navController,
@@ -362,12 +368,19 @@ class MainActivity : FragmentActivity() {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(MaterialTheme.colorScheme.surface),
+                                    .background(MaterialTheme.colorScheme.background),
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun StatusBarAppearance(darkIcons: Boolean) {
+        SideEffect {
+            WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = darkIcons
         }
     }
 
@@ -526,7 +539,7 @@ private fun AppLockOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = YankSpace.s5),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -540,8 +553,7 @@ private fun AppLockOverlay(
         Spacer(modifier = Modifier.height(YankSpace.s4))
         Text(
             text = "Yank is locked",
-            fontSize = YankType.title,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
         if (errorMessage != null) {
@@ -554,15 +566,10 @@ private fun AppLockOverlay(
             )
         }
         Spacer(modifier = Modifier.height(YankSpace.s5))
-        Button(
+        YankButton(
             onClick = onUnlock,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.accent,
-                contentColor = colors.accentInk,
-            ),
-            modifier = Modifier.heightIn(min = YankControlTarget.touch),
         ) {
-            Text(text = "Unlock", fontWeight = FontWeight.SemiBold)
+            Text(text = "Unlock", fontWeight = FontWeight.Bold)
         }
     }
 }

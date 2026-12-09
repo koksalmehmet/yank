@@ -21,7 +21,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +51,7 @@ import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.sync.SyncDeviceEntry
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankControlTarget
@@ -60,11 +60,11 @@ import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 private const val HOLD_CONFIRM_DURATION_MS = 900L
 private const val HOLD_TICK_MS = 16L
@@ -174,15 +174,15 @@ private fun RecoveryKeyDialog(
                 Text(
                     text = formattedKey,
                     fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = YankType.code,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = YankType.body,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(YankRadius.group))
-                        .background(colors.group)
+                        .clip(RoundedCornerShape(YankRadius.card))
+                        .background(colors.card)
                         .padding(YankSpace.s4),
                 )
-                TextButton(
+                YankSecondaryButton(
                     onClick = {
                         if (onCopy()) {
                             copyFailed = false
@@ -195,7 +195,7 @@ private fun RecoveryKeyDialog(
                         .fillMaxWidth()
                         .heightIn(min = YankControlTarget.touch),
                 ) {
-                    Text(text = if (copied) "Copied" else "Copy", color = colors.accentText)
+                    Text(text = if (copied) "Copied" else "Copy", color = colors.text)
                 }
                 Text(
                     text = if (copyFailed) "Could not copy the recovery key." else "Copying keeps it out of your history.",
@@ -211,8 +211,8 @@ private fun RecoveryKeyDialog(
                     .fillMaxWidth()
                     .height(IntrinsicSize.Min)
                     .heightIn(min = YankControlTarget.touch)
-                    .clip(RoundedCornerShape(YankRadius.row))
-                    .background(if (reduceMotion && holding) colors.accent else colors.field)
+                    .clip(RoundedCornerShape(YankRadius.inset))
+                    .background(if (reduceMotion && holding) colors.highlight else colors.fill)
                     .semantics(mergeDescendants = true) {
                         role = Role.Button
                         contentDescription = "Hold: I saved it"
@@ -244,14 +244,14 @@ private fun RecoveryKeyDialog(
                             .fillMaxWidth(holdProgress)
                             .fillMaxHeight()
                             .align(Alignment.CenterStart)
-                            .background(colors.accent),
+                            .background(colors.highlight),
                     )
                 }
                 Text(
                     text = "Hold: I saved it",
                     fontSize = YankType.body,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (holdFilled) colors.accentInk else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                    color = if (holdFilled) colors.ink else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s3),
                 )
             }

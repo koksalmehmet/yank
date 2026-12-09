@@ -16,7 +16,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,8 +36,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,7 +50,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +74,8 @@ import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.GroupCard
 import com.thepatientzero.yank.ui.components.GroupRow
 import com.thepatientzero.yank.ui.components.GroupTitle
+import com.thepatientzero.yank.ui.components.YankChoiceRow
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
 import com.thepatientzero.yank.ui.components.YankSwitch
 import com.thepatientzero.yank.ui.components.YankToast
 import com.thepatientzero.yank.ui.onboarding.TileAddOutcome
@@ -273,7 +272,7 @@ fun SettingsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.group),
+            .background(colors.canvas),
     ) {
         Column(
             modifier = Modifier
@@ -296,17 +295,16 @@ fun SettingsScreen(
                 }
                 Text(
                     text = page?.title ?: "Settings",
-                    fontSize = YankType.body,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleMedium,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onBack, modifier = Modifier.padding(end = YankSpace.s2)) {
+                YankSecondaryButton(onClick = onBack, modifier = Modifier.padding(end = YankSpace.s2)) {
                     Text(
                         text = "Done",
                         fontSize = YankType.body,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.accentText,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.text,
                     )
                 }
             }
@@ -400,11 +398,11 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(horizontal = YankSpace.s5, vertical = YankSpace.s2),
                             )
                             if (problem.offersSecuritySettings) {
-                                TextButton(
+                                YankSecondaryButton(
                                     onClick = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) },
                                     modifier = Modifier.padding(horizontal = YankSpace.s4),
                                 ) {
-                                    Text(text = "Open Android Settings", color = colors.accentText)
+                                    Text(text = "Open Android Settings", color = colors.text)
                                 }
                             }
                         }
@@ -546,25 +544,16 @@ fun SettingsScreen(
             text = {
                 Column(modifier = Modifier.selectableGroup()) {
                     for (option in RetentionPeriod.entries) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = settings.retention == option,
-                                    role = Role.RadioButton,
-                                    onClick = { chooseRetention(option) },
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
-                        ) {
-                            RadioButton(selected = settings.retention == option, onClick = null)
-                            Text(text = option.label, fontSize = YankType.body, modifier = Modifier.padding(vertical = YankSpace.s3))
-                        }
+                        SettingsChoice(
+                            label = option.label,
+                            selected = settings.retention == option,
+                            onClick = { chooseRetention(option) },
+                        )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showRetentionDialog = false }) {
+                YankSecondaryButton(onClick = { showRetentionDialog = false }) {
                     Text("Cancel")
                 }
             },
@@ -580,30 +569,21 @@ fun SettingsScreen(
             text = {
                 Column(modifier = Modifier.selectableGroup()) {
                     for ((seconds, label) in AUTO_CLEAR_OPTIONS) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = settings.autoClearSeconds == seconds,
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        showAutoClearDialog = false
-                                        settingsStore.setAutoClearSeconds(seconds)
-                                        syncEngine.requestBackgroundSync()
-                                        performYankHaptic(view, YankHaptic.TAP)
-                                    },
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
-                        ) {
-                            RadioButton(selected = settings.autoClearSeconds == seconds, onClick = null)
-                            Text(text = label, fontSize = YankType.body, modifier = Modifier.padding(vertical = YankSpace.s3))
-                        }
+                        SettingsChoice(
+                            label = label,
+                            selected = settings.autoClearSeconds == seconds,
+                            onClick = {
+                                showAutoClearDialog = false
+                                settingsStore.setAutoClearSeconds(seconds)
+                                syncEngine.requestBackgroundSync()
+                                performYankHaptic(view, YankHaptic.TAP)
+                            },
+                        )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAutoClearDialog = false }) {
+                YankSecondaryButton(onClick = { showAutoClearDialog = false }) {
                     Text("Cancel")
                 }
             },
@@ -618,7 +598,7 @@ fun SettingsScreen(
             title = { Text("Keep clips for ${retentionConfirm.retention.label}?") },
             text = { Text("$clipCount older than ${retentionConfirm.retention.label} will be deleted. Saved stays.") },
             confirmButton = {
-                TextButton(
+                YankSecondaryButton(
                     onClick = {
                         val chosen = retentionConfirm.retention
                         pendingRetentionConfirm = null
@@ -645,7 +625,7 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingRetentionConfirm = null }) {
+                YankSecondaryButton(onClick = { pendingRetentionConfirm = null }) {
                     Text("Cancel")
                 }
             },
@@ -666,7 +646,7 @@ fun SettingsScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                YankSecondaryButton(
                     onClick = {
                         showClearDialog = false
                         scope.launch {
@@ -688,7 +668,7 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
+                YankSecondaryButton(onClick = { showClearDialog = false }) {
                     Text("Cancel")
                 }
             },
@@ -708,7 +688,7 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAbout = false }) {
+                YankSecondaryButton(onClick = { showAbout = false }) {
                     Text("Done")
                 }
             },
@@ -717,11 +697,24 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingsChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = LocalYankColors.current
+    YankChoiceRow(selected = selected, onClick = onClick) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            colors = RadioButtonDefaults.colors(selectedColor = colors.ink, unselectedColor = colors.text2),
+        )
+        Text(text = label, fontSize = YankType.body, modifier = Modifier.padding(vertical = YankSpace.s3))
+    }
+}
+
+@Composable
 private fun AboutLink(label: String, onClick: () -> Unit) {
     Text(
         text = label,
         fontSize = YankType.body,
-        color = LocalYankColors.current.accentText,
+        color = LocalYankColors.current.text,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)

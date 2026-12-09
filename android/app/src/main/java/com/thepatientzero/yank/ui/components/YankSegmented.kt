@@ -3,23 +3,38 @@
 
 package com.thepatientzero.yank.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.thepatientzero.yank.ui.theme.LocalYankColors
-import com.thepatientzero.yank.ui.theme.YankType
+import com.thepatientzero.yank.ui.theme.YankSpace
+import com.thepatientzero.yank.ui.theme.yankPillFocus
 
-private val SEGMENT_HEIGHT = 40.dp
+private val SEGMENT_HEIGHT = 36.dp
+private val SEGMENT_GAP = 6.dp
 
-/** Recent | Saved: a pill with a 1 dp outline, amber wash on the selected side, no check mark. */
 @Composable
 fun YankSegmented(
     options: List<String>,
@@ -28,25 +43,43 @@ fun YankSegmented(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalYankColors.current
-    val buttonColors = SegmentedButtonDefaults.colors(
-        activeContainerColor = colors.accentSoft,
-        activeContentColor = MaterialTheme.colorScheme.onSurface,
-        activeBorderColor = colors.segmentBorder,
-        inactiveContainerColor = Color.Transparent,
-        inactiveContentColor = MaterialTheme.colorScheme.onSurface,
-        inactiveBorderColor = colors.segmentBorder,
-    )
-    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .selectableGroup()
+            .background(colors.groundWash, CircleShape)
+            .padding(YankSpace.s1),
+        horizontalArrangement = Arrangement.spacedBy(SEGMENT_GAP),
+    ) {
         options.forEachIndexed { index, label ->
-            SegmentedButton(
-                selected = index == selectedIndex,
-                onClick = { onSelect(index) },
-                shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                colors = buttonColors,
-                icon = {},
-                modifier = Modifier.height(SEGMENT_HEIGHT),
+            val selected = index == selectedIndex
+            val source = remember { MutableInteractionSource() }
+            val focused by source.collectIsFocusedAsState()
+            val textColor = if (selected) colors.ink else colors.onGround
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = SEGMENT_HEIGHT)
+                    .yankPillFocus(focused, colors.highlight)
+                    .clip(CircleShape)
+                    .background(if (selected) colors.highlight else Color.Transparent)
+                    .selectable(
+                        selected = selected,
+                        interactionSource = source,
+                        indication = ripple(color = textColor),
+                        role = Role.RadioButton,
+                        onClick = { onSelect(index) },
+                    )
+                    .padding(horizontal = YankSpace.s1),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(text = label, fontSize = YankType.meta)
+                Text(
+                    text = label,
+                    color = textColor,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
