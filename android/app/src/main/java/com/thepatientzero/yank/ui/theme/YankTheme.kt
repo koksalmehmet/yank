@@ -58,7 +58,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.thepatientzero.yank.R
 
-/** Spacing scale from the redesign boards: 4, 8, 12, 16, 24, 32, 48. */
+/** Spacing scale from the redesign boards: 4, 8, 12, 16, 24, 32. */
 object YankSpace {
     val s1 = 4.dp
     val s2 = 8.dp
@@ -66,7 +66,6 @@ object YankSpace {
     val s4 = 16.dp
     val s5 = 24.dp
     val s6 = 32.dp
-    val s7 = 48.dp
 }
 
 object YankRadius {
@@ -115,6 +114,7 @@ data class YankColors(
     val controlBorder: Color,
     val tint: Color,
     val keyboardBackground: Color,
+    val swipeTrail: Color,
     val checkedTrack: Color,
     val checkedThumb: Color,
     val bad: Color,
@@ -150,6 +150,7 @@ private fun yankColors(dark: Boolean, sand: Color, darkCanvas: Color): YankColor
         controlBorder = if (dark) Color(0xFF6E675E) else Color(0xFF847F75),
         tint = if (dark) Color(0xFF4D3824) else Color(0xFFFFEBD9),
         keyboardBackground = if (dark) Color(0xFF2B2722) else sandDark,
+        swipeTrail = if (dark) Tangerine else Midnight,
         checkedTrack = if (dark) Tangerine else Midnight,
         checkedThumb = if (dark) Ink else Tangerine,
         bad = if (dark) LateTint else LateInk,

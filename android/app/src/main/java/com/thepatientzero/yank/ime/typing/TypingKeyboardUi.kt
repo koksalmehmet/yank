@@ -421,7 +421,7 @@ private fun LetterBlock(typing: TypingController, tap: () -> Unit) {
                     }
                     drawPath(
                         path = line,
-                        color = colors.highlight,
+                        color = colors.swipeTrail,
                         alpha = TRAIL_ALPHA,
                         style = Stroke(width = TRAIL_WIDTH.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )

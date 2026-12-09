@@ -37,6 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -125,8 +126,7 @@ fun MeetingsScreen(
             }
             Text(
                 text = recording?.name ?: "Meetings",
-                fontSize = YankType.body,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
                 textAlign = if (recording == null) TextAlign.Center else TextAlign.Start,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -183,6 +183,7 @@ fun MeetingsScreen(
                     )
                     LinearProgressIndicator(
                         progress = { current.progress },
+                        trackColor = colors.fill,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = YankSpace.s4),
                     )
                     Hint("This runs on your phone and can take a while for a long meeting. You can leave this screen.")

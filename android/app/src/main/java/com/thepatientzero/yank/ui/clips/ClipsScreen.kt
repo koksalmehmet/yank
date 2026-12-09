@@ -31,7 +31,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -75,8 +78,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -85,7 +90,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.thepatientzero.yank.R
 import com.thepatientzero.yank.capture.ClipboardCapture
 import com.thepatientzero.yank.data.ClipEntity
@@ -149,7 +156,6 @@ private val STATUS_DOT = 8.dp
 private val SKELETON_WIDTHS = listOf(260.dp, 200.dp, 300.dp)
 private val SKELETON_BAR = 10.dp
 private val SKELETON_MARK_CORNER = 4.dp
-private val TOAST_BOTTOM = SEARCH_HEIGHT + YankSpace.s6
 private const val RECENT_TAB = 0
 private const val SAVED_TAB = 1
 private val TAB_LABELS = listOf("Recent", "Saved")
@@ -488,6 +494,13 @@ fun ClipsScreen(
             }
         }
     }
+    val recentLeadingItems = (if (digestCard != null) 1 else 0) + (if (latestIncoming != null) 1 else 0)
+    val recentCardRanges = remember(recentRows, recentLeadingItems) {
+        val headers = recentRows.indices.filter { recentRows[it] is RecentRow.Header }
+        (headers + recentRows.size).zipWithNext { start, end ->
+            (start + recentLeadingItems + 1) until (end + recentLeadingItems)
+        }
+    }
 
     val savedRows = remember(liveClips, snippets, quicklinks, savedItems, needle) {
         val fromSnippets: List<SavedRow> = snippets.map { SavedRow.Snippet(it) }
@@ -521,7 +534,6 @@ fun ClipsScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -592,10 +604,7 @@ fun ClipsScreen(
                             CenteredMessage(
                                 "No saved items match “${query.trim()}”.",
                             )
-                        tab == RECENT_TAB -> LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = YankSpace.s4, bottom = YankSpace.s4),
-                        ) {
+                        tab == RECENT_TAB -> ClipCardList(cardRanges = recentCardRanges) {
                             if (digestCard != null) {
                                 item(key = "digest") {
                                     DigestCardBanner(
@@ -648,10 +657,7 @@ fun ClipsScreen(
                                 }
                             }
                         }
-                        else -> LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = YankSpace.s4, bottom = YankSpace.s4),
-                        ) {
+                        else -> ClipCardList(cardRanges = listOf(0..savedRows.size)) {
                             item(key = "new_note") {
                                 YankRow(
                                     leading = { ClipGlyph(Icons.Outlined.Add) },
@@ -740,8 +746,19 @@ fun ClipsScreen(
                             }
                         }
                     }
+
+                    YankToast(
+                        visible = toastVisible,
+                        label = toastLabel,
+                        nonce = toastNonce,
+                        isError = toastIsError,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = YankSpace.s1),
+                    )
                 }
 
+                SnackbarHost(hostState = snackbarHostState, modifier = Modifier.align(Alignment.CenterHorizontally))
                 SearchField(
                     query = query,
                     onQueryChange = { query = it },
@@ -751,16 +768,6 @@ fun ClipsScreen(
                     ),
                 )
             }
-
-            YankToast(
-                visible = toastVisible,
-                label = toastLabel,
-                nonce = toastNonce,
-                isError = toastIsError,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = TOAST_BOTTOM),
-            )
         }
     }
 
@@ -1056,11 +1063,52 @@ private fun GroupHeader(title: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun ClipCardList(cardRanges: List<IntRange>, content: LazyListScope.() -> Unit) {
+    val state = rememberLazyListState()
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = state,
+            contentPadding = PaddingValues(vertical = YankSpace.s4),
+            content = content,
+        )
+        ListCardShadows(
+            state = state,
+            cardRanges = cardRanges,
+            modifier = Modifier.matchParentSize().clipToBounds().zIndex(-1f),
+        )
+    }
+}
+
+@Composable
+private fun ListCardShadows(state: LazyListState, cardRanges: List<IntRange>, modifier: Modifier) {
+    Layout(
+        modifier = modifier,
+        content = { repeat(cardRanges.size) { Box(modifier = Modifier.yankCardShadow()) } },
+    ) { measurables, constraints ->
+        val info = state.layoutInfo
+        val inset = YankSpace.s4.roundToPx()
+        val width = (constraints.maxWidth - 2 * inset).coerceAtLeast(0)
+        val height = constraints.maxHeight
+        val extension = YankControlTarget.phoneRow.roundToPx()
+        val shadows = measurables.mapIndexedNotNull { index, measurable ->
+            val card = cardRanges[index]
+            val first = info.visibleItemsInfo.firstOrNull { it.index in card } ?: return@mapIndexedNotNull null
+            val last = info.visibleItemsInfo.last { it.index in card }
+            val top = if (first.index == card.first) first.offset + info.beforeContentPadding else -extension
+            val bottom = if (last.index == card.last) last.offset + last.size + info.beforeContentPadding else height + extension
+            measurable.measure(Constraints.fixed(width, (bottom - top).coerceAtLeast(0))) to top
+        }
+        layout(constraints.maxWidth, height) {
+            for ((shadow, top) in shadows) shadow.place(inset, top)
+        }
+    }
+}
+
 private fun Modifier.listCardRow(first: Boolean, last: Boolean): Modifier {
     val top = if (first) YankRadius.card else 0.dp
     val bottom = if (last) YankRadius.card else 0.dp
-    val row = padding(horizontal = YankSpace.s4)
-    return (if (last) row.yankCardShadow() else row)
+    return padding(horizontal = YankSpace.s4)
         .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom))
 }
 
