@@ -258,6 +258,7 @@ pub fn hold_confirm_button(label: &str, on_confirm: Rc<dyn Fn()>) -> gtk4::Box {
     btn.add_css_class("suggested-action");
     btn.add_css_class("yank-primary-btn");
     btn.add_css_class("yank-hold-btn");
+    btn.set_overflow(gtk4::Overflow::Hidden);
     btn.update_property(&[
         gtk4::accessible::Property::Label(label),
         gtk4::accessible::Property::Description("Hold for 0.9 seconds to confirm"),

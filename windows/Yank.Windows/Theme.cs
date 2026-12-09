@@ -256,109 +256,29 @@ internal sealed class Spring
     }
 }
 
-internal sealed class Switch : ToggleButton
+internal sealed class Switch : ToggleSwitch
 {
-    private const double TrackWidth = 44;
-    private const double TrackHeight = 26;
-    private const double KnobSize = 20;
-    private const double KnobInset = 2;
-    private static readonly string[] BackgroundKeys =
-    [
-        "ToggleButtonBackground",
-        "ToggleButtonBackgroundPointerOver",
-        "ToggleButtonBackgroundPressed",
-        "ToggleButtonBackgroundDisabled",
-        "ToggleButtonBackgroundChecked",
-        "ToggleButtonBackgroundCheckedPointerOver",
-        "ToggleButtonBackgroundCheckedPressed",
-        "ToggleButtonBackgroundCheckedDisabled",
-    ];
-
-    private static readonly string[] BorderKeys =
-    [
-        "ToggleButtonBorderBrush",
-        "ToggleButtonBorderBrushPointerOver",
-        "ToggleButtonBorderBrushPressed",
-        "ToggleButtonBorderBrushDisabled",
-        "ToggleButtonBorderBrushChecked",
-        "ToggleButtonBorderBrushCheckedPointerOver",
-        "ToggleButtonBorderBrushCheckedPressed",
-        "ToggleButtonBorderBrushCheckedDisabled",
-    ];
-
-    private readonly Border _track;
-    private readonly Border _knob;
+    private static readonly string[] States = ["", "PointerOver", "Pressed", "Disabled"];
 
     public Switch(bool on)
     {
-        _knob = new Border
-        {
-            Width = KnobSize,
-            Height = KnobSize,
-            CornerRadius = new CornerRadius(KnobSize / 2),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        _track = new Border
-        {
-            Width = TrackWidth,
-            Height = TrackHeight,
-            CornerRadius = new CornerRadius(TrackHeight / 2),
-            BorderThickness = new Thickness(1),
-            Child = _knob,
-        };
-        Content = _track;
-        Padding = new Thickness(0);
+        OnContent = "";
+        OffContent = "";
         MinWidth = 0;
-        MinHeight = 0;
-        BorderThickness = new Thickness(0);
-        Background = Theme.Transparent;
-        foreach (var key in BackgroundKeys)
+        var onFill = Theme.Dark ? Theme.Highlight : Theme.Ground;
+        var onKnob = Theme.Dark ? Theme.OnHighlight : Theme.Highlight;
+        foreach (var state in States)
         {
-            Resources[key] = Theme.Transparent;
+            Resources["ToggleSwitchFillOff" + state] = Theme.Fill;
+            Resources["ToggleSwitchStrokeOff" + state] = Theme.ControlBorder;
+            Resources["ToggleSwitchKnobFillOff" + state] = Theme.Card;
+            Resources["ToggleSwitchFillOn" + state] = onFill;
+            Resources["ToggleSwitchStrokeOn" + state] = Theme.Transparent;
+            Resources["ToggleSwitchKnobFillOn" + state] = onKnob;
         }
 
-        foreach (var key in BorderKeys)
-        {
-            Resources[key] = Theme.Transparent;
-        }
-
-        IsChecked = on;
-        Checked += (_, args) =>
-        {
-            Paint();
-            Toggled?.Invoke(this, args);
-        };
-        Unchecked += (_, args) =>
-        {
-            Paint();
-            Toggled?.Invoke(this, args);
-        };
-        IsEnabledChanged += (_, _) => Paint();
-        Paint();
-    }
-
-    public event RoutedEventHandler? Toggled;
-
-    public bool IsOn => IsChecked == true;
-
-    private void Paint()
-    {
-        var on = IsOn;
-        if (on)
-        {
-            _track.Background = Theme.Dark ? Theme.Highlight : Theme.Ground;
-            _track.BorderBrush = Theme.Transparent;
-            _knob.Background = Theme.Dark ? Theme.OnHighlight : Theme.Highlight;
-        }
-        else
-        {
-            _track.Background = Theme.Fill;
-            _track.BorderBrush = Theme.ControlBorder;
-            _knob.Background = Theme.Card;
-        }
-
-        _knob.Margin = new Thickness(on ? TrackWidth - 2 - KnobSize - KnobInset : KnobInset, 0, 0, 0);
+        IsOn = on;
+        IsEnabledChanged += (_, _) => Opacity = IsEnabled ? 1 : Metrics.DisabledOpacity;
         Opacity = IsEnabled ? 1 : Metrics.DisabledOpacity;
     }
 }
