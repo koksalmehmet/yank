@@ -113,7 +113,7 @@ internal fun FormTopBar(title: String, onClose: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(text = title, fontSize = YankType.body, fontWeight = FontWeight.Bold)
+        Text(text = title, style = MaterialTheme.typography.titleMedium)
         IconButton(onClick = onClose) {
             Icon(Icons.Outlined.Close, contentDescription = "Close")
         }

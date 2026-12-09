@@ -98,7 +98,6 @@ private const val NOTE_SIZE_WARNING_BYTES = SavedRecord.MAX_NOTE_BYTES - 1024
 private val TOP_BAR_HEIGHT = 56.dp
 private val TOP_BAR_SIDE = 48.dp
 private val FOOTER_ICON = 18.dp
-private val TEXT_MIN_HEIGHT = 240.dp
 private const val MIME_TEXT = "text/plain"
 private const val MIME_ANY = "*/*"
 
@@ -385,7 +384,7 @@ private fun NoteScreen(item: SavedItemEntity?, saved: SavedRepository, onBack: (
                 value = text,
                 onValueChange = { text = it },
                 placeholder = "Write a note",
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = YankSpace.s4),
             )
             (readState as? ReadAloudState.Failed)?.let {
                 Text(it.message, fontSize = YankType.meta, color = LocalYankColors.current.bad, modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s2))

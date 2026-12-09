@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -145,7 +146,7 @@ fun TypeOnScreen(
                         YankButton(
                             enabled = heard.isNotBlank() && chosen != null,
                             onClick = {
-                                val target = chosen ?: return@Button
+                                val target = chosen ?: return@YankButton
                                 scope.launch {
                                     val sent = syncEngine.sendTypedText(target.idHex, heard.trim())
                                     status = if (sent) "Sent to ${target.name}. It types within a few seconds, or when it next syncs." else "Sync is off."
