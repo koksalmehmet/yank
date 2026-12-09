@@ -18,10 +18,10 @@
 		-Server
 	}
 
-	@hashed path *.js *.css
+	@hashed path *.js *.css /media/*.ttf
 	header @hashed Cache-Control "public, max-age=31536000, immutable"
 
-	@html not path *.js *.css
+	@html not path *.js *.css /media/*.ttf
 	header @html Cache-Control "no-store"
 
 	try_files {path} /index.html

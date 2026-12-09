@@ -82,7 +82,10 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
     <div class="share-page">
       <header class="share-brand">
         <yank-mark />
-        <span>Yank</span>
+        <span class="identity-text">
+          <span class="brand-name">Yank</span>
+          <span class="brand-word">Trail</span>
+        </span>
       </header>
       @if (state() === 'loading') {
         <main class="share-main centered" aria-label="Loading share">
@@ -136,7 +139,7 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
             } @else if (item.kind === 'tool') {
               <button type="button" class="btn primary" (click)="openInYank()">Open in Yank</button>
             } @else {
-              <button type="button" class="btn primary" (click)="copyText()">
+              <button type="button" class="btn hl" (click)="copyText()">
                 <yank-icon name="copy" />
                 {{ copied() ? 'Copied' : 'Copy' }}
               </button>

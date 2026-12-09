@@ -49,7 +49,7 @@ import { ModalDialogDirective } from './modal-dialog.directive';
           @if (suggestedGroup(); as name) {
             <p class="ai-suggestion">
               <span>{{ name }}</span>
-              <button type="button" class="btn compact" [disabled]="busy() !== null" (click)="moveToSuggestion(name)">Move</button>
+              <button type="button" class="btn" [disabled]="busy() !== null" (click)="moveToSuggestion(name)">Move</button>
             </p>
           }
         </div>

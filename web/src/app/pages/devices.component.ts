@@ -74,7 +74,7 @@ function removalMessage(name: string, result: RotationResult): string {
             @if (devicesError(); as error) {
               <div class="section-error" role="alert">
                 <p class="error-text">{{ error }}</p>
-                <button type="button" class="btn compact" [disabled]="devicesLoading()" (click)="refreshDevices()">Retry</button>
+                <button type="button" class="btn" [disabled]="devicesLoading()" (click)="refreshDevices()">Retry</button>
               </div>
             }
             <div>
@@ -122,7 +122,7 @@ function removalMessage(name: string, result: RotationResult): string {
                   <span class="l">Recovery key</span>
                   <span class="fr-value">{{ label }}</span>
                   @if (canMakeRecoveryKey()) {
-                    <button type="button" class="btn compact" (click)="openMakeRecovery()">
+                    <button type="button" class="btn" (click)="openMakeRecovery()">
                       {{ hasRecoveryData() ? 'Make a new one…' : 'Set up a separate one…' }}
                     </button>
                   }
@@ -155,7 +155,7 @@ function removalMessage(name: string, result: RotationResult): string {
             @if (passkeysError(); as error) {
               <div class="section-error" role="alert">
                 <p class="error-text">{{ error }}</p>
-                <button type="button" class="btn compact" [disabled]="passkeysLoading()" (click)="refreshPasskeys()">Retry</button>
+                <button type="button" class="btn" [disabled]="passkeysLoading()" (click)="refreshPasskeys()">Retry</button>
               </div>
             }
             <div>

@@ -97,8 +97,8 @@ interface SavedClipNotice {
         <div class="inline-banner" role="region" aria-label="Passkey setup">
           <span class="inline-banner-text">Add a passkey to sign in on this browser without your phone.</span>
           <div class="inline-banner-actions">
-            <button type="button" class="btn primary compact" (click)="startAddPasskey()">Add passkey</button>
-            <button type="button" class="btn compact" (click)="dismissPasskeyPrompt()">Not now</button>
+            <button type="button" class="btn primary" (click)="startAddPasskey()">Add passkey</button>
+            <button type="button" class="btn" (click)="dismissPasskeyPrompt()">Not now</button>
           </div>
         </div>
       }
@@ -110,7 +110,7 @@ interface SavedClipNotice {
           @if (store.syncStatus() === 'error' && (store.liveClips().length > 0 || store.initialSyncDone())) {
             <div class="sync-banner" role="status">
               <span class="sync-banner-text">{{ reconnectingLabel() }}</span>
-              <button type="button" class="btn compact" (click)="store.retrySync()">Retry</button>
+              <button type="button" class="btn" (click)="store.retrySync()">Retry</button>
             </div>
           }
 
@@ -121,7 +121,7 @@ interface SavedClipNotice {
               </span>
               <div class="inline-banner-actions">
                 @if (notice.hiddenBySearch) {
-                  <button type="button" class="btn compact" (click)="revealSavedClip(notice.id)">Show clip</button>
+                  <button type="button" class="btn" (click)="revealSavedClip(notice.id)">Show clip</button>
                 }
                 <button type="button" class="link-btn" aria-label="Dismiss notice" (click)="dismissSavedClipNotice()">Dismiss</button>
               </div>
@@ -155,7 +155,7 @@ interface SavedClipNotice {
             } @else if (isInitialError()) {
               <div class="list-state list-state-column" role="alert">
                 <p class="error-text">Could not load clips from the sync server.</p>
-                <button type="button" class="btn compact" (click)="store.retrySync()">Retry</button>
+                <button type="button" class="btn" (click)="store.retrySync()">Retry</button>
               </div>
             } @else {
               @for (group of groups(); track group.key) {
@@ -222,7 +222,7 @@ interface SavedClipNotice {
               <p class="preview-source">{{ previewSubtitle(clip) }}</p>
               <h2 #previewHeading tabindex="-1">{{ clip.title }}</h2>
               <div class="actions">
-                <button type="button" class="btn primary" (click)="copySelected()">
+                <button type="button" class="btn hl" (click)="copySelected()">
                   <yank-icon name="copy" />
                   {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
                 </button>
@@ -249,7 +249,7 @@ interface SavedClipNotice {
                     <div class="file-error-box">
                       <p class="error-text" role="alert">{{ err.message }}</p>
                       @if (err.retryable) {
-                        <button type="button" class="btn compact" (click)="retryLoadFile(clip)">Retry</button>
+                        <button type="button" class="btn" (click)="retryLoadFile(clip)">Retry</button>
                       }
                     </div>
                   } @else if (isLoadingImage(clip)) {
@@ -287,7 +287,7 @@ interface SavedClipNotice {
                     <div class="file-error-box">
                       <p class="error-text" role="alert">{{ err.message }}</p>
                       @if (err.retryable) {
-                        <button type="button" class="btn compact" (click)="retryLoadFile(clip)">Retry</button>
+                        <button type="button" class="btn" (click)="retryLoadFile(clip)">Retry</button>
                       }
                     </div>
                   } @else if (isLoadingText(clip)) {
@@ -319,7 +319,7 @@ interface SavedClipNotice {
             }
 
             <div class="mobile-actions">
-              <button type="button" class="btn primary" (click)="copySelected()">
+              <button type="button" class="btn hl" (click)="copySelected()">
                 {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
               </button>
               @if (clip.type === 'text') {
