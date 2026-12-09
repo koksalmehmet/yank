@@ -16,10 +16,11 @@ use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note
 use crate::sync::models::InboxToken;
 use crate::sync::{EmailKeys, now_unix_seconds};
 use crate::ui::{
-    format_countdown, format_grouped_code, hold_confirm_button, key_cap_group, qr_code_widget,
-    trigger_tokens,
+    SETTINGS_ACTION_GROUP, SETTINGS_PAGE_ACTION, SettingsDialogExt, app_tile, format_countdown,
+    format_grouped_code, hold_confirm_button, key_cap_group, qr_code_widget, trigger_tokens,
 };
 use gtk4::gdk;
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -31,8 +32,16 @@ use std::time::Duration;
 const SAVE_SETTING_FAILED: &str = "Could not save the setting";
 /// What "Empty the clipboard after" offers, in seconds. Zero is off.
 const AUTO_CLEAR_CHOICES: [u32; 5] = [0, 30, 60, 300, 3_600];
-const SETTINGS_WIDTH: i32 = 740;
-const SETTINGS_HEIGHT: i32 = 520;
+const SETTINGS_WIDTH: i32 = 808;
+const SETTINGS_HEIGHT: i32 = 500;
+const SIDEBAR_WIDTH: i32 = 224;
+const SIDEBAR_FOOTER: &str = "istanoz";
+const MENU_SPACING: i32 = 2;
+const MENU_ROW_SPACING: i32 = 10;
+const IDENTITY_NAME: &str = "Yank";
+const IDENTITY_WORD: &str = "Trail";
+const IDENTITY_SPACING: i32 = 12;
+const IDENTITY_WORDS_SPACING: i32 = 2;
 const WAITING_FOR_DEVICE: &str = "Waiting for the other device";
 const PASTE_LINK_PLACEHOLDER: &str = "Paste link";
 const PASTE_LINK_LABEL: &str = "Link the other device shows";
@@ -88,27 +97,131 @@ pub fn present_preferences(
     parent: Option<&gtk4::Widget>,
     ctx: &AppContext,
     initial_page: Option<PreferencesPageId>,
-) -> adw::PreferencesDialog {
-    let dialog = adw::PreferencesDialog::new();
+) -> adw::Dialog {
+    let dialog = adw::Dialog::new();
     dialog.set_title("Yank settings");
-    dialog.set_search_enabled(false);
     dialog.set_content_width(SETTINGS_WIDTH);
     dialog.set_content_height(SETTINGS_HEIGHT);
 
-    dialog.add(&build_general_page(ctx, &dialog));
-    dialog.add(&build_history_page(ctx, &dialog));
-    dialog.add(&build_devices_page(ctx, &dialog));
-    dialog.add(&build_commands_page(ctx, &dialog));
+    let stack = gtk4::Stack::new();
+    stack.set_hexpand(true);
+    stack.set_vexpand(true);
+    let heading = gtk4::Label::new(None);
+    heading.add_css_class("yank-page-title");
+    heading.set_xalign(0.0);
 
-    if let Some(page_id) = initial_page {
-        dialog.set_visible_page_name(page_id.name());
+    let pages = [
+        (PreferencesPageId::General, build_general_page(ctx, &dialog)),
+        (PreferencesPageId::History, build_history_page(ctx, &dialog)),
+        (PreferencesPageId::Devices, build_devices_page(ctx, &dialog)),
+        (PreferencesPageId::Commands, build_commands_page(ctx, &dialog)),
+    ];
+    let menu = gtk4::Box::new(gtk4::Orientation::Vertical, MENU_SPACING);
+    let mut group_leader: Option<gtk4::ToggleButton> = None;
+    let mut buttons: Vec<(PreferencesPageId, gtk4::ToggleButton)> = Vec::new();
+    for (id, page) in &pages {
+        let id = *id;
+        stack.add_named(page, Some(id.name()));
+        let button = menu_button(id);
+        if let Some(leader) = &group_leader {
+            button.set_group(Some(leader));
+        } else {
+            group_leader = Some(button.clone());
+        }
+        let stack = stack.clone();
+        let heading = heading.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                stack.set_visible_child_name(id.name());
+                heading.set_text(id.title());
+            }
+        });
+        menu.append(&button);
+        buttons.push((id, button));
     }
+
+    let sidebar = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    sidebar.add_css_class("yank-sidebar");
+    sidebar.set_width_request(SIDEBAR_WIDTH);
+    sidebar.append(&identity_block());
+    sidebar.append(&menu);
+    let footer = gtk4::Label::new(Some(SIDEBAR_FOOTER));
+    footer.add_css_class("yank-sidebar-footer");
+    footer.set_xalign(0.0);
+    footer.set_vexpand(true);
+    footer.set_valign(gtk4::Align::End);
+    sidebar.append(&footer);
+
+    let main = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    main.set_hexpand(true);
+    let header = adw::HeaderBar::new();
+    header.add_css_class("flat");
+    header.set_show_title(false);
+    header.set_show_start_title_buttons(false);
+    header.set_show_end_title_buttons(true);
+    main.append(&header);
+    main.append(&heading);
+    main.append(&stack);
+
+    let layout = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    layout.append(&sidebar);
+    layout.append(&main);
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&layout));
+    dialog.set_child(Some(&toast_overlay));
+
+    let select_page = gio::SimpleAction::new(SETTINGS_PAGE_ACTION, Some(glib::VariantTy::STRING));
+    select_page.connect_activate(move |_, name| {
+        let Some(name) = name.and_then(glib::Variant::str) else {
+            return;
+        };
+        if let Some((_, button)) = buttons.iter().find(|(id, _)| id.name() == name) {
+            button.set_active(true);
+        }
+    });
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action(&select_page);
+    dialog.insert_action_group(SETTINGS_ACTION_GROUP, Some(&actions));
+
+    dialog.set_visible_page_name(initial_page.unwrap_or(PreferencesPageId::General).name());
 
     dialog.present(parent);
     if let Some(recovery_key) = ctx.unsaved_recovery_key() {
         show_recovery_key_sheet(&dialog, ctx, &recovery_key);
     }
     dialog
+}
+
+fn menu_button(id: PreferencesPageId) -> gtk4::ToggleButton {
+    let icon = gtk4::Image::from_icon_name(id.icon_name());
+    let label = gtk4::Label::new(Some(id.title()));
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, MENU_ROW_SPACING);
+    content.append(&icon);
+    content.append(&label);
+    let button = gtk4::ToggleButton::new();
+    button.set_child(Some(&content));
+    button.add_css_class("flat");
+    button.add_css_class("yank-menu-row");
+    button
+}
+
+fn identity_block() -> gtk4::Box {
+    let name = gtk4::Label::new(Some(IDENTITY_NAME));
+    name.add_css_class("yank-identity-name");
+    name.set_xalign(0.0);
+    let word = gtk4::Label::new(Some(IDENTITY_WORD));
+    word.add_css_class("yank-identity-word");
+    word.set_xalign(0.0);
+    let words = gtk4::Box::new(gtk4::Orientation::Vertical, IDENTITY_WORDS_SPACING);
+    words.set_valign(gtk4::Align::Center);
+    words.append(&name);
+    words.append(&word);
+
+    let block = gtk4::Box::new(gtk4::Orientation::Horizontal, IDENTITY_SPACING);
+    block.add_css_class("yank-identity");
+    block.append(&app_tile());
+    block.append(&words);
+    block
 }
 
 fn page_for(id: PreferencesPageId) -> adw::PreferencesPage {
@@ -119,7 +232,7 @@ fn page_for(id: PreferencesPageId) -> adw::PreferencesPage {
         .build()
 }
 
-fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
+fn build_general_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesPage {
     let page = page_for(PreferencesPageId::General);
 
     let keys_group = adw::PreferencesGroup::new();
@@ -223,7 +336,7 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
 /// `on_chosen` runs once a choice is in effect.
 fn build_agent_group(
     ctx: &AppContext,
-    dialog: &adw::PreferencesDialog,
+    dialog: &adw::Dialog,
     on_chosen: Rc<dyn Fn()>,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
@@ -326,7 +439,7 @@ fn program_names(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
+fn build_history_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesPage {
     let page = page_for(PreferencesPageId::History);
     let group = adw::PreferencesGroup::new();
 
@@ -511,7 +624,7 @@ fn auto_clear_label(seconds: u32) -> String {
     }
 }
 
-fn build_clipboard_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+fn build_clipboard_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
 
     // A time chosen on another device that this list lacks stays in the list, so it shows as chosen.
@@ -564,7 +677,7 @@ fn build_clipboard_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> a
     group
 }
 
-fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
+fn build_commands_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesPage {
     let page = page_for(PreferencesPageId::Commands);
     let group = adw::PreferencesGroup::new();
     let mut ask_row = None;
@@ -612,7 +725,7 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw
     page
 }
 
-fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
+fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesPage {
     let page = page_for(PreferencesPageId::Devices);
 
     let addr_row = adw::ActionRow::builder()
@@ -1184,7 +1297,7 @@ impl TokenRows {
 }
 
 /// Builds the token rows on the page. Returns what reads the tokens again.
-fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &adw::PreferencesPage) -> Rc<dyn Fn()> {
+fn build_tokens_group(ctx: &AppContext, dialog: &adw::Dialog, page: &adw::PreferencesPage) -> Rc<dyn Fn()> {
     let switch = adw::SwitchRow::builder().title(EMAIL_SWITCH_TITLE).build();
     let email_group = adw::PreferencesGroup::builder().visible(false).build();
     email_group.add(&switch);
@@ -1276,7 +1389,7 @@ fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &
     })
 }
 
-fn confirm_browser_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &TokenRows) {
+fn confirm_browser_off(dialog: &adw::Dialog, ctx: &AppContext, ui: &TokenRows) {
     let alert = adw::AlertDialog::new(Some(BROWSER_OFF_TITLE), Some(BROWSER_OFF_BODY));
     alert.add_response("cancel", "Cancel");
     alert.add_response("off", "Turn off");
@@ -1305,7 +1418,7 @@ fn confirm_browser_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &T
     alert.present(Some(dialog));
 }
 
-fn confirm_email_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &TokenRows) {
+fn confirm_email_off(dialog: &adw::Dialog, ctx: &AppContext, ui: &TokenRows) {
     let alert = adw::AlertDialog::new(Some(EMAIL_OFF_TITLE), Some(EMAIL_OFF_BODY));
     alert.add_response("cancel", "Cancel");
     alert.add_response("off", "Turn off");
@@ -1334,7 +1447,7 @@ fn confirm_email_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &Tok
     alert.present(Some(dialog));
 }
 
-fn read_inbox_tokens(ctx: &AppContext, dialog: &adw::PreferencesDialog, ui: &TokenRows) {
+fn read_inbox_tokens(ctx: &AppContext, dialog: &adw::Dialog, ui: &TokenRows) {
     if !ctx.has_active_sync() || ctx.account_removed() {
         ui.email_group.set_visible(false);
         ui.others.set_visible(false);
@@ -1387,7 +1500,7 @@ fn read_inbox_tokens(ctx: &AppContext, dialog: &adw::PreferencesDialog, ui: &Tok
 }
 
 /// Shows the keys of the email switch once. They are kept nowhere on this computer.
-fn show_email_keys_sheet(parent: &adw::PreferencesDialog, ctx: &AppContext, keys: &EmailKeys) {
+fn show_email_keys_sheet(parent: &adw::Dialog, ctx: &AppContext, keys: &EmailKeys) {
     let sheet = adw::Dialog::builder()
         .title(EMAIL_SWITCH_TITLE)
         .content_width(480)
@@ -1426,7 +1539,7 @@ fn show_email_keys_sheet(parent: &adw::PreferencesDialog, ctx: &AppContext, keys
 }
 
 /// Shows the send key of "Save from the browser" once. It is kept nowhere on this computer.
-fn show_browser_key_sheet(parent: &adw::PreferencesDialog, ctx: &AppContext, send_key: &str) {
+fn show_browser_key_sheet(parent: &adw::Dialog, ctx: &AppContext, send_key: &str) {
     let sheet = adw::Dialog::builder().title(BROWSER_SWITCH_TITLE).content_width(480).build();
     let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
     bx.set_margin_top(20);
@@ -1496,7 +1609,7 @@ fn copy_field(ctx: &AppContext, label: &str, value: &str) -> gtk4::Box {
 
 /// The "Recovery key" row of the Devices page: when it was saved, and a way to make a new one.
 /// Returns what refreshes it from the last device list.
-fn build_recovery_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &adw::PreferencesPage) -> Rc<dyn Fn()> {
+fn build_recovery_group(ctx: &AppContext, dialog: &adw::Dialog, page: &adw::PreferencesPage) -> Rc<dyn Fn()> {
     let group = adw::PreferencesGroup::new();
     let row = adw::ActionRow::builder().title("Recovery key").use_markup(false).build();
     let button = gtk4::Button::new();
@@ -1571,7 +1684,7 @@ fn recovery_status(summary: &RecoverySummary) -> String {
 
 fn make_recovery_key(
     ctx: &AppContext,
-    dialog: &adw::PreferencesDialog,
+    dialog: &adw::Dialog,
     busy: &Rc<Cell<bool>>,
     refresh: &Rc<dyn Fn()>,
     replace: bool,
@@ -1593,7 +1706,7 @@ fn make_recovery_key(
 }
 
 fn show_recovery_key_sheet(
-    parent: &adw::PreferencesDialog,
+    parent: &adw::Dialog,
     ctx: &AppContext,
     recovery_key: &str,
 ) {
@@ -1731,7 +1844,7 @@ fn pair_again_line(names: &[String]) -> String {
 }
 
 /// Asks whether to remove a device. Removing changes the account key, so it says what that means first.
-fn confirm_device_removal(dialog: &adw::PreferencesDialog, ctx: &AppContext, device: &ListedDevice) {
+fn confirm_device_removal(dialog: &adw::Dialog, ctx: &AppContext, device: &ListedDevice) {
     let preview = ctx.removal_preview(&device.id);
     let mut body = REMOVE_DEVICE_BODY.to_string();
     if !preview.must_pair_again.is_empty() {
@@ -1782,7 +1895,7 @@ fn enrollment_handler(
     btn: &gtk4::Button,
     busy: &Rc<Cell<bool>>,
     error_row: &adw::ActionRow,
-    dialog: &adw::PreferencesDialog,
+    dialog: &adw::Dialog,
     ctx: &AppContext,
     apply_visibility: &Rc<dyn Fn()>,
     idle_label: &'static str,
@@ -1917,7 +2030,7 @@ struct HelloState {
 }
 
 fn show_add_device_sheet(
-    parent: &adw::PreferencesDialog,
+    parent: &adw::Dialog,
     ctx: &AppContext,
     initial_offer: PairingOffer,
     on_paired: Rc<dyn Fn()>,

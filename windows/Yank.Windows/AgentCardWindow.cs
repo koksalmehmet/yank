@@ -34,7 +34,7 @@ internal sealed class AgentCardWindow
         Chrome.Prepare(_window, WindowRole.Card);
         _frame = new ContentControl
         {
-            Background = Theme.Panel,
+            Background = Theme.Card,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
             IsTabStop = true,
             Padding = new Thickness(0),
@@ -70,8 +70,8 @@ internal sealed class AgentCardWindow
         _asking?.Dispose();
         _asking = new CancellationTokenSource();
         var content = Shell();
-        content.Children.Add(Widgets.Text(question, TypeScale.Body, secondary: true));
-        content.Children.Add(Widgets.Text("Asking " + agentTitle + "…", TypeScale.Input, semibold: true));
+        content.Children.Add(Widgets.Text(question, TypeScale.Small, secondary: true));
+        content.Children.Add(Widgets.Text("Asking " + agentTitle + "…", TypeScale.Body, strong: true));
         Present(content);
         return _asking.Token;
     }
@@ -81,7 +81,7 @@ internal sealed class AgentCardWindow
         var content = Shell();
         if (card.Title is { } title)
         {
-            var heading = Widgets.Text(title, TypeScale.Input, semibold: true);
+            var heading = Widgets.Text(title, TypeScale.Body, strong: true);
             AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
             content.Children.Add(heading);
         }
@@ -89,7 +89,7 @@ internal sealed class AgentCardWindow
         var body = BodyView(card.Body);
         content.Children.Add(new ScrollViewer { Content = body, MaxHeight = CardHeight - 140, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
         var source = agentTitle + " on this PC · " + Math.Max(1, (int)Math.Round(took.TotalSeconds)).ToString(CultureInfo.InvariantCulture) + " s";
-        content.Children.Add(Widgets.Text(card.Footer is { } footer ? footer + " · " + source : source, TypeScale.Caption, secondary: true));
+        content.Children.Add(Widgets.Text(card.Footer is { } footer ? footer + " · " + source : source, TypeScale.Small, secondary: true));
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
         buttons.Children.Add(CopyButton(card.Body is AgentCardBody.Table ? "Copy as table" : "Copy", card.PlainText));
@@ -109,7 +109,7 @@ internal sealed class AgentCardWindow
     public void ShowDigest(DigestCard digest)
     {
         var content = Shell();
-        var heading = Widgets.Text("This morning", TypeScale.Input, semibold: true);
+        var heading = Widgets.Text("This morning", TypeScale.Body, strong: true);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
         content.Children.Add(heading);
         var sections = new StackPanel { Spacing = Space.Lg };
@@ -128,10 +128,10 @@ internal sealed class AgentCardWindow
         }
 
         var section = new StackPanel { Spacing = Space.Sm };
-        section.Children.Add(Widgets.Text(title, TypeScale.Body, secondary: true, semibold: true));
+        section.Children.Add(Widgets.Text(title, TypeScale.Small, secondary: true, strong: true));
         foreach (var line in lines)
         {
-            var text = Widgets.Text(line, TypeScale.Input);
+            var text = Widgets.Text(line, TypeScale.Body);
             text.TextWrapping = TextWrapping.Wrap;
             section.Children.Add(text);
         }
@@ -142,7 +142,7 @@ internal sealed class AgentCardWindow
     public void ShowError(string message, Action askAgain)
     {
         var content = Shell();
-        var text = Widgets.Text(message, TypeScale.Input);
+        var text = Widgets.Text(message, TypeScale.Body);
         text.Foreground = Theme.Danger;
         text.TextWrapping = TextWrapping.Wrap;
         content.Children.Add(text);
@@ -198,7 +198,7 @@ internal sealed class AgentCardWindow
 
     private static UIElement TextView(string text)
     {
-        var block = Widgets.Text(text, TypeScale.Input);
+        var block = Widgets.Text(text, TypeScale.Body);
         block.TextWrapping = TextWrapping.Wrap;
         block.IsTextSelectionEnabled = true;
         return block;
@@ -216,7 +216,7 @@ internal sealed class AgentCardWindow
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         for (var column = 0; column < table.Columns.Count; column++)
         {
-            Place(grid, Widgets.Text(table.Columns[column], TypeScale.Body, secondary: true, semibold: true), 0, column);
+            Place(grid, Widgets.Text(table.Columns[column], TypeScale.Small, secondary: true, strong: true), 0, column);
         }
 
         for (var row = 0; row < table.Rows.Count; row++)
@@ -224,7 +224,7 @@ internal sealed class AgentCardWindow
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             for (var column = 0; column < table.Columns.Count; column++)
             {
-                var cell = Widgets.Text(table.Rows[row][column], TypeScale.Input);
+                var cell = Widgets.Text(table.Rows[row][column], TypeScale.Body);
                 cell.IsTextSelectionEnabled = true;
                 Place(grid, cell, row + 1, column);
             }
@@ -246,10 +246,10 @@ internal sealed class AgentCardWindow
         foreach (var item in list.Items)
         {
             var row = new StackPanel { Spacing = Space.Xxs };
-            row.Children.Add(Widgets.Text(item.Title, TypeScale.Input));
+            row.Children.Add(Widgets.Text(item.Title, TypeScale.Body));
             if (item.Detail is { Length: > 0 } detail)
             {
-                row.Children.Add(Widgets.Text(detail, TypeScale.Body, secondary: true));
+                row.Children.Add(Widgets.Text(detail, TypeScale.Small, secondary: true));
             }
 
             stack.Children.Add(row);
@@ -269,14 +269,14 @@ internal sealed class AgentCardWindow
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(BarLabelWidth) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var label = Widgets.Text(point.Label, TypeScale.Body);
+            var label = Widgets.Text(point.Label, TypeScale.Small);
             var share = top <= 0 ? 0 : Math.Max(point.Value, 0) / top;
             var track = new Grid { Height = BarHeight };
             track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(share, GridUnitType.Star) });
             track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - share, GridUnitType.Star) });
-            var bar = new Border { Background = Theme.Amber, CornerRadius = new CornerRadius(Radius.Xs) };
+            var bar = new Border { Background = Theme.Highlight, CornerRadius = new CornerRadius(Radius.Swatch) };
             track.Children.Add(bar);
-            var value = Widgets.Text(point.Value.ToString("0.##", CultureInfo.CurrentCulture), TypeScale.Body, secondary: true);
+            var value = Widgets.Text(point.Value.ToString("0.##", CultureInfo.CurrentCulture), TypeScale.Small, secondary: true);
             Grid.SetColumn(track, 1);
             Grid.SetColumn(value, 2);
             row.Children.Add(label);
@@ -293,7 +293,7 @@ internal sealed class AgentCardWindow
         var low = chart.Points.Min(static point => point.Value);
         var high = chart.Points.Max(static point => point.Value);
         var span = high - low;
-        var line = new Polyline { Stroke = Theme.Amber, StrokeThickness = LineThickness };
+        var line = new Polyline { Stroke = Theme.Ink, StrokeThickness = LineThickness };
         for (var index = 0; index < chart.Points.Count; index++)
         {
             var x = chart.Points.Count == 1 ? 0 : index * ChartWidth / (chart.Points.Count - 1);
@@ -307,8 +307,8 @@ internal sealed class AgentCardWindow
         var ends = new Grid { Width = ChartWidth };
         ends.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         ends.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        ends.Children.Add(Widgets.Text(chart.Points[0].Label, TypeScale.Caption, secondary: true));
-        var last = Widgets.Text(chart.Points[^1].Label, TypeScale.Caption, secondary: true);
+        ends.Children.Add(Widgets.Text(chart.Points[0].Label, TypeScale.Small, secondary: true));
+        var last = Widgets.Text(chart.Points[^1].Label, TypeScale.Small, secondary: true);
         Grid.SetColumn(last, 1);
         ends.Children.Add(last);
         var stack = new StackPanel { Spacing = Space.Sm };

@@ -115,10 +115,10 @@ internal sealed class PanelReader
 
     private readonly Border _root;
     private readonly Grid _header;
-    private readonly TextBlock _title = Widgets.Text("", TypeScale.Title, semibold: true);
-    private readonly TextBlock _trailing = Widgets.Text("", TypeScale.Control, secondary: true);
-    private readonly TextBlock _meta = Widgets.Text("", TypeScale.Caption, secondary: true);
-    private readonly TextBlock _hint = Widgets.Text(ResumeHint, TypeScale.Caption, secondary: true);
+    private readonly TextBlock _title = Widgets.Text("", TypeScale.Body, strong: true);
+    private readonly TextBlock _trailing = Widgets.Text("", TypeScale.Small, secondary: true);
+    private readonly TextBlock _meta = Widgets.Text("", TypeScale.Small, secondary: true);
+    private readonly TextBlock _hint = Widgets.Text(ResumeHint, TypeScale.Small, secondary: true);
     private readonly StackPanel _paragraphs = new() { Spacing = ParagraphSpacing };
     private readonly ScrollViewer _scroll;
     private readonly StackPanel _actions = new() { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
@@ -136,6 +136,8 @@ internal sealed class PanelReader
 
     public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress, Action<ReaderContent> readAloud, Action back, Action<string> suggestGroup, Action<string> copy)
     {
+        _title.Foreground = Theme.OnGround;
+        _trailing.Foreground = Theme.OnGroundMuted;
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
         AutomationProperties.SetHeadingLevel(_title, AutomationHeadingLevel.Level1);
         _scroll = new ScrollViewer { Content = _paragraphs, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, Space.Lg, 0) };
@@ -183,11 +185,13 @@ internal sealed class PanelReader
                 suggestGroup(content.Id);
             }
         };
-        _more.Content = new TextBlock { Text = MoreGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Body, Foreground = Theme.Ink };
-        _more.Background = Theme.Group;
-        _more.BorderThickness = new Thickness(0);
-        _more.CornerRadius = new CornerRadius(Radius.Xs);
-        _more.Height = Metrics.ControlHeight;
+        _more.Content = new TextBlock { Text = MoreGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Small, Foreground = Theme.Ink };
+        _more.Background = Theme.Card;
+        _more.BorderBrush = Theme.ControlBorder;
+        _more.BorderThickness = new Thickness(1);
+        _more.CornerRadius = new CornerRadius(Radius.Pill);
+        _more.Height = Metrics.ButtonHeight;
+        Widgets.Flatten(_more, Theme.Card);
         _more.Padding = new Thickness(Space.Md, 0, Space.Md, 0);
         _more.Flyout = new MenuFlyout { Items = { _suggestGroup, _openOriginal } };
         AutomationProperties.SetName(_more, "More");
@@ -207,16 +211,23 @@ internal sealed class PanelReader
 
         var backButton = new Button
         {
-            Content = new TextBlock { Text = BackGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Title, Foreground = Theme.Secondary },
+            Content = new TextBlock { Text = BackGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Body, Foreground = Theme.OnGround },
             Background = Theme.Transparent,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(Space.Xs, Space.Xs, Space.Md, Space.Xs),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        Widgets.Flatten(backButton, Theme.Transparent, Theme.Wash);
         AutomationProperties.SetName(backButton, "Back");
         backButton.Click += (_, _) => back();
         _trailing.Margin = new Thickness(Space.Md, 0, 0, 0);
-        _header = new Grid { Background = Theme.Panel, Visibility = Visibility.Collapsed };
+        _header = new Grid
+        {
+            Background = Theme.Ground,
+            CornerRadius = new CornerRadius(Radius.Identity),
+            Padding = new Thickness(Space.Lg, 0, Space.Xl, 0),
+            Visibility = Visibility.Collapsed,
+        };
         _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -238,7 +249,7 @@ internal sealed class PanelReader
         Grid.SetRow(footer, 2);
         layout.Children.Add(footer);
 
-        _root = new Border { Background = Theme.Panel, Child = layout, Visibility = Visibility.Collapsed };
+        _root = new Border { Background = Theme.Card, Child = layout, Visibility = Visibility.Collapsed };
         AutomationProperties.SetName(_root, Name);
     }
 
@@ -260,7 +271,7 @@ internal sealed class PanelReader
         _title.Text = content.Title;
         if (meeting && content.Meta.Length > 0)
         {
-            _title.Inlines.Add(new Run { Text = TitleNoteSeparator + content.Meta, Foreground = Theme.Secondary, FontWeight = Microsoft.UI.Text.FontWeights.Normal });
+            _title.Inlines.Add(new Run { Text = TitleNoteSeparator + content.Meta, Foreground = Theme.OnGroundMuted, FontWeight = Microsoft.UI.Text.FontWeights.Normal });
         }
 
         _trailing.Text = content.Trailing;
@@ -303,8 +314,8 @@ internal sealed class PanelReader
     /// <summary>Shows Stop reading while the open item is being read aloud, and Read aloud otherwise.</summary>
     public void SetReading(bool reading)
     {
-        var label = Widgets.Text(reading ? StopLabel : ReadAloudLabel, TypeScale.Body);
-        var glyph = new TextBlock { Text = reading ? StopGlyph : PlayGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Body, Foreground = Theme.Ink, VerticalAlignment = VerticalAlignment.Center };
+        var label = Widgets.Text(reading ? StopLabel : ReadAloudLabel, TypeScale.Small);
+        var glyph = new TextBlock { Text = reading ? StopGlyph : PlayGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Small, Foreground = Theme.Ink, VerticalAlignment = VerticalAlignment.Center };
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Sm };
         content.Children.Add(glyph);
         content.Children.Add(label);
@@ -316,7 +327,7 @@ internal sealed class PanelReader
     {
         Text = text,
         FontFamily = Theme.Sans,
-        FontSize = TypeScale.Input,
+        FontSize = TypeScale.Body,
         LineHeight = ReadingLineHeight,
         Foreground = Theme.Ink,
         TextWrapping = TextWrapping.Wrap,
@@ -331,7 +342,7 @@ internal sealed class PanelReader
             return;
         }
 
-        _transcript.Content = Widgets.Text(_showsTranscript ? ShowNotesLabel : ShowTranscriptLabel, TypeScale.Body);
+        _transcript.Content = Widgets.Text(_showsTranscript ? ShowNotesLabel : ShowTranscriptLabel, TypeScale.Small);
         AutomationProperties.SetName(_transcript, _showsTranscript ? ShowNotesLabel : ShowTranscriptLabel);
         _paragraphs.Children.Clear();
         if (_showsTranscript)
@@ -359,7 +370,7 @@ internal sealed class PanelReader
         }
 
         var section = new StackPanel { Spacing = SectionSpacing };
-        var heading = Widgets.Text(title, TypeScale.Control, secondary: true, semibold: true);
+        var heading = Widgets.Section(title);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
         section.Children.Add(heading);
         foreach (var item in body)
@@ -377,14 +388,14 @@ internal sealed class PanelReader
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var box = new TextBlock { Text = todo.Done ? TodoDoneGlyph : TodoOpenGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Input, Foreground = Theme.Secondary, VerticalAlignment = VerticalAlignment.Center };
+        var box = new TextBlock { Text = todo.Done ? TodoDoneGlyph : TodoOpenGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Body, Foreground = Theme.Secondary, VerticalAlignment = VerticalAlignment.Center };
         var text = ReadingText(todo.Text);
         Grid.SetColumn(text, 1);
         row.Children.Add(box);
         row.Children.Add(text);
         if (todo.Detail.Length > 0)
         {
-            var detail = Widgets.Text(todo.Detail, TypeScale.Body, secondary: true);
+            var detail = Widgets.Text(todo.Detail, TypeScale.Small, secondary: true);
             Grid.SetColumn(detail, 2);
             row.Children.Add(detail);
         }

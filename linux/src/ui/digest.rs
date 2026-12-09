@@ -7,6 +7,7 @@
 use crate::app::AppContext;
 use crate::digest::MINUTES_PER_HOUR;
 use crate::sync::fields::DIGEST;
+use crate::ui::SettingsDialogExt;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -17,7 +18,7 @@ const LAST_MINUTE: f64 = 59.0;
 const SAVE_FAILED: &str = "Could not save the setting";
 
 /// The Settings group: whether "This morning" shows in the panel, and when it comes.
-pub fn digest_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+pub fn digest_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGroup {
     let setting = ctx.storage.borrow().synced_fields().digest();
     let group = adw::PreferencesGroup::builder().title("Daily digest").build();
     let enabled = adw::SwitchRow::builder()

@@ -40,7 +40,7 @@ internal sealed class HudWindow
     public HudWindow()
     {
         Chrome.Prepare(_window, WindowRole.Hud);
-        _label = Widgets.Text("", TypeScale.Input);
+        _label = Widgets.Text("", TypeScale.Body);
         _label.VerticalAlignment = VerticalAlignment.Center;
         _label.TextWrapping = TextWrapping.Wrap;
         _label.TextTrimming = TextTrimming.None;
@@ -62,7 +62,7 @@ internal sealed class HudWindow
             _bars.Children.Add(new Rectangle { Width = LevelBarWidth, Height = LevelBarMinHeight, RadiusX = LevelBarWidth / 2, RadiusY = LevelBarWidth / 2, Fill = Theme.Ink, VerticalAlignment = VerticalAlignment.Center });
         }
 
-        _hint = Widgets.Text("", TypeScale.Body, secondary: true);
+        _hint = Widgets.Text("", TypeScale.Small, secondary: true);
         _hint.Visibility = Visibility.Collapsed;
         _row.Children.Add(_dot);
         _row.Children.Add(_bars);
@@ -71,10 +71,10 @@ internal sealed class HudWindow
         _row.Children.Add(_undo);
         _window.Content = new Border
         {
-            Background = Theme.Panel,
-            BorderBrush = Theme.Rule,
+            Background = Theme.Card,
+            BorderBrush = Theme.Divider,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(Radius.Md),
+            CornerRadius = new CornerRadius(Radius.Card),
             Child = _row,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
         };

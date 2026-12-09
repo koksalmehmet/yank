@@ -11,12 +11,13 @@ pub mod preferences;
 pub mod program_picker;
 pub mod speech;
 
-use crate::theme::animations_enabled;
+use crate::theme::{animations_enabled, metrics};
 use gtk4::cairo;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
+use libadwaita::prelude::*;
 use qrcode::QrCode;
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
@@ -26,6 +27,30 @@ use std::time::{Duration, Instant};
 const HOLD_DURATION_MS: u64 = 900;
 const MONITOR_EDGE_MARGIN: i32 = 32;
 const MIN_CLAMPED_WIDTH: i32 = 320;
+const APP_MARK_ICON: &str = "app.yank.Yank-symbolic";
+pub const SETTINGS_ACTION_GROUP: &str = "settings";
+pub const SETTINGS_PAGE_ACTION: &str = "page";
+
+pub trait SettingsDialogExt {
+    fn add_toast(&self, toast: adw::Toast);
+    fn set_visible_page_name(&self, name: &str);
+}
+
+impl SettingsDialogExt for adw::Dialog {
+    fn add_toast(&self, toast: adw::Toast) {
+        match self.child().and_downcast::<adw::ToastOverlay>() {
+            Some(overlay) => overlay.add_toast(toast),
+            None => eprintln!("yank: the settings window has no place for notices"),
+        }
+    }
+
+    fn set_visible_page_name(&self, name: &str) {
+        let action = format!("{SETTINGS_ACTION_GROUP}.{SETTINGS_PAGE_ACTION}");
+        if let Err(err) = self.activate_action(&action, Some(&name.to_variant())) {
+            eprintln!("yank: could not open the settings page {name}: {err}");
+        }
+    }
+}
 
 pub fn clamped_window_width(preferred: i32) -> i32 {
     let Some(display) = gdk::Display::default() else {
@@ -59,6 +84,22 @@ pub fn format_grouped_code(code: &str, groups_per_line: usize) -> String {
         .map(|chunk| chunk.join("-"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub fn app_tile() -> gtk4::Box {
+    let tile = gtk4::Box::builder()
+        .accessible_role(gtk4::AccessibleRole::Presentation)
+        .valign(gtk4::Align::Center)
+        .halign(gtk4::Align::Center)
+        .build();
+    tile.add_css_class("yank-tile");
+    let mark = gtk4::Image::from_icon_name(APP_MARK_ICON);
+    mark.set_pixel_size(metrics::TILE_MARK_SIZE);
+    mark.set_hexpand(true);
+    mark.set_halign(gtk4::Align::Center);
+    mark.set_valign(gtk4::Align::Center);
+    tile.append(&mark);
+    tile
 }
 
 pub fn key_cap_group(keys: &[&str]) -> gtk4::Box {

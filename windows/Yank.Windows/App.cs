@@ -28,7 +28,8 @@ internal sealed class App : Application
         Theme.Apply(background.R + background.G + background.B < Metrics.DarkChannelSum);
         try
         {
-            Resources["SystemAccentColor"] = Theme.Amber.Color;
+            Resources["SystemAccentColor"] = Theme.Highlight.Color;
+            Resources["ContentControlThemeFontFamily"] = Theme.Sans;
         }
         catch (Exception ex)
         {

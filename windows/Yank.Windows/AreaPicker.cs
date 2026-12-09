@@ -59,7 +59,7 @@ internal sealed class AreaPicker
         _bright = new Image { Stretch = Stretch.Fill, Source = bitmap, Visibility = Visibility.Collapsed };
         _outline = new Border
         {
-            BorderBrush = Theme.Amber,
+            BorderBrush = Theme.Highlight,
             BorderThickness = new Thickness(OutlineThickness),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,

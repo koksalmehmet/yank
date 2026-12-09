@@ -31,10 +31,10 @@ internal sealed class MenuWindow
             Background = Theme.Transparent,
             Content = new Border
             {
-                Background = Theme.Panel,
-                BorderBrush = Theme.Rule,
+                Background = Theme.Card,
+                BorderBrush = Theme.Divider,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(Radius.Md),
+                CornerRadius = new CornerRadius(Radius.Card),
                 Child = _rows,
             },
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
@@ -112,14 +112,14 @@ internal sealed class MenuWindow
     private void AddItem(string title, string accelerator, Action run)
     {
         var index = _items.Count;
-        var row = new Grid { Height = Metrics.ActionRowHeight, CornerRadius = new CornerRadius(Metrics.MenuRowRadius), Padding = new Thickness(Space.Md, 0, Space.Md, 0), Background = Theme.Transparent };
+        var row = new Grid { Height = Metrics.ActionRowHeight, CornerRadius = new CornerRadius(Radius.Pill), Padding = new Thickness(Space.Lg, 0, Space.Lg, 0), Background = Theme.Transparent };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var label = Widgets.Text(title, TypeScale.Body);
         row.Children.Add(label);
         if (accelerator.Length > 0)
         {
-            var hint = Widgets.Text(accelerator, TypeScale.Caption, secondary: true);
+            var hint = Widgets.Text(accelerator, TypeScale.Small, secondary: true);
             Grid.SetColumn(hint, 1);
             row.Children.Add(hint);
         }
@@ -149,7 +149,15 @@ internal sealed class MenuWindow
         for (var i = 0; i < _items.Count; i++)
         {
             var active = i == _selected;
-            _items[i].Row.Background = active ? Theme.Selection : Theme.Transparent;
+            _items[i].Row.Background = active ? Theme.Highlight : Theme.Transparent;
+            foreach (var child in _items[i].Row.Children)
+            {
+                if (child is TextBlock text)
+                {
+                    text.Foreground = active ? Theme.OnHighlight : Grid.GetColumn(text) == 1 ? Theme.Secondary : Theme.Ink;
+                }
+            }
+
             AutomationProperties.SetItemStatus(_items[i].Row, active ? "Selected" : "");
         }
 
@@ -199,10 +207,10 @@ internal sealed class MenuWindow
 
     private static TextBlock Status(string text)
     {
-        var status = Widgets.Text(text, TypeScale.Caption, secondary: true);
+        var status = Widgets.Text(text, TypeScale.Small, secondary: true);
         status.Margin = new Thickness(Space.Md, Space.Sm, Space.Md, Space.Sm);
         return status;
     }
 
-    private static Border Line() => new() { Height = 1, Margin = new Thickness(Space.Md, Space.Xs, Space.Md, Space.Xs), Background = Theme.Rule };
+    private static Border Line() => new() { Height = 1, Margin = new Thickness(Space.Md, Space.Xs, Space.Md, Space.Xs), Background = Theme.Divider };
 }

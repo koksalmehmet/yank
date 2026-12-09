@@ -12,7 +12,7 @@ use crate::storage::{ClipItem, ClipKind, now_millis};
 use crate::sync::saved::{FileOrigin, KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 use crate::ui::library::{self, DetailActions, DetailView};
 use crate::ui::meeting;
-use crate::ui::{clamped_window_width, color_swatch_widget, focused_widget_is_button, key_cap_group};
+use crate::ui::{app_tile, clamped_window_width, color_swatch_widget, focused_widget_is_button, key_cap_group};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -23,6 +23,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const PANEL_WIDTH: i32 = 680;
+const SEARCH_ICON_SIZE: i32 = 22;
 const RESULTS_MAX_HEIGHT: i32 = 460;
 const CLIP_QUERY_LIMIT: usize = 80;
 const PREVIEW_WIDTH: i32 = 360;
@@ -110,7 +111,7 @@ impl PanelWindow {
         search_bar.add_css_class("yank-search-bar");
         search_bar.set_valign(gtk4::Align::Center);
         let search_icon = gtk4::Image::from_icon_name("system-search-symbolic");
-        search_icon.set_pixel_size(20);
+        search_icon.set_pixel_size(SEARCH_ICON_SIZE);
         search_bar.append(&search_icon);
         let entry = gtk4::Entry::builder()
             .placeholder_text("Search")
@@ -120,10 +121,11 @@ impl PanelWindow {
         entry.add_css_class("yank-search-entry");
         entry.update_property(&[gtk4::accessible::Property::Label("Search")]);
         search_bar.append(&entry);
+        search_bar.append(&app_tile());
         panel.append(&search_bar);
 
         let paused_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-        paused_banner.add_css_class("yank-footer");
+        paused_banner.add_css_class("yank-banner");
         let paused_icon = gtk4::Image::from_icon_name("media-playback-pause-symbolic");
         paused_icon.set_pixel_size(16);
         paused_banner.append(&paused_icon);
@@ -510,7 +512,7 @@ impl PanelWindow {
                     let header_row = gtk4::ListBoxRow::new();
                     header_row.set_selectable(false);
                     header_row.set_activatable(false);
-                    let title = gtk4::Label::new(Some(item.group.title()));
+                    let title = gtk4::Label::new(Some(&item.group.title().to_uppercase()));
                     title.add_css_class("yank-section-title");
                     title.set_xalign(0.0);
                     header_row.set_child(Some(&title));
@@ -1558,6 +1560,9 @@ fn build_row(item: &LauncherItem, can_paste: bool) -> (gtk4::ListBoxRow, gtk4::B
     };
     let verb_label = gtk4::Label::new(Some(verb));
     verb_label.add_css_class("heading");
+    let rule = gtk4::Separator::new(gtk4::Orientation::Vertical);
+    rule.add_css_class("yank-hint-rule");
+    hint.append(&rule);
     hint.append(&verb_label);
     hint.append(&key_cap_group(&["Enter"]));
     hint.set_visible(false);

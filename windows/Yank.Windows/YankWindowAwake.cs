@@ -84,7 +84,7 @@ internal sealed partial class YankWindow
             .OrderByDescending(static program => program.Cpu)
             .Take(PickerProgramLimit)
             .ToArray();
-        var box = new ComboBox { Width = ProgramPickerWidth, PlaceholderText = "Pick a program" };
+        var box = Widgets.Select(new ComboBox { Width = ProgramPickerWidth, PlaceholderText = "Pick a program" });
         AutomationProperties.SetName(box, "Program to wait for");
         foreach (var program in programs)
         {

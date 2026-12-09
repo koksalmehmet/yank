@@ -21,8 +21,8 @@ internal sealed class MeetingLiveWindow
 
     private readonly Host _host;
     private readonly Window _window = new() { Title = "Yank" };
-    private readonly TextBlock _title = Widgets.Text("", TypeScale.Input, semibold: true);
-    private readonly TextBlock _clock = Widgets.Text("0:00", TypeScale.Body, secondary: true);
+    private readonly TextBlock _title = Widgets.Text("", TypeScale.Body, strong: true);
+    private readonly TextBlock _clock = Widgets.Text("0:00", TypeScale.Small, secondary: true);
     private readonly StackPanel _lines = new();
     private readonly ScrollViewer _scroll;
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -37,9 +37,9 @@ internal sealed class MeetingLiveWindow
         _clock.Margin = new Thickness(0, 0, Space.Md, 0);
         var dot = new Ellipse { Width = DotSize, Height = DotSize, Fill = Theme.Danger, VerticalAlignment = VerticalAlignment.Center };
 
-        var stopLabel = Widgets.Text("Stop", TypeScale.Body, semibold: true);
-        stopLabel.Foreground = Theme.OnAmber;
-        var stopGlyph = new TextBlock { Text = StopGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Body, Foreground = Theme.OnAmber, VerticalAlignment = VerticalAlignment.Center };
+        var stopLabel = Widgets.Text("Stop", TypeScale.Small, strong: true);
+        stopLabel.Foreground = Theme.Canvas;
+        var stopGlyph = new TextBlock { Text = StopGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Small, Foreground = Theme.Canvas, VerticalAlignment = VerticalAlignment.Center };
         var stopContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Sm };
         stopContent.Children.Add(stopGlyph);
         stopContent.Children.Add(stopLabel);
@@ -63,7 +63,7 @@ internal sealed class MeetingLiveWindow
         header.Children.Add(stopButton);
 
         _scroll = new ScrollViewer { Content = _lines, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var rule = new Border { Height = 1, Background = Theme.Rule };
+        var rule = new Border { Height = 1, Background = Theme.Divider };
         var layout = new Grid();
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -77,7 +77,7 @@ internal sealed class MeetingLiveWindow
 
         _window.Content = new Border
         {
-            Background = Theme.Panel,
+            Background = Theme.Card,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
             Child = layout,
         };
@@ -133,13 +133,13 @@ internal sealed class MeetingLiveWindow
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SpeakerWidth) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TimeWidth) });
-        var who = Widgets.Text(segment.Speaker is { } speaker ? MeetingSession.SpeakerName(speaker) : "", TypeScale.Caption, secondary: true, semibold: true);
+        var who = Widgets.Text(segment.Speaker is { } speaker ? MeetingSession.SpeakerName(speaker) : "", TypeScale.Small, secondary: true, strong: true);
         who.VerticalAlignment = VerticalAlignment.Top;
-        var text = Widgets.Text(segment.Text, TypeScale.Body);
+        var text = Widgets.Text(segment.Text, TypeScale.Small);
         text.TextWrapping = TextWrapping.Wrap;
         text.TextTrimming = TextTrimming.None;
         text.VerticalAlignment = VerticalAlignment.Top;
-        var time = Widgets.Text(Host.ClockOf(TimeSpan.FromMilliseconds(segment.StartMs)), TypeScale.Caption, secondary: true);
+        var time = Widgets.Text(Host.ClockOf(TimeSpan.FromMilliseconds(segment.StartMs)), TypeScale.Small, secondary: true);
         time.FontFamily = Theme.Mono;
         time.HorizontalAlignment = HorizontalAlignment.Right;
         time.VerticalAlignment = VerticalAlignment.Top;

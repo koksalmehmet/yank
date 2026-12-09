@@ -15,15 +15,10 @@ namespace Yank.Windows;
 internal sealed class ResultList : Grid
 {
     private const double RealizeMargin = 480;
-    private const double BarInset = 9;
-    private const double BarHeight = 14;
-    private const double BarWidth = 3;
     private const double HeadingIndent = 16;
 
     private readonly Grid _layer = new() { VerticalAlignment = VerticalAlignment.Top };
-    private readonly Border _bar;
     private readonly TextBlock _liveStatus;
-    private readonly Spring _barY;
     private readonly DispatcherTimer _stagger = new() { Interval = TimeSpan.FromSeconds(Motion.FrameSeconds) };
     private readonly List<Entry> _entries = [];
     private readonly List<Item> _items = [];
@@ -40,16 +35,6 @@ internal sealed class ResultList : Grid
 
     public ResultList()
     {
-        _bar = new Border
-        {
-            Width = BarWidth,
-            Height = BarHeight,
-            CornerRadius = new CornerRadius(BarWidth / 2),
-            Background = Theme.Amber,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            IsHitTestVisible = false,
-        };
         _liveStatus = new TextBlock
         {
             Opacity = 0,
@@ -58,8 +43,6 @@ internal sealed class ResultList : Grid
             IsHitTestVisible = false,
         };
         AutomationProperties.SetLiveSetting(_liveStatus, AutomationLiveSetting.Polite);
-        _barY = new Spring(BarInset);
-        _barY.Changed += value => _bar.Margin = new Thickness(Metrics.PanelInset, value, 0, 0);
         _stagger.Tick += (_, _) => Reveal();
         EffectiveViewportChanged += (_, args) =>
         {
@@ -67,7 +50,6 @@ internal sealed class ResultList : Grid
             Realize();
         };
         Children.Add(_layer);
-        Children.Add(_bar);
         Children.Add(_liveStatus);
     }
 
@@ -104,7 +86,6 @@ internal sealed class ResultList : Grid
         _selected = 0;
         ContentHeight = 0;
         _layer.Height = 0;
-        _bar.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>Shows the entries under their section headings. A non-empty <paramref name="note"/> is a muted line under a leading "Recent" heading, above the entries.</summary>
@@ -290,17 +271,17 @@ internal sealed class ResultList : Grid
         }
         else if (item.Heading.Length > 0)
         {
-            var heading = Widgets.Text(item.Heading, TypeScale.Caption, secondary: true, semibold: true);
+            var heading = Widgets.Section(item.Heading);
             heading.Height = Metrics.PanelSectionHeight;
             heading.VerticalAlignment = VerticalAlignment.Bottom;
-            heading.Padding = new Thickness(0, 0, 0, Space.Xs);
+            heading.Padding = new Thickness(0, 0, 0, Space.Sm);
             heading.Margin = new Thickness(HeadingIndent, item.Top, Space.Lg, 0);
             AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
             element = heading;
         }
         else if (item.Note.Length > 0)
         {
-            var note = Widgets.Text(item.Note, TypeScale.Body, secondary: true);
+            var note = Widgets.Text(item.Note, TypeScale.Small, secondary: true);
             note.Height = Metrics.PanelNoteHeight;
             note.Padding = new Thickness(0, Space.Md, 0, 0);
             note.Margin = new Thickness(HeadingIndent, item.Top, Space.Lg, 0);
@@ -352,18 +333,12 @@ internal sealed class ResultList : Grid
 
     private void Paint()
     {
-        _bar.Visibility = _entries.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         foreach (var (index, element) in _realized)
         {
             if (_items[index].Row >= 0 && element is RowView row)
             {
                 row.SetSelected(_items[index].Row == _selected);
             }
-        }
-
-        if (_selected >= 0 && _selected < _rowItems.Count)
-        {
-            _barY.MoveTo(_items[_rowItems[_selected]].Top + BarInset);
         }
 
         var current = Current;
@@ -395,9 +370,9 @@ internal sealed class ActionMenu
         AutomationProperties.SetName(_rows, "Actions");
         _popup.Child = new Border
         {
-            Background = Theme.Panel,
-            CornerRadius = new CornerRadius(Radius.Md + 1),
-            BorderBrush = Theme.Rule,
+            Background = Theme.Card,
+            CornerRadius = new CornerRadius(Radius.Card),
+            BorderBrush = Theme.Divider,
             BorderThickness = new Thickness(1),
             Child = panel,
         };
@@ -466,28 +441,28 @@ internal sealed class ActionMenu
             var action = _actions[index];
             if (action.Danger)
             {
-                _rows.Children.Add(new Border { Height = 1, Margin = new Thickness(SeparatorInset, Metrics.MenuInset, SeparatorInset, Metrics.MenuInset), Background = Theme.Rule });
+                _rows.Children.Add(new Border { Height = 1, Margin = new Thickness(SeparatorInset, Metrics.MenuInset, SeparatorInset, Metrics.MenuInset), Background = Theme.Divider });
             }
 
             var isSelected = index == _selected;
             var row = new Grid
             {
                 Height = Metrics.ActionRowHeight,
-                CornerRadius = new CornerRadius(Metrics.MenuRowRadius),
-                Background = isSelected ? Theme.Amber : Theme.Transparent,
-                Padding = new Thickness(Space.Md, 0, Space.Md, 0),
+                CornerRadius = new CornerRadius(Radius.Pill),
+                Background = isSelected ? Theme.Highlight : Theme.Transparent,
+                Padding = new Thickness(Space.Lg, 0, Space.Lg, 0),
             };
             AutomationProperties.SetName(row, action.Accelerator.Length > 0 ? $"{action.Title}, {action.Accelerator}" : action.Title);
             AutomationProperties.SetItemStatus(row, isSelected ? "Selected" : "");
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var title = Widgets.Text(action.Title, TypeScale.Body);
-            title.Foreground = isSelected ? Theme.OnAmber : Theme.Ink;
+            title.Foreground = isSelected ? Theme.OnHighlight : Theme.Ink;
             row.Children.Add(title);
             if (action.Accelerator.Length > 0)
             {
-                var hint = Widgets.Text(action.Accelerator, TypeScale.Caption, secondary: true);
-                hint.Foreground = isSelected ? Theme.OnAmber : Theme.Secondary;
+                var hint = Widgets.Text(action.Accelerator, TypeScale.Small, secondary: true);
+                hint.Foreground = isSelected ? Theme.OnHighlight : Theme.Secondary;
                 Grid.SetColumn(hint, 1);
                 row.Children.Add(hint);
             }

@@ -22,6 +22,10 @@ internal sealed class PanelWindow
     private const string SearchGlyph = "";
     private const string PauseGlyph = "";
     private const string EmptyMessage = "Copy something. It shows up here.";
+    private const double SearchInsetStart = 22;
+    private const double SearchInsetEnd = 10;
+    private const double SearchGap = 14;
+    private const double SearchIconOpacity = 0.8;
 
     private readonly Host _host;
     private readonly Window _window = new() { Title = "Yank" };
@@ -35,14 +39,14 @@ internal sealed class PanelWindow
     private readonly TextBox _sheetName = new();
     private readonly TextBox _sheetKeyword = new();
     private readonly TextBox _sheetGroup = new();
-    private readonly TextBlock _sheetTitle = Widgets.Text("Save clip", TypeScale.Title, semibold: true);
+    private readonly TextBlock _sheetTitle = Widgets.Text("Save clip", TypeScale.Body, strong: true);
     private readonly PanelReader _reader;
     private readonly TextBlock _sheetHelp;
     private readonly TextBlock _sheetError;
     private readonly Border _preview;
     private readonly TextBlock _previewTitle;
     private readonly TextBlock _previewText;
-    private readonly TextBlock _previewVerb = Widgets.Text("Paste", TypeScale.Caption, semibold: true);
+    private readonly TextBlock _previewVerb = Widgets.Text("Paste", TypeScale.Small, strong: true);
     private readonly ScaleTransform _scale = new() { ScaleX = 1, ScaleY = 1 };
     private readonly Spring _height;
     private DispatcherTimer? _fade;
@@ -56,10 +60,9 @@ internal sealed class PanelWindow
         _host = host;
         Chrome.Prepare(_window, WindowRole.Panel);
         _query.FontFamily = Theme.Sans;
-        _query.FontSize = TypeScale.Field;
-        _query.BorderThickness = new Thickness(0);
+        _query.FontSize = TypeScale.Large;
         _query.UseSystemFocusVisuals = true;
-        _query.Background = Theme.Transparent;
+        Widgets.Bare(_query, Theme.OnGround, Theme.OnGroundMuted);
         _query.Padding = new Thickness(0);
         _query.MinHeight = 0;
         _query.VerticalAlignment = VerticalAlignment.Center;
@@ -72,22 +75,29 @@ internal sealed class PanelWindow
         {
             Text = SearchGlyph,
             FontFamily = Theme.Icons,
-            FontSize = Metrics.PanelIconSize,
-            Foreground = Theme.Secondary,
+            FontSize = Metrics.SearchIconSize,
+            Foreground = Theme.OnGround,
+            Opacity = SearchIconOpacity,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var field = new Grid { Height = Metrics.FieldHeight, Padding = new Thickness(Space.Xl, 0, Space.Xl, 0) };
+        var field = new Grid { Height = Metrics.FieldHeight, Padding = new Thickness(SearchInsetStart, 0, SearchInsetEnd, 0) };
         field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         field.Children.Add(searchIcon);
         Grid.SetColumn(_query, 1);
-        _query.Margin = new Thickness(Space.Md + Space.Xxs, 0, 0, 0);
+        _query.Margin = new Thickness(SearchGap, 0, SearchGap, 0);
         field.Children.Add(_query);
+        var tile = Widgets.Tile(Metrics.TileSize);
+        Grid.SetColumn(tile, 2);
+        field.Children.Add(tile);
+        var fieldLayer = new Grid();
+        fieldLayer.Children.Add(field);
         var fieldBar = new Border
         {
-            Child = field,
-            BorderBrush = Theme.Rule,
-            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = fieldLayer,
+            Background = Theme.Ground,
+            CornerRadius = new CornerRadius(Radius.Identity),
         };
 
         _pausedBanner = PausedBanner();
@@ -102,28 +112,27 @@ internal sealed class PanelWindow
         _resultsScroll.SizeChanged += (_, _) => _results.NoteVisible(_resultsScroll.VerticalOffset, _resultsScroll.ViewportHeight);
         _results.ScrollTo += offset => _resultsScroll.ChangeView(null, offset, null, true);
 
-        _emptyText = Widgets.Text(EmptyMessage, TypeScale.Body, secondary: true);
+        _emptyText = Widgets.Text(EmptyMessage, TypeScale.Small, secondary: true);
         _emptyText.HorizontalAlignment = HorizontalAlignment.Center;
         _emptyText.VerticalAlignment = VerticalAlignment.Center;
         _emptyText.Visibility = Visibility.Collapsed;
 
-        _sheetHelp = Widgets.Text("", TypeScale.Caption, secondary: true);
-        _sheetError = Widgets.Text("", TypeScale.Caption);
+        _sheetHelp = Widgets.Text("", TypeScale.Small, secondary: true);
+        _sheetError = Widgets.Text("", TypeScale.Small);
         _sheetError.Foreground = Theme.Danger;
         _sheetError.Visibility = Visibility.Collapsed;
         _sheet = BuildSheet();
         _sheet.Visibility = Visibility.Collapsed;
 
-        _previewTitle = Widgets.Text("", TypeScale.Body, semibold: true);
-        _previewText = Widgets.Text("", TypeScale.Body);
+        _previewTitle = Widgets.Text("", TypeScale.Small, strong: true);
+        _previewText = Widgets.Text("", TypeScale.Small);
         _previewText.TextWrapping = TextWrapping.Wrap;
         _previewText.TextTrimming = TextTrimming.None;
         _previewText.VerticalAlignment = VerticalAlignment.Top;
         _preview = BuildPreview();
         _preview.Visibility = Visibility.Collapsed;
         _reader = new PanelReader(content => _host.SummariseSaved(content.Id), _host.OpenAddress, _host.ToggleReadAloud, CloseReader, _host.SuggestGroup, CopyNotes);
-        Grid.SetColumnSpan(_reader.Header, 2);
-        field.Children.Add(_reader.Header);
+        fieldLayer.Children.Add(_reader.Header);
         _host.ReadingChanged += () => _reader.SetReading(_reader.Content is { } shown && _host.IsReadingAloud(shown.Id));
         _host.ReadRequested += entry =>
         {
@@ -176,12 +185,13 @@ internal sealed class PanelWindow
         root.RenderTransformOrigin = new Point(0.5, 0);
         _window.Content = new Border
         {
-            Background = Theme.Panel,
-            CornerRadius = new CornerRadius(Metrics.PanelRadius),
+            Background = Theme.Card,
+            CornerRadius = new CornerRadius(Radius.Block),
+            Padding = new Thickness(Metrics.PanelPadding),
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
             Child = root,
         };
-        _height = new Spring(Metrics.FieldHeight);
+        _height = new Spring(Metrics.PanelChrome);
         _height.Changed += value =>
         {
             if (_open)
@@ -288,7 +298,7 @@ internal sealed class PanelWindow
         _actions.Hide();
         _sheet.Visibility = Visibility.Visible;
         _resultsScroll.Visibility = Visibility.Collapsed;
-        _height.MoveTo(Math.Max(_height.Value, Metrics.FieldHeight + SheetHeight));
+        _height.MoveTo(Math.Max(_height.Value, Metrics.PanelChrome + SheetHeight));
         _sheetName.Focus(FocusState.Programmatic);
         _sheetName.SelectAll();
     }
@@ -314,7 +324,7 @@ internal sealed class PanelWindow
 
         var bannerHeight = _pausedBanner.Visibility == Visibility.Visible ? Metrics.BannerHeight : 0;
         var content = _results.Count == 0 ? EmptyBodyHeight : _results.ContentHeight + Metrics.PanelInset * 2;
-        var height = Metrics.FieldHeight + 1 + bannerHeight + Math.Min(content, Metrics.MaxPanelHeight - Metrics.FieldHeight - bannerHeight);
+        var height = Metrics.PanelChrome + bannerHeight + Math.Min(content, Metrics.MaxPanelHeight - Metrics.PanelChrome - bannerHeight);
         _height.MoveTo(Math.Min(Metrics.MaxPanelHeight, height));
     }
 
@@ -552,7 +562,7 @@ internal sealed class PanelWindow
         _previewText.Text = text;
         _resultsScroll.Visibility = Visibility.Collapsed;
         _preview.Visibility = Visibility.Visible;
-        _height.MoveTo(Math.Max(_height.Value, Metrics.FieldHeight + SheetHeight));
+        _height.MoveTo(Math.Max(_height.Value, Metrics.PanelChrome + SheetHeight));
     }
 
     private void ClosePreview()
@@ -614,15 +624,18 @@ internal sealed class PanelWindow
         _sheetName.Header = "Name";
         _sheetName.FontFamily = Theme.Sans;
         _sheetName.FontSize = TypeScale.Body;
+        Widgets.Boxed(_sheetName);
         AutomationProperties.SetName(_sheetName, "Name");
         _sheetKeyword.Header = "Keyword";
         _sheetKeyword.PlaceholderText = ";addr";
         _sheetKeyword.FontFamily = Theme.Mono;
         _sheetKeyword.FontSize = TypeScale.Body;
+        Widgets.Boxed(_sheetKeyword);
         AutomationProperties.SetName(_sheetKeyword, "Keyword");
         _sheetGroup.Header = "Group";
         _sheetGroup.FontFamily = Theme.Sans;
         _sheetGroup.FontSize = TypeScale.Body;
+        Widgets.Boxed(_sheetGroup);
         _sheetGroup.Visibility = Visibility.Collapsed;
         AutomationProperties.SetName(_sheetGroup, "Group");
         _sheetKeyword.TextChanged += (_, _) =>
@@ -662,7 +675,7 @@ internal sealed class PanelWindow
                 CommitSheet();
             }
         };
-        var host = new Grid { Background = Theme.Panel };
+        var host = new Grid { Background = Theme.Card };
         host.Children.Add(form);
         return host;
     }
@@ -671,7 +684,7 @@ internal sealed class PanelWindow
     {
         var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Xs, HorizontalAlignment = HorizontalAlignment.Right };
         hint.Children.Add(_previewVerb);
-        hint.Children.Add(Widgets.Cap("↵"));
+        hint.Children.Add(Widgets.EnterKey(onHighlight: false));
         var scroll = new ScrollViewer { Content = _previewText, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var layout = new Grid { Padding = new Thickness(Space.Xl) };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -683,7 +696,7 @@ internal sealed class PanelWindow
         layout.Children.Add(scroll);
         Grid.SetRow(hint, 2);
         layout.Children.Add(hint);
-        return new Border { Background = Theme.Panel, Child = layout };
+        return new Border { Background = Theme.Card, Child = layout };
     }
 
     private Border PausedBanner()
@@ -692,14 +705,13 @@ internal sealed class PanelWindow
         {
             Text = PauseGlyph,
             FontFamily = Theme.Icons,
-            FontSize = TypeScale.Title,
+            FontSize = TypeScale.Body,
             Foreground = Theme.Secondary,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var text = Widgets.Text("Paused. New copies are not kept.", TypeScale.Body);
+        var text = Widgets.Text("Paused. New copies are not kept.", TypeScale.Small);
         text.Margin = new Thickness(Space.Md, 0, Space.Lg, 0);
         var resume = Widgets.Quiet("Resume");
-        resume.Height = Metrics.BannerHeight - Space.Md;
         AutomationProperties.SetName(resume, "Resume");
         resume.Click += (_, _) => _host.TogglePause();
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(Space.Xl, 0, Space.Xl, 0) };
@@ -708,8 +720,10 @@ internal sealed class PanelWindow
         row.Children.Add(resume);
         return new Border
         {
-            Height = Metrics.BannerHeight,
-            Background = Theme.Group,
+            Height = Metrics.BannerHeight - Space.Xs,
+            Margin = new Thickness(0, Space.Xs, 0, 0),
+            CornerRadius = new CornerRadius(Radius.Inset),
+            Background = Theme.Fill,
             Child = row,
             Visibility = Visibility.Collapsed,
         };

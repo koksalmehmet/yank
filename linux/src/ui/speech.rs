@@ -8,6 +8,7 @@ use crate::app::AppContext;
 use crate::audio;
 use crate::speech::{self, LANGUAGES, ModelFile};
 use crate::sync::fields::{AUTO_LANGUAGE, REPLACEMENTS, SPEECH_LANGUAGE, SPEECH_MODEL, VOCABULARY, VocabularyEntry, WordReplacement};
+use crate::ui::SettingsDialogExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -28,14 +29,14 @@ const AUTOMATIC: &str = "Automatic";
 const NEEDS_RECORDER: &str = "Recording needs parec, from the pulseaudio-utils package";
 
 /// The Voice settings, as the last groups of the General page: settings keep four pages on every platform.
-pub fn add_speech_groups(page: &adw::PreferencesPage, ctx: &AppContext, dialog: &adw::PreferencesDialog) {
+pub fn add_speech_groups(page: &adw::PreferencesPage, ctx: &AppContext, dialog: &adw::Dialog) {
     page.add(&model_group(ctx, dialog));
     page.add(&words_group(ctx, dialog));
     page.add(&meetings_group(ctx, dialog));
     page.add(&phones_group(ctx));
 }
 
-fn model_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+fn model_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Voice").build();
     if !audio::is_available() {
         group.set_description(Some(NEEDS_RECORDER));
@@ -110,7 +111,7 @@ fn model_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Prefer
 /// shows the state of the current one again.
 pub fn download_row(
     ctx: &AppContext,
-    dialog: &adw::PreferencesDialog,
+    dialog: &adw::Dialog,
     button_label: &str,
     file: Rc<Cell<ModelFile>>,
 ) -> (adw::ActionRow, Rc<dyn Fn()>) {
@@ -183,7 +184,7 @@ pub fn download_row(
     (row, refresh)
 }
 
-fn meetings_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+fn meetings_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Meetings")
         .description("Without this file every voice on the other side is labelled Them.")
@@ -194,7 +195,7 @@ fn meetings_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pre
     group
 }
 
-fn words_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+fn words_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Words").build();
     let fields = ctx.storage.borrow().synced_fields();
 
@@ -279,7 +280,7 @@ fn parse_replacements(text: &str) -> serde_json::Value {
 /// A row that opens a plain text editor for a list setting, one entry to a line.
 fn editor_row(
     ctx: &AppContext,
-    dialog: &adw::PreferencesDialog,
+    dialog: &adw::Dialog,
     title: &str,
     hint: &'static str,
     initial: &str,
