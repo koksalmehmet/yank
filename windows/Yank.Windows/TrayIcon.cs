@@ -25,6 +25,7 @@ internal sealed class TrayIcon
             _dip.Stop();
             Update(shift: 0);
         };
+        Theme.Changed += () => Update(shift: 0);
         Update(shift: 0);
     }
 
@@ -91,7 +92,7 @@ internal sealed class TrayIcon
             return;
         }
 
-        var next = Native.BrandIcon(shift, _paused);
+        var next = Native.BrandIcon(shift, _paused, Theme.Dark);
         var data = Data();
         data.hIcon = next;
         var ok = Native.Shell_NotifyIcon(_added ? Native.NimModify : Native.NimAdd, ref data);

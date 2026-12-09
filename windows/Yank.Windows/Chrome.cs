@@ -50,7 +50,20 @@ internal static class Chrome
         Native.Style(hwnd, hideFromTaskbar: !switcher, noActivate: role is WindowRole.Hud or WindowRole.Toast or WindowRole.Anchor);
         if (role != WindowRole.Capture)
         {
-            Native.Round(hwnd);
+            if (ClipRadius(role) is double radius)
+            {
+                window.AppWindow.Changed += (_, args) =>
+                {
+                    if (args.DidSizeChange)
+                    {
+                        Native.ClipRounded(hwnd, radius);
+                    }
+                };
+            }
+            else
+            {
+                Native.Round(hwnd);
+            }
         }
 
         SetIcon(window);
@@ -59,6 +72,13 @@ internal static class Chrome
             window.AppWindow.MoveAndResize(new RectInt32(-32000, -32000, 1, 1));
         }
     }
+
+    private static double? ClipRadius(WindowRole role) => role switch
+    {
+        WindowRole.Panel => Radius.Block,
+        WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Card or WindowRole.Picker => Radius.Card,
+        _ => null,
+    };
 
     public static void SetIcon(Window window)
     {

@@ -29,7 +29,7 @@ use crate::sync::{
 };
 use crate::theme::{apply_theme, install_theme_watchers};
 use crate::ui::{
-    first_run::FirstRunWindow, panel::PanelWindow, preferences::present_preferences,
+    SettingsDialogExt, first_run::FirstRunWindow, panel::PanelWindow, preferences::present_preferences,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -285,7 +285,7 @@ pub struct AppContext {
     portal_tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
     panel: Rc<RefCell<Option<PanelWindow>>>,
     first_run: Rc<RefCell<Option<FirstRunWindow>>>,
-    preferences_dialog: Rc<RefCell<Option<adw::PreferencesDialog>>>,
+    preferences_dialog: Rc<RefCell<Option<adw::Dialog>>>,
     bg_hold: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
     enrollment_reserved: Rc<Cell<bool>>,
     /// The window that was in front when the panel opened, the one a layout command moves.

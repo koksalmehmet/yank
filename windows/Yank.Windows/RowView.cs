@@ -12,21 +12,23 @@ namespace Yank.Windows;
 
 internal sealed class RowView : Grid
 {
-    private const double SwatchSize = 14;
     private const double HintGap = 8;
-    private const double IconGap = 10;
-    private const string EnterGlyph = "↵";
+    private const double IconGap = 12;
+    private const double RuleHeight = 20;
     private const int HexPairLength = 2;
     private static readonly Dictionary<string, string> ShortcutTargets = new(StringComparer.OrdinalIgnoreCase);
     private const int ShortcutTargetCacheLimit = 256;
 
-    private readonly Border _hint;
+    private readonly StackPanel _hint;
+    private readonly TextBlock _title;
+    private readonly TextBlock? _meta;
+    private readonly TextBlock? _glyph;
 
     public RowView(Entry entry)
     {
         Height = Metrics.PanelRowHeight;
-        CornerRadius = new CornerRadius(Metrics.PanelRowRadius);
-        Padding = new Thickness(Space.Md + Space.Xxs, 0, Space.Md + Space.Xxs, 0);
+        CornerRadius = new CornerRadius(Radius.Pill);
+        Padding = new Thickness(Space.Lg, 0, Space.Lg, 0);
         VerticalAlignment = VerticalAlignment.Top;
         AutomationProperties.SetName(this, entry.Detail.Length > 0 ? $"{entry.Title}, {entry.Detail}" : entry.Keyword.Length > 0 ? $"{entry.Title}, {entry.Keyword}" : entry.Title);
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Metrics.PanelIconSize) });
@@ -37,51 +39,63 @@ internal sealed class RowView : Grid
         var icon = IconFor(entry);
         icon.HorizontalAlignment = HorizontalAlignment.Center;
         icon.VerticalAlignment = VerticalAlignment.Center;
+        _glyph = icon as TextBlock;
         Children.Add(icon);
 
-        var title = Widgets.Text(entry.Title, entry.Icon == RowIcon.Code ? TypeScale.Control : TypeScale.Body);
+        _title = Widgets.Text(entry.Title, TypeScale.Body);
         if (entry.Icon == RowIcon.Code)
         {
-            title.FontFamily = Theme.Mono;
+            _title.FontFamily = Theme.Mono;
         }
 
-        title.Margin = new Thickness(IconGap, 0, Space.Lg, 0);
-        SetColumn(title, 1);
-        Children.Add(title);
+        _title.Margin = new Thickness(IconGap, 0, Space.Lg, 0);
+        SetColumn(_title, 1);
+        Children.Add(_title);
 
         var meta = entry.Detail.Length > 0 ? entry.Detail : entry.Keyword;
         if (meta.Length > 0)
         {
-            var text = Widgets.Text(meta, TypeScale.Caption, secondary: true);
+            _meta = Widgets.Text(meta, TypeScale.Small, secondary: true);
             if (entry.Detail.Length == 0)
             {
-                text.FontFamily = Theme.Mono;
+                _meta.FontFamily = Theme.Mono;
             }
 
-            SetColumn(text, 2);
-            Children.Add(text);
+            SetColumn(_meta, 2);
+            Children.Add(_meta);
         }
 
-        var verb = Widgets.Text(VerbFor(entry), TypeScale.Caption, semibold: true);
-        var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Xs, VerticalAlignment = VerticalAlignment.Center };
-        hint.Children.Add(verb);
-        hint.Children.Add(Widgets.Cap(EnterGlyph));
-        _hint = new Border
+        var verb = Widgets.Text(VerbFor(entry), TypeScale.Body, strong: true);
+        verb.Foreground = Theme.OnHighlight;
+        _hint = new StackPanel
         {
-            Child = hint,
-            BorderBrush = Theme.Rule,
-            BorderThickness = new Thickness(1, 0, 0, 0),
-            Margin = new Thickness(HintGap, Space.Xs, 0, Space.Xs),
-            Padding = new Thickness(HintGap, 0, 0, 0),
+            Orientation = Orientation.Horizontal,
+            Spacing = Space.Md,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(HintGap, 0, 0, 0),
             Visibility = Visibility.Collapsed,
         };
+        _hint.Children.Add(Widgets.MutedRule(RuleHeight));
+        _hint.Children.Add(verb);
+        _hint.Children.Add(Widgets.EnterKey(onHighlight: true));
         SetColumn(_hint, 3);
         Children.Add(_hint);
     }
 
     public void SetSelected(bool selected)
     {
-        Background = selected ? Theme.Selection : Theme.Transparent;
+        Background = selected ? Theme.Highlight : Theme.Transparent;
+        _title.Foreground = selected ? Theme.OnHighlight : Theme.Ink;
+        if (_meta is not null)
+        {
+            _meta.Foreground = selected ? Theme.OnHighlight : Theme.Secondary;
+        }
+
+        if (_glyph is not null)
+        {
+            _glyph.Foreground = selected ? Theme.OnHighlight : Theme.Secondary;
+        }
+
         _hint.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetItemStatus(this, selected ? "Selected" : "");
     }
@@ -101,9 +115,9 @@ internal sealed class RowView : Grid
         {
             return new Border
             {
-                Width = SwatchSize,
-                Height = SwatchSize,
-                CornerRadius = new CornerRadius(Radius.Xs),
+                Width = Metrics.PanelIconSize,
+                Height = Metrics.PanelIconSize,
+                CornerRadius = new CornerRadius(Radius.Swatch),
                 Background = new SolidColorBrush(ParseSwatch(entry.Swatch)),
             };
         }
@@ -119,7 +133,7 @@ internal sealed class RowView : Grid
         {
             Text = GlyphFor(entry.Icon),
             FontFamily = Theme.Icons,
-            FontSize = TypeScale.Title,
+            FontSize = TypeScale.Body,
             Foreground = Theme.Secondary,
         };
     }

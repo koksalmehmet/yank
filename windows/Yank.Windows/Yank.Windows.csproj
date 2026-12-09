@@ -18,6 +18,7 @@
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Yank.ico</ApplicationIcon>
     <Version>1.0.0</Version>
     <Description>Yank for Windows.</Description>
     <PlatformTarget>x64</PlatformTarget>
@@ -33,8 +34,9 @@
     <ProjectReference Include="..\Yank.Core\Yank.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <Content Include="Assets\icon.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Yank.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Mark\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Fonts\**\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Native\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

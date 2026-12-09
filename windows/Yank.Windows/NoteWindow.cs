@@ -62,7 +62,7 @@ internal sealed class NoteWindow
         _delay.Tick += (_, _) => Flush();
         _window.Content = new Grid
         {
-            Background = Theme.Panel,
+            Background = Theme.Canvas,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
             Children = { _text },
         };

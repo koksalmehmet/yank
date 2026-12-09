@@ -15,8 +15,15 @@ internal sealed partial class YankWindow
     private const string PasteLinkName = "Link the other device shows";
     private const string ConnectFieldName = "Invite link";
     private const double TitleBarHeight = 32;
+    private const string TrailName = "Trail";
+    private const string SidebarFooter = "istanoz";
     private const double PagePadding = 32;
     private const double SidebarInset = 10;
+    private const double SidebarRowInset = 14;
+    private const double IdentityInsetTop = 24;
+    private const double IdentityInsetBottom = 22;
+    private const double IdentityInsetSide = 6;
+    private const double IdentityNameSpacing = 4;
     private const double DeviceRowHeight = 48;
     private const double DeviceIconWidth = 32;
     private const double DeviceIconSize = 20;
@@ -283,13 +290,9 @@ internal sealed partial class YankWindow
         if (_settingsFrame is null)
         {
             _scroll = new ScrollViewer { Padding = new Thickness(0, 0, PagePadding, 0) };
+            Widgets.CardShadow.Receivers.Add(_scroll);
 
-            var sidebar = new StackPanel
-            {
-                Width = Metrics.SidebarWidth,
-                Padding = new Thickness(SidebarInset, Space.Sm, SidebarInset, SidebarInset),
-                Spacing = Space.Xxs,
-            };
+            var menu = new StackPanel { Spacing = Space.Xxs };
             _sidebarButtons.Clear();
             foreach (var (place, label, glyph) in Places)
             {
@@ -300,17 +303,18 @@ internal sealed partial class YankWindow
                     Text = glyph,
                     FontFamily = Theme.Icons,
                     FontSize = SidebarIconSize,
-                    Foreground = Theme.Secondary,
+                    Foreground = Theme.OnGround,
                     VerticalAlignment = VerticalAlignment.Center,
                 });
-                content.Children.Add(Widgets.Text(label, TypeScale.Input, semibold: false));
+                content.Children.Add(Widgets.Text(label, TypeScale.Body));
                 var button = new Button
                 {
                     Content = content,
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Left,
-                    Height = Metrics.ControlHeight,
-                    CornerRadius = new CornerRadius(Radius.Xs),
+                    Height = Metrics.ButtonHeight,
+                    Padding = new Thickness(SidebarRowInset, 0, SidebarRowInset, 0),
+                    CornerRadius = new CornerRadius(Radius.Pill),
                     BorderThickness = new Thickness(0),
                 };
                 AutomationProperties.SetName(button, label);
@@ -328,22 +332,38 @@ internal sealed partial class YankWindow
                     RefreshSettingsContent(activate: false);
                 };
                 _sidebarButtons[place] = button;
-                sidebar.Children.Add(button);
+                menu.Children.Add(button);
             }
 
-            var title = Widgets.Text("Yank settings", TypeScale.Control);
-            title.Margin = new Thickness(Space.Xl, 0, 0, 0);
-            title.IsHitTestVisible = false;
+            var top = new StackPanel();
+            top.Children.Add(Identity());
+            top.Children.Add(menu);
+            var footer = Widgets.Heading(SidebarFooter, TypeScale.Body, display: true);
+            footer.Foreground = Theme.OnGroundMuted;
+            footer.VerticalAlignment = VerticalAlignment.Bottom;
+            footer.Margin = new Thickness(SidebarRowInset, 0, SidebarRowInset, Space.Sm);
+            var sidebar = new Grid { Padding = new Thickness(SidebarInset, 0, SidebarInset, SidebarInset) };
+            sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            sidebar.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            sidebar.Children.Add(top);
+            Grid.SetRow(footer, 1);
+            sidebar.Children.Add(footer);
+            var block = new Border
+            {
+                Background = Theme.Ground,
+                CornerRadius = new CornerRadius(Radius.Identity),
+                Margin = new Thickness(Metrics.MenuBlockInset, Metrics.MenuBlockInset, 0, Metrics.MenuBlockInset),
+                Padding = new Thickness(0, SidebarInset + Space.Xs, 0, 0),
+                Child = sidebar,
+            };
 
             var grid = new Grid();
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TitleBarHeight) });
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Metrics.SidebarWidth) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            Grid.SetColumnSpan(title, 2);
-            grid.Children.Add(title);
-            Grid.SetRow(sidebar, 1);
-            grid.Children.Add(sidebar);
+            Grid.SetRowSpan(block, 2);
+            grid.Children.Add(block);
             Grid.SetRow(_scroll, 1);
             Grid.SetColumn(_scroll, 1);
             grid.Children.Add(_scroll);
@@ -385,15 +405,39 @@ internal sealed partial class YankWindow
         }
     }
 
+    private static StackPanel Identity()
+    {
+        var name = Widgets.Heading("Yank", TypeScale.Heading, display: true);
+        name.Foreground = Theme.OnGround;
+        var trail = Widgets.Text(TrailName, TypeScale.Small, strong: true);
+        trail.Foreground = Theme.Highlight;
+        var words = new StackPanel { Spacing = IdentityNameSpacing, VerticalAlignment = VerticalAlignment.Center };
+        words.Children.Add(name);
+        words.Children.Add(trail);
+        var identity = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = Space.Lg,
+            Padding = new Thickness(IdentityInsetSide, IdentityInsetTop, IdentityInsetSide, IdentityInsetBottom),
+        };
+        identity.Children.Add(Widgets.Tile(Metrics.TileSize));
+        identity.Children.Add(words);
+        return identity;
+    }
+
     private void UpdateSidebarVisuals()
     {
         foreach (var (place, button) in _sidebarButtons)
         {
             var active = place == _place;
-            button.Background = active ? Theme.Selection : Theme.Transparent;
-            if (button.Content is StackPanel { Children.Count: 2 } content && content.Children[1] is TextBlock label)
+            var fill = active ? Theme.Highlight : Theme.Transparent;
+            button.Background = fill;
+            Widgets.Flatten(button, fill, active ? Theme.Highlight : Theme.Wash);
+            if (button.Content is StackPanel { Children.Count: 2 } content && content.Children[0] is TextBlock glyph && content.Children[1] is TextBlock label)
             {
-                label.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+                glyph.Foreground = active ? Theme.OnHighlight : Theme.OnGround;
+                label.Foreground = active ? Theme.OnHighlight : Theme.OnGround;
+                label.FontWeight = active ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal;
             }
 
             AutomationProperties.SetItemStatus(button, active ? "Selected" : "");
@@ -650,7 +694,7 @@ internal sealed partial class YankWindow
 
     private Border DeviceLine(DeviceRow device)
     {
-        var grid = new Grid { MinHeight = DeviceRowHeight };
+        var grid = new Grid { MinHeight = DeviceRowHeight, Padding = new Thickness(Space.Xxl, 0, Space.Xxl, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(DeviceIconWidth) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -663,13 +707,13 @@ internal sealed partial class YankWindow
             VerticalAlignment = VerticalAlignment.Center,
         });
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = Space.Xxs };
-        text.Children.Add(Widgets.Text(device.Name, TypeScale.Input));
-        text.Children.Add(Widgets.Text(device.Detail, TypeScale.Caption, secondary: true));
+        text.Children.Add(Widgets.Text(device.Name, TypeScale.Body));
+        text.Children.Add(Widgets.Text(device.Detail, TypeScale.Small, secondary: true));
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
         if (device.IsThisDevice)
         {
-            var label = Widgets.Text(ThisDeviceLabel, TypeScale.Input, secondary: true);
+            var label = Widgets.Text(ThisDeviceLabel, TypeScale.Body, secondary: true);
             Grid.SetColumn(label, 2);
             grid.Children.Add(label);
         }
@@ -711,7 +755,7 @@ internal sealed partial class YankWindow
     private UIElement Welcome()
     {
         var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Lg, VerticalAlignment = VerticalAlignment.Center };
-        heading.Children.Add(Widgets.Text("Yank opens with", TypeScale.Display, semibold: true));
+        heading.Children.Add(Widgets.Heading("Yank opens with", TypeScale.Heading, display: true));
         heading.Children.Add(Widgets.Caps(_host.PanelKey.Text));
 
         var change = Widgets.Quiet(_arming ? "Press a key…" : "Change key…");
@@ -736,10 +780,10 @@ internal sealed partial class YankWindow
         }
 
         var tryIt = new StackPanel { Spacing = Space.Sm, Margin = new Thickness(0, Space.Xl, 0, 0) };
-        var instruction = Widgets.Text($"Try it: copy this line, press {_host.PanelKey.Text}, then ↵", TypeScale.Caption, secondary: true, semibold: true);
+        var instruction = Widgets.Text($"Try it: copy this line, press {_host.PanelKey.Text}, then ↵", TypeScale.Small, secondary: true, strong: true);
         instruction.TextWrapping = TextWrapping.Wrap;
         tryIt.Children.Add(instruction);
-        var line = Widgets.Text("Lunch at 12:30 by the canal?", TypeScale.Input);
+        var line = Widgets.Text("Lunch at 12:30 by the canal?", TypeScale.Body);
         line.IsTextSelectionEnabled = true;
         tryIt.Children.Add(line);
         _tryBox = new TextBox
@@ -749,8 +793,9 @@ internal sealed partial class YankWindow
             TextWrapping = TextWrapping.Wrap,
             Height = TryItHeight,
             FontFamily = Theme.Sans,
-            FontSize = TypeScale.Input,
+            FontSize = TypeScale.Body,
         };
+        Widgets.Boxed(_tryBox);
         AutomationProperties.SetName(_tryBox, "Try it here");
         _tryBox.TextChanged += (_, _) => _tryText = _tryBox.Text;
         tryIt.Children.Add(_tryBox);
@@ -773,7 +818,7 @@ internal sealed partial class YankWindow
     private UIElement PanelKeyWarning()
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
-        var warning = Widgets.Text($"Windows uses {_host.PanelKey.Text}.", TypeScale.Control);
+        var warning = Widgets.Text($"Windows uses {_host.PanelKey.Text}.", TypeScale.Small);
         warning.Foreground = Theme.Danger;
         row.Children.Add(warning);
         if (_host.PanelKey.Text == HotkeyGesture.PanelDefault.Text)
@@ -824,6 +869,7 @@ internal sealed partial class YankWindow
     private UIElement DigestTimeRow()
     {
         var picker = new TimePicker { Time = TimeSpan.FromMinutes(_host.DigestMinutes), MinuteIncrement = DigestMinuteStep };
+        Widgets.Select(picker);
         AutomationProperties.SetName(picker, "Digest time");
         picker.TimeChanged += (_, args) => _host.SetDigestMinutes((int)args.NewTime.TotalMinutes);
         return Row("Digest time", picker);
@@ -835,10 +881,11 @@ internal sealed partial class YankWindow
         {
             Background = Theme.Transparent,
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(Radius.Xs),
+            CornerRadius = new CornerRadius(Radius.Key),
             Padding = new Thickness(Space.Md, Space.Xs, Space.Md, Space.Xs),
-            Content = _arming ? Widgets.Text("Press a key…", TypeScale.Input, secondary: true) : Widgets.Caps(_host.PanelKey.Text),
+            Content = _arming ? Widgets.Text("Press a key…", TypeScale.Body, secondary: true) : Widgets.Caps(_host.PanelKey.Text),
         };
+        Widgets.Flatten(button, Theme.Transparent, Theme.Fill);
         AutomationProperties.SetName(button, $"Change Yank key, currently {_host.PanelKey.Text}");
         button.Click += (_, _) =>
         {
@@ -901,7 +948,7 @@ internal sealed partial class YankWindow
             options.Add(_host.AutoClearSeconds);
         }
 
-        var box = new ComboBox { Width = ControlWidth, SelectedIndex = options.IndexOf(_host.AutoClearSeconds) };
+        var box = Widgets.Select(new ComboBox { Width = ControlWidth, SelectedIndex = options.IndexOf(_host.AutoClearSeconds) });
         AutomationProperties.SetName(box, "Clear the clipboard after");
         foreach (var seconds in options)
         {
@@ -930,7 +977,7 @@ internal sealed partial class YankWindow
     private UIElement RetentionRow()
     {
         var options = Host.RetentionChoices;
-        var box = new ComboBox { Width = ControlWidth, SelectedIndex = Math.Max(0, IndexOf(options, _host.RetentionDays)) };
+        var box = Widgets.Select(new ComboBox { Width = ControlWidth, SelectedIndex = Math.Max(0, IndexOf(options, _host.RetentionDays)) });
         AutomationProperties.SetName(box, "Keep clips for");
         foreach (var days in options)
         {
@@ -995,7 +1042,7 @@ internal sealed partial class YankWindow
 
     private UIElement NeverKeepRow()
     {
-        var names = Widgets.Text(string.Join(", ", _host.Excluded()), TypeScale.Input, secondary: true);
+        var names = Widgets.Text(string.Join(", ", _host.Excluded()), TypeScale.Body, secondary: true);
         names.MaxWidth = ExplainWidth;
         var edit = Widgets.Quiet("Edit…");
         edit.Click += async (_, _) => await EditExcludedAsync();
@@ -1163,7 +1210,7 @@ internal sealed partial class YankWindow
         _deviceList = new StackPanel();
         var devices = DeviceRows();
         FillDeviceList(_deviceList, devices, DeviceKey(devices));
-        page.Children.Add(_deviceList);
+        page.Children.Add(Card(_deviceList));
         if (_host.HasAccount)
         {
             page.Children.Add(AccountSection());
@@ -1197,7 +1244,7 @@ internal sealed partial class YankWindow
             Row("Recovery key", RecoveryControls(newRecovery)),
             EmailRow(),
             BrowserRow(),
-            Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
+            Row("Server", Widgets.Text(_host.Server, TypeScale.Body, secondary: true)),
         }));
         if (_host.OtherTokens.Count > 0)
         {
@@ -1213,8 +1260,8 @@ internal sealed partial class YankWindow
         var section = new StackPanel { Spacing = Space.Lg };
         section.Children.Add(Form(new List<UIElement>
         {
-            Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
-            Row("This PC is no longer in the account.", Widgets.Text("Your clips are still on this PC.", TypeScale.Input, secondary: true)),
+            Row("Server", Widgets.Text(_host.Server, TypeScale.Body, secondary: true)),
+            Row("This PC is no longer in the account.", Widgets.Text("Your clips are still on this PC.", TypeScale.Body, secondary: true)),
         }));
 
         var again = Widgets.Quiet("Add this PC again");
@@ -1246,7 +1293,7 @@ internal sealed partial class YankWindow
     {
         var recoveryPending = _host.RecoveryKey is not null;
         var stack = new StackPanel { Spacing = Space.Md };
-        stack.Children.Add(Widgets.Text(recoveryPending ? "Unlock to view recovery key" : "Unlock to change devices", TypeScale.Input, semibold: true));
+        stack.Children.Add(Widgets.Text(recoveryPending ? "Unlock to view recovery key" : "Unlock to change devices", TypeScale.Body, strong: true));
         if (_host.Lock.ErrorMessage is string error && error.Length > 0)
         {
             stack.Children.Add(ErrorText(error));
@@ -1267,7 +1314,7 @@ internal sealed partial class YankWindow
         {
             Text = _host.RecoveryStatus,
             FontFamily = Theme.Sans,
-            FontSize = TypeScale.Input,
+            FontSize = TypeScale.Body,
             Foreground = Theme.Secondary,
             VerticalAlignment = VerticalAlignment.Center,
         });
@@ -1278,19 +1325,19 @@ internal sealed partial class YankWindow
     private UIElement RecoveryCard(string recovery)
     {
         var stack = new StackPanel { Spacing = Space.Lg };
-        var explanation = Widgets.Text("It is the only way back if you lose every device. Yank shows it once.", TypeScale.Input);
+        var explanation = Widgets.Text("It is the only way back if you lose every device. Yank shows it once.", TypeScale.Body);
         explanation.TextWrapping = TextWrapping.Wrap;
         stack.Children.Add(explanation);
         stack.Children.Add(new Border
         {
-            Background = Theme.Surface,
-            CornerRadius = new CornerRadius(Radius.Md),
+            Background = Theme.Canvas,
+            CornerRadius = new CornerRadius(Radius.Field),
             Padding = new Thickness(Space.Xl),
             Child = new TextBlock
             {
                 Text = Widgets.FormatGroupedCode(recovery, RecoveryGroupsPerLine),
                 FontFamily = Theme.Mono,
-                FontSize = TypeScale.Title,
+                FontSize = TypeScale.Body,
                 Foreground = Theme.Ink,
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.Wrap,
@@ -1326,7 +1373,7 @@ internal sealed partial class YankWindow
         Grid.SetColumn(hold, 1);
         actions.Children.Add(hold);
         stack.Children.Add(actions);
-        stack.Children.Add(Widgets.Text("Copying keeps it out of your history.", TypeScale.Caption, secondary: true));
+        stack.Children.Add(Widgets.Text("Copying keeps it out of your history.", TypeScale.Small, secondary: true));
         return stack;
     }
 
@@ -1334,8 +1381,8 @@ internal sealed partial class YankWindow
     {
         Text = digits,
         FontFamily = Theme.Mono,
-        FontSize = TypeScale.Stat,
-        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        FontSize = TypeScale.Large,
+        FontWeight = Microsoft.UI.Text.FontWeights.Bold,
         Foreground = Theme.Ink,
         IsTextSelectionEnabled = false,
     };
@@ -1347,7 +1394,7 @@ internal sealed partial class YankWindow
         {
             stack.Children.Add(Widgets.Text(
                 _host.JoinDigits.Length == 0 ? "Waiting for the other device" : "Check that it shows the same number.",
-                TypeScale.Input,
+                TypeScale.Body,
                 secondary: true));
             if (_host.JoinDigits.Length > 0)
             {
@@ -1355,7 +1402,7 @@ internal sealed partial class YankWindow
             }
 
             var (left, shown) = Widgets.FormatCountdown(_host.JoinExpiresAt, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            _countdownBlock = Widgets.Text(left == 0 ? "Expired" : $"Waiting · expires in {shown}", TypeScale.Control, secondary: true);
+            _countdownBlock = Widgets.Text(left == 0 ? "Expired" : $"Waiting · expires in {shown}", TypeScale.Small, secondary: true);
             stack.Children.Add(_countdownBlock);
             var stop = Widgets.Quiet("Cancel");
             stop.Click += (_, _) => _host.CancelPairing();
@@ -1363,14 +1410,14 @@ internal sealed partial class YankWindow
             return stack;
         }
 
-        stack.Children.Add(Widgets.Text("Confirmation code", TypeScale.Control, secondary: true));
+        stack.Children.Add(Widgets.Text("Confirmation code", TypeScale.Small, secondary: true));
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
         row.Children.Add(new TextBlock
         {
             Text = _host.JoinConfirmation,
             FontFamily = Theme.Mono,
-            FontSize = TypeScale.Stat,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            FontSize = TypeScale.Large,
+            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
             Foreground = Theme.Ink,
             VerticalAlignment = VerticalAlignment.Center,
         });
@@ -1390,7 +1437,7 @@ internal sealed partial class YankWindow
         stack.Children.Add(row);
 
         var (remaining, formatted) = Widgets.FormatCountdown(_host.JoinExpiresAt, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        _countdownBlock = Widgets.Text(remaining == 0 ? "Expired" : $"Waiting · expires in {formatted}", TypeScale.Control, secondary: true);
+        _countdownBlock = Widgets.Text(remaining == 0 ? "Expired" : $"Waiting · expires in {formatted}", TypeScale.Small, secondary: true);
         stack.Children.Add(_countdownBlock);
 
         var cancel = Widgets.Quiet("Cancel");
@@ -1415,7 +1462,7 @@ internal sealed partial class YankWindow
             scan.Children.Add(Widgets.QrCode(_host.OfferQrPayload, QrSize));
 
             var explain = new StackPanel { Spacing = Space.Lg, VerticalAlignment = VerticalAlignment.Center, MaxWidth = ExplainWidth };
-            var instruction = Widgets.Text("Scan it with Yank on the other device, or open the link there.", TypeScale.Input);
+            var instruction = Widgets.Text("Scan it with Yank on the other device, or open the link there.", TypeScale.Body);
             instruction.TextWrapping = TextWrapping.Wrap;
             explain.Children.Add(instruction);
             var copyLink = Widgets.Quiet("Copy link");
@@ -1435,7 +1482,7 @@ internal sealed partial class YankWindow
             {
                 Text = _host.OfferCode,
                 FontFamily = Theme.Mono,
-                FontSize = TypeScale.Body,
+                FontSize = TypeScale.Small,
                 Foreground = Theme.Secondary,
                 IsTextSelectionEnabled = true,
             });
@@ -1464,9 +1511,9 @@ internal sealed partial class YankWindow
             status.Children.Add(new ProgressRing { Width = SpinnerSize, Height = SpinnerSize, IsActive = true });
         }
 
-        _offerStatusBlock = Widgets.Text(_host.OfferStatus, TypeScale.Input, secondary: true);
+        _offerStatusBlock = Widgets.Text(_host.OfferStatus, TypeScale.Body, secondary: true);
         _offerStatusBlock.TextWrapping = TextWrapping.Wrap;
-        _countdownBlock = Widgets.Text(expired ? "Expired" : $"Expires in {formatted}", TypeScale.Input, secondary: true);
+        _countdownBlock = Widgets.Text(expired ? "Expired" : $"Expires in {formatted}", TypeScale.Body, secondary: true);
         status.Children.Add(_offerStatusBlock);
         status.Children.Add(_countdownBlock);
         stack.Children.Add(status);
@@ -1492,8 +1539,8 @@ internal sealed partial class YankWindow
 
         if (!expired && showingDigits)
         {
-            stack.Children.Add(Widgets.Text($"Add “{_host.OfferGuestName}”?", TypeScale.Title, semibold: true));
-            stack.Children.Add(Widgets.Text("Check that it shows the same number.", TypeScale.Input, secondary: true));
+            stack.Children.Add(Widgets.Text($"Add “{_host.OfferGuestName}”?", TypeScale.Body, strong: true));
+            stack.Children.Add(Widgets.Text("Check that it shows the same number.", TypeScale.Body, secondary: true));
             stack.Children.Add(DigitsBlock(_host.OfferDigitsText));
         }
 
@@ -1568,8 +1615,8 @@ internal sealed partial class YankWindow
 
         var primary = Widgets.Primary("");
         primary.IsEnabled = !_host.SyncBusy;
-        var caption = Widgets.Text(_host.SyncBusy ? "Connecting…" : "Connect", TypeScale.Body, semibold: true);
-        caption.Foreground = Theme.OnAmber;
+        var caption = Widgets.Text(_host.SyncBusy ? "Connecting…" : "Connect", TypeScale.Body, strong: true);
+        caption.Foreground = Theme.Canvas;
         primary.Content = caption;
         primary.Click += (_, _) => _host.Connect(_connectText);
 
@@ -1579,7 +1626,7 @@ internal sealed partial class YankWindow
 
         var form = new StackPanel { Spacing = Space.Md };
         form.Children.Add(link);
-        form.Children.Add(Widgets.Text("Whoever runs the server sends this link. It works once.", TypeScale.Control, secondary: true));
+        form.Children.Add(Widgets.Text("Whoever runs the server sends this link. It works once.", TypeScale.Small, secondary: true));
         if (_host.SyncError.Length > 0)
         {
             form.Children.Add(ErrorText(_host.SyncError));
@@ -1591,7 +1638,7 @@ internal sealed partial class YankWindow
 
     private static TextBlock ErrorText(string message)
     {
-        var text = Widgets.Text(message, TypeScale.Control);
+        var text = Widgets.Text(message, TypeScale.Small);
         text.Foreground = Theme.Danger;
         text.TextWrapping = TextWrapping.Wrap;
         return text;
@@ -1601,7 +1648,7 @@ internal sealed partial class YankWindow
     private static StackPanel Group(string title)
     {
         var group = new StackPanel { Spacing = Space.Lg };
-        var heading = Widgets.Text(title, TypeScale.Input, semibold: true);
+        var heading = Widgets.Section(title);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
         group.Children.Add(heading);
         return group;
@@ -1612,7 +1659,7 @@ internal sealed partial class YankWindow
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var heading = Widgets.Text(title, TypeScale.Display, semibold: true);
+        var heading = Widgets.Heading(title, TypeScale.Heading, display: true);
         heading.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
         grid.Children.Add(heading);
@@ -1625,6 +1672,18 @@ internal sealed partial class YankWindow
         return grid;
     }
 
+    private static Border Card(UIElement child)
+    {
+        var card = new Border
+        {
+            Child = child,
+            Background = Theme.Card,
+            CornerRadius = new CornerRadius(Radius.Card),
+        };
+        Widgets.Elevate(card);
+        return card;
+    }
+
     private static Border Form(IEnumerable<UIElement> rows)
     {
         var stack = new StackPanel();
@@ -1633,27 +1692,27 @@ internal sealed partial class YankWindow
             stack.Children.Add(row);
         }
 
-        return new Border
+        if (stack.Children.LastOrDefault() is Border last)
         {
-            Child = stack,
-            BorderBrush = Theme.Rule,
-            BorderThickness = new Thickness(0, 1, 0, 0),
-        };
+            last.BorderThickness = new Thickness(0);
+        }
+
+        return Card(stack);
     }
 
     private static Border Ruled(UIElement child) => new()
     {
         Child = child,
-        BorderBrush = Theme.Rule,
+        BorderBrush = Theme.Divider,
         BorderThickness = new Thickness(0, 0, 0, 1),
     };
 
     private static Border Row(string title, FrameworkElement control)
     {
-        var grid = new Grid { Height = Metrics.RowHeight };
+        var grid = new Grid { Height = Metrics.RowHeight, Padding = new Thickness(Space.Xxl, 0, Space.Xxl, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var label = Widgets.Text(title, TypeScale.Input);
+        var label = Widgets.Text(title, TypeScale.Body);
         label.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(label);
         control.VerticalAlignment = VerticalAlignment.Center;
@@ -1664,7 +1723,7 @@ internal sealed partial class YankWindow
 
     private static UIElement ToggleRow(string title, bool value, Action<bool> apply)
     {
-        var toggle = new ToggleSwitch { IsOn = value, OnContent = "", OffContent = "", MinWidth = 0 };
+        var toggle = new Switch(value);
         AutomationProperties.SetName(toggle, title);
         toggle.Toggled += (_, _) => apply(toggle.IsOn);
         return Row(title, toggle);
@@ -1676,10 +1735,10 @@ internal sealed partial class YankWindow
         {
             PlaceholderText = name,
             FontFamily = Theme.Sans,
-            FontSize = TypeScale.Input,
-            Height = Metrics.RowHeight,
-            Background = Theme.Group,
+            FontSize = TypeScale.Body,
+            Height = Metrics.ButtonHeight,
         };
+        Widgets.Boxed(box);
         AutomationProperties.SetName(box, name);
         return box;
     }
@@ -1688,12 +1747,12 @@ internal sealed partial class YankWindow
     {
         var original = button.Tag as string ?? (button.Content is TextBlock tb && tb.Text != "Copied" ? tb.Text : "Copy");
         button.Tag = original;
-        button.Content = Widgets.Text("Copied", TypeScale.Body);
+        button.Content = Widgets.Text("Copied", TypeScale.Body, strong: true);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         timer.Tick += (_, _) =>
         {
             timer.Stop();
-            button.Content = Widgets.Text(original, TypeScale.Body);
+            button.Content = Widgets.Text(original, TypeScale.Body, strong: true);
         };
         timer.Start();
     }
@@ -1712,7 +1771,7 @@ internal sealed partial class YankWindow
             {
                 Text = message,
                 FontFamily = Theme.Sans,
-                FontSize = TypeScale.Input,
+                FontSize = TypeScale.Body,
                 TextWrapping = TextWrapping.Wrap,
             };
             var dialog = new ContentDialog
@@ -1747,7 +1806,7 @@ internal sealed partial class YankWindow
         }
 
         var list = new StackPanel { Spacing = Space.Sm };
-        list.Children.Add(Widgets.Text("Other tokens", TypeScale.Caption, secondary: true, semibold: true));
+        list.Children.Add(Widgets.Section("Other tokens"));
         list.Children.Add(Form(rows));
         return list;
     }
@@ -1755,7 +1814,7 @@ internal sealed partial class YankWindow
     private UIElement EmailRow()
     {
         const string title = "Send to Yank by email";
-        var toggle = new ToggleSwitch { IsOn = _host.EmailOn, IsEnabled = !_host.EmailBusy, OnContent = "", OffContent = "", MinWidth = 0 };
+        var toggle = new Switch(_host.EmailOn) { IsEnabled = !_host.EmailBusy };
         AutomationProperties.SetName(toggle, title);
         toggle.Toggled += async (_, _) =>
         {
@@ -1784,7 +1843,7 @@ internal sealed partial class YankWindow
     private UIElement BrowserRow()
     {
         const string title = "Save from the browser";
-        var toggle = new ToggleSwitch { IsOn = _host.BrowserOn, IsEnabled = !_host.EmailBusy, OnContent = "", OffContent = "", MinWidth = 0 };
+        var toggle = new Switch(_host.BrowserOn) { IsEnabled = !_host.EmailBusy };
         AutomationProperties.SetName(toggle, title);
         toggle.Toggled += async (_, _) =>
         {
@@ -1822,7 +1881,7 @@ internal sealed partial class YankWindow
         try
         {
             var body = new StackPanel { Spacing = Space.Lg };
-            body.Children.Add(Widgets.Text("Shown once. Save this before closing.", TypeScale.Input, secondary: true));
+            body.Children.Add(Widgets.Text("Shown once. Save this before closing.", TypeScale.Body, secondary: true));
             body.Children.Add(CopyField("Browser extension key", key));
             var dialog = new ContentDialog
             {
@@ -1854,7 +1913,7 @@ internal sealed partial class YankWindow
         try
         {
             var body = new StackPanel { Spacing = Space.Lg };
-            body.Children.Add(Widgets.Text("Shown once. Save these before closing.", TypeScale.Input, secondary: true));
+            body.Children.Add(Widgets.Text("Shown once. Save these before closing.", TypeScale.Body, secondary: true));
             body.Children.Add(CopyField("Email intake URL (POST message/rfc822)", keys.Address));
             body.Children.Add(CopyField("Email bearer token (YANK_EMAIL_TOKEN)", keys.EmailToken));
             body.Children.Add(CopyField("Webhook send key (YANK_SEND_KEY)", keys.SendKey));
@@ -1886,10 +1945,10 @@ internal sealed partial class YankWindow
             Text = value,
             IsReadOnly = true,
             FontFamily = Theme.Mono,
-            FontSize = TypeScale.Input,
-            Height = Metrics.RowHeight,
-            Background = Theme.Group,
+            FontSize = TypeScale.Body,
+            Height = Metrics.ButtonHeight,
         };
+        Widgets.Boxed(box);
         AutomationProperties.SetName(box, label);
         field.Children.Add(box);
         var copy = Widgets.Quiet("Copy");
@@ -1904,7 +1963,7 @@ internal sealed partial class YankWindow
         Grid.SetColumn(copy, 1);
         field.Children.Add(copy);
         var stack = new StackPanel { Spacing = Space.Xs };
-        stack.Children.Add(Widgets.Text(label, TypeScale.Caption, secondary: true));
+        stack.Children.Add(Widgets.Text(label, TypeScale.Small, secondary: true));
         stack.Children.Add(field);
         return stack;
     }
@@ -1913,7 +1972,7 @@ internal sealed partial class YankWindow
     {
         var frame = new ContentControl
         {
-            Background = Theme.Transparent,
+            Background = Theme.Canvas,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
             Content = child,
             IsTabStop = true,

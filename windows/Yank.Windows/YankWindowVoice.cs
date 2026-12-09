@@ -28,14 +28,14 @@ internal sealed partial class YankWindow
         var rows = new List<UIElement>();
         if (!_host.SpeechEngineFound)
         {
-            rows.Add(Row("Speech engine", Widgets.Text("Not found", TypeScale.Input, secondary: true)));
+            rows.Add(Row("Speech engine", Widgets.Text("Not found", TypeScale.Body, secondary: true)));
         }
 
         rows.Add(ModelRow());
         rows.Add(ModelActionRow());
         if (_host.SpeechError.Length > 0)
         {
-            rows.Add(Row("Problem", Widgets.Text(_host.SpeechError, TypeScale.Input, secondary: true)));
+            rows.Add(Row("Problem", Widgets.Text(_host.SpeechError, TypeScale.Body, secondary: true)));
         }
 
         rows.Add(LanguageRow());
@@ -65,7 +65,7 @@ internal sealed partial class YankWindow
     {
         var choices = _host.SpeechChoices;
         var chosen = _host.SpeechModel;
-        var box = new ComboBox { Width = ModelBoxWidth, SelectedIndex = chosen is null ? -1 : choices.ToList().FindIndex(model => model.Id == chosen.Id) };
+        var box = Widgets.Select(new ComboBox { Width = ModelBoxWidth, SelectedIndex = chosen is null ? -1 : choices.ToList().FindIndex(model => model.Id == chosen.Id) });
         AutomationProperties.SetName(box, "Speech model");
         foreach (var model in choices)
         {
@@ -88,7 +88,7 @@ internal sealed partial class YankWindow
         var model = _host.SpeechModel;
         if (model is null)
         {
-            return Row("Model", Widgets.Text("None", TypeScale.Input, secondary: true));
+            return Row("Model", Widgets.Text("None", TypeScale.Body, secondary: true));
         }
 
         return ModelStateRow("Model", model);
@@ -102,7 +102,7 @@ internal sealed partial class YankWindow
             AutomationProperties.SetName(stop, "Stop downloading " + model.Name);
             stop.Click += (_, _) => _host.CancelSpeechDownload();
             var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Lg };
-            _speechPercentBlock = Widgets.Text(SpeechPercentText(), TypeScale.Input, secondary: true);
+            _speechPercentBlock = Widgets.Text(SpeechPercentText(), TypeScale.Body, secondary: true);
             control.Children.Add(_speechPercentBlock);
             control.Children.Add(stop);
             return Row(title, control);
@@ -114,7 +114,7 @@ internal sealed partial class YankWindow
             AutomationProperties.SetName(remove, "Remove " + model.Name);
             remove.Click += (_, _) => _host.RemoveSpeechModel(model);
             var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Lg };
-            control.Children.Add(Widgets.Text("On this PC", TypeScale.Input, secondary: true));
+            control.Children.Add(Widgets.Text("On this PC", TypeScale.Body, secondary: true));
             control.Children.Add(remove);
             return Row(title, control);
         }
@@ -129,7 +129,7 @@ internal sealed partial class YankWindow
     private UIElement SpeakerModelRow()
     {
         var model = _host.SpeakerModel;
-        return model is null ? Row("Speaker labels", Widgets.Text("None", TypeScale.Input, secondary: true)) : ModelStateRow("Speaker labels", model);
+        return model is null ? Row("Speaker labels", Widgets.Text("None", TypeScale.Body, secondary: true)) : ModelStateRow("Speaker labels", model);
     }
 
     private UIElement LanguageRow()
@@ -142,7 +142,7 @@ internal sealed partial class YankWindow
             codes.Add(_host.SpeechLanguage);
         }
 
-        var box = new ComboBox { Width = ControlWidth, SelectedIndex = codes.IndexOf(_host.SpeechLanguage) };
+        var box = Widgets.Select(new ComboBox { Width = ControlWidth, SelectedIndex = codes.IndexOf(_host.SpeechLanguage) });
         AutomationProperties.SetName(box, "Language");
         foreach (var code in codes)
         {
@@ -180,7 +180,7 @@ internal sealed partial class YankWindow
     /// <summary>A heading, a hint, and a box of lines that is saved when the person leaves it, closes the window or goes to another page. A line Yank cannot use shows what is wrong.</summary>
     private UIElement WordsEditor(string title, string hint, string text, Func<string, string?> save)
     {
-        var heading = Widgets.Text(title, TypeScale.Input, semibold: true);
+        var heading = Widgets.Text(title, TypeScale.Body, strong: true);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
         var box = new TextBox
         {
@@ -188,14 +188,14 @@ internal sealed partial class YankWindow
             AcceptsReturn = true,
             TextWrapping = TextWrapping.NoWrap,
             FontFamily = Theme.Sans,
-            FontSize = TypeScale.Input,
+            FontSize = TypeScale.Body,
             Height = ListBoxHeight,
-            Background = Theme.Group,
             PlaceholderText = hint,
         };
+        Widgets.Boxed(box);
         ScrollViewer.SetVerticalScrollBarVisibility(box, ScrollBarVisibility.Auto);
         AutomationProperties.SetName(box, title);
-        var problem = Widgets.Text("", TypeScale.Body, secondary: true);
+        var problem = Widgets.Text("", TypeScale.Small, secondary: true);
         problem.TextWrapping = TextWrapping.Wrap;
         problem.Visibility = Visibility.Collapsed;
         var saved = text;

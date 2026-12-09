@@ -73,7 +73,10 @@ internal static class Native
     public const uint EsDisplayRequired = 0x00000002;
     public const int DwmCornerPreference = 33;
     public const int DwmCornerRound = 2;
-    public const int IconSize = 32;
+    public const int IconSize = Mark.TraySize;
+    private const int ChannelMax = 255;
+    private const int PausedMarkPercent = 40;
+    private const int PercentMax = 100;
     private const uint ShgfiIcon = 0x000000100;
     private const uint ShgfiSmallIcon = 0x000000001;
     private const uint ShgfiUseFileAttributes = 0x000000010;
@@ -186,6 +189,15 @@ internal static class Native
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int ellipseWidth, int ellipseHeight);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool Shell_NotifyIcon(uint message, ref NOTIFYICONDATA data);
@@ -310,6 +322,28 @@ internal static class Native
         if (result != 0)
         {
             Log.Write("Window", new InvalidOperationException("Rounded corners were not applied (" + result + ")."));
+        }
+    }
+
+    public static void ClipRounded(nint hwnd, double radiusDip)
+    {
+        if (!GetWindowRect(hwnd, out var rect))
+        {
+            return;
+        }
+
+        var diameter = DipToPx(radiusDip * 2, GetDpiForWindow(hwnd));
+        var region = CreateRoundRectRgn(0, 0, rect.Right - rect.Left + 1, rect.Bottom - rect.Top + 1, diameter, diameter);
+        if (region == 0)
+        {
+            Log.Write("Window", new InvalidOperationException("The rounded shape could not be made."));
+            return;
+        }
+
+        if (SetWindowRgn(hwnd, region, true) == 0)
+        {
+            DeleteObject(region);
+            Log.Write("Window", new InvalidOperationException("The rounded shape was not applied (" + Marshal.GetLastWin32Error() + ")."));
         }
     }
 
@@ -645,7 +679,7 @@ internal static class Native
         }
     }
 
-    public static nint BrandIcon(int shiftY, bool paused)
+    public static nint BrandIcon(int shiftY, bool paused, bool lightMark)
     {
         const int size = IconSize;
         var info = new BITMAPINFO
@@ -669,7 +703,7 @@ internal static class Native
         }
 
         var pixels = new byte[size * size * 4];
-        DrawBrand(pixels, size, shiftY, paused);
+        DrawBrand(pixels, size, shiftY, paused, lightMark);
         Marshal.Copy(pixels, 0, bits, pixels.Length);
         var mask = CreateBitmap(size, size, 1, 1, 0);
         var iconInfo = new ICONINFO { fIcon = true, hbmColor = dib, hbmMask = mask };
@@ -804,53 +838,28 @@ internal static class Native
         return bitmap;
     }
 
-    private static void DrawBrand(byte[] pixels, int size, int shiftY, bool paused)
+    private static void DrawBrand(byte[] pixels, int size, int shiftY, bool paused, bool lightMark)
     {
-        var left = 4;
-        var top = 4 + shiftY;
-        var right = size - 4;
-        var bottom = size - 4 + shiftY;
+        var alpha = Mark.Alpha(size);
+        var level = (byte)(lightMark ? ChannelMax : 0);
         for (var y = 0; y < size; y++)
         {
+            var sourceY = y - shiftY;
+            if (sourceY < 0 || sourceY >= size)
+            {
+                continue;
+            }
+
             for (var x = 0; x < size; x++)
             {
-                if (x < left || y < top || x >= right || y >= bottom)
+                var opacity = alpha[sourceY * size + x];
+                if (paused)
                 {
-                    continue;
+                    opacity = (byte)(opacity * PausedMarkPercent / PercentMax);
                 }
 
-                var dx = Math.Min(Math.Min(x - left, right - 1 - x), 4);
-                var dy = Math.Min(Math.Min(y - top, bottom - 1 - y), 4);
-                if (dx * dx + dy * dy < 16 && (x < left + 4 || x >= right - 4) && (y < top + 4 || y >= bottom - 4) && dx + dy < 4)
-                {
-                    continue;
-                }
-
-                Set(pixels, size, x, y, 27, 27, 27, 255);
-            }
-        }
-
-        if (paused)
-        {
-            Fill(pixels, size, 11, 10 + shiftY, 14, 22 + shiftY, 251, 191, 36, 255);
-            Fill(pixels, size, 18, 10 + shiftY, 21, 22 + shiftY, 251, 191, 36, 255);
-            return;
-        }
-
-        for (var i = 0; i < 10; i++)
-        {
-            Set(pixels, size, 8 + i, 20 + shiftY - i, 251, 191, 36, 255);
-            Set(pixels, size, 9 + i, 20 + shiftY - i, 251, 191, 36, 255);
-        }
-    }
-
-    private static void Fill(byte[] pixels, int size, int left, int top, int right, int bottom, byte r, byte g, byte b, byte a)
-    {
-        for (var y = top; y < bottom; y++)
-        {
-            for (var x = left; x < right; x++)
-            {
-                Set(pixels, size, x, y, r, g, b, a);
+                var channel = (byte)(level * opacity / ChannelMax);
+                Set(pixels, size, x, y, channel, channel, channel, opacity);
             }
         }
     }

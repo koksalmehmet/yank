@@ -18,7 +18,7 @@ internal sealed partial class YankWindow
         var rows = new List<UIElement> { AskWithRow() };
         foreach (var tool in AgentTool.All)
         {
-            rows.Add(Row(tool.Title, Widgets.Text(_host.AgentFound(tool) ? "Found on this PC" : "Not found", TypeScale.Input, secondary: true)));
+            rows.Add(Row(tool.Title, Widgets.Text(_host.AgentFound(tool) ? "Found on this PC" : "Not found", TypeScale.Body, secondary: true)));
         }
 
         var look = Widgets.Quiet("Look again");
@@ -33,7 +33,7 @@ internal sealed partial class YankWindow
     {
         var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Lg };
         var folder = _host.HandOffFolder;
-        control.Children.Add(Widgets.Text(folder.Length == 0 ? "None" : Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar)), TypeScale.Input, secondary: true));
+        control.Children.Add(Widgets.Text(folder.Length == 0 ? "None" : Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar)), TypeScale.Body, secondary: true));
         var choose = Widgets.Quiet("Choose…");
         AutomationProperties.SetName(choose, "Folder for hand-offs");
         choose.Click += (_, _) => _host.ChooseHandOffFolder(Chrome.Handle(_window));
@@ -50,7 +50,7 @@ internal sealed partial class YankWindow
             found.Add(chosen);
         }
 
-        var box = new ComboBox { Width = ControlWidth, SelectedIndex = chosen is null ? 0 : found.IndexOf(chosen) + 1 };
+        var box = Widgets.Select(new ComboBox { Width = ControlWidth, SelectedIndex = chosen is null ? 0 : found.IndexOf(chosen) + 1 });
         AutomationProperties.SetName(box, "Ask with");
         box.Items.Add(NoAgentLabel);
         foreach (var tool in found)

@@ -34,13 +34,13 @@ internal sealed class PickerWindow
         {
             Width = 28,
             Height = 28,
-            CornerRadius = new CornerRadius(Radius.Sm),
+            CornerRadius = new CornerRadius(Radius.Swatch),
             Background = _swatchBrush,
-            BorderBrush = Theme.Rule,
+            BorderBrush = Theme.Divider,
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        _hex = Widgets.Text("#000000", TypeScale.Stat, semibold: true);
+        _hex = Widgets.Text("#000000", TypeScale.Large, strong: true);
         _hex.VerticalAlignment = VerticalAlignment.Center;
         var topRow = new StackPanel
         {
@@ -51,7 +51,7 @@ internal sealed class PickerWindow
         topRow.Children.Add(_swatch);
         topRow.Children.Add(_hex);
 
-        var hint = Widgets.Text("Click or Enter · Esc", TypeScale.Caption, secondary: true);
+        var hint = Widgets.Text("Click or Enter · Esc", TypeScale.Small, secondary: true);
         hint.HorizontalAlignment = HorizontalAlignment.Center;
 
         var content = new StackPanel
@@ -66,7 +66,7 @@ internal sealed class PickerWindow
 
         _frame = new ContentControl
         {
-            Background = Theme.Panel,
+            Background = Theme.Card,
             Content = content,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
             IsTabStop = true,
