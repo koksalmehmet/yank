@@ -61,7 +61,7 @@ internal sealed partial class Host
     /// <summary>When a calling app starts using the microphone, offers once to record the call.</summary>
     private void OfferToRecordCall()
     {
-        if (!OfferCalls || _meeting is not null || _meetingStarting || !SpeechReady)
+        if (!OfferCalls || _meeting is not null || _meetingStarting || !SpeechAvailable)
         {
             return;
         }
@@ -94,7 +94,7 @@ internal sealed partial class Host
             return;
         }
 
-        if (!SpeechReady)
+        if (!SpeechAvailable)
         {
             ShowSettingsOnVoice();
             return;
@@ -130,21 +130,12 @@ internal sealed partial class Host
         _meetingStarting = true;
         try
         {
-            var model = SpeechModel ?? throw new SpeechException("Add a speech model in Settings to record a meeting.");
-            var path = SpeechModels.PathOf(model.Id) ?? throw new SpeechException("Add a speech model in Settings to record a meeting.");
-            var speaker = SpeakerModel;
+            var speaker = SpeechReady ? SpeakerModel : null;
             var speakerPath = speaker is null ? null : SpeechModels.PathOf(speaker.Id);
             var started = NowMillis();
             _meetingTitle = await MeetingTitleAsync(started);
             _meetingId = SavedLibrary.NewId();
-            var language = Synced.SpeechLanguage;
-            var session = new MeetingSession(
-                Engine,
-                model.Id,
-                path,
-                language == SyncedSettings.AutoLanguage ? null : language,
-                Synced.Vocabulary,
-                MeetingAudioPath(_meetingId));
+            var session = new MeetingSession(Engine, TranscribeMeetingChunkAsync, MeetingAudioPath(_meetingId));
             try
             {
                 // Reaching the devices and loading the speaker model take seconds, so the window must not wait for them.

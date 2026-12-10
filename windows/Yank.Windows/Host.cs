@@ -501,6 +501,8 @@ internal sealed partial class Host
         EndAwake();
         FlushNote();
         EndSpeech();
+        EndLan();
+        EndVoiceMemo();
         StopVoice();
         foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary }.Concat(Enumerable.Range(HotkeyCommandBase, CommandCatalog.GlobalKeyed.Count)))
         {
@@ -841,6 +843,9 @@ internal sealed partial class Host
                 break;
             case "dictate":
                 ToggleDictation();
+                break;
+            case "voiceMemo":
+                ToggleVoiceMemo();
                 break;
             case "pasteLastDictation":
                 PasteLastDictation();
@@ -3049,6 +3054,7 @@ internal sealed partial class Host
         _client = OpenAccountClient(Server, _keys);
         _engine = new SyncEngine(Database, _client, _client.DeviceName, onError: Log.Write);
         _syncCts = new CancellationTokenSource();
+        UpdateLan();
     }
 
     private void CancelActiveSync()
@@ -3058,6 +3064,7 @@ internal sealed partial class Host
         _syncCts?.Cancel();
         _syncCts?.Dispose();
         _syncCts = null;
+        StopLan();
     }
 
     // The choice may also arrive from another device in a sync pass.
@@ -3364,6 +3371,7 @@ internal sealed partial class Host
             AgentSessions = _agentSessions,
             Digest = Lock.IsLocked ? null : DigestForPanel(),
             MeetingRunning = MeetingRunning,
+            VoiceMemoRunning = _voiceRecorder is not null,
         };
     }
 

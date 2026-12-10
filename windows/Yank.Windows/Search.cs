@@ -31,6 +31,8 @@ internal sealed class Library
     public DigestCard? Digest { get; init; }
 
     public bool MeetingRunning { get; init; }
+
+    public bool VoiceMemoRunning { get; init; }
 }
 
 internal static class SavedText
@@ -69,6 +71,8 @@ internal static class PanelSearch
     public const string SectionMorning = "This morning";
     private const string MeetingCommandId = "meeting";
     private const string LiveMeetingTitle = "Show live transcript";
+    private const string VoiceMemoCommandId = "voiceMemo";
+    private const string StopVoiceMemoTitle = "Stop voice memo";
     public const string SectionAppsAndFiles = "Apps and files";
     public const string SectionKeepAwake = "Keep awake";
     public const string SectionCommands = "Commands";
@@ -496,7 +500,9 @@ internal static class PanelSearch
             Id = "command:" + command.Id,
             Kind = EntryKind.Command,
             Group = ResultGroup.Commands,
-            Title = command.Id == MeetingCommandId && library.MeetingRunning ? LiveMeetingTitle : command.PanelTitle ?? command.Title,
+            Title = command.Id == MeetingCommandId && library.MeetingRunning
+                ? LiveMeetingTitle
+                : command.Id == VoiceMemoCommandId && library.VoiceMemoRunning ? StopVoiceMemoTitle : command.PanelTitle ?? command.Title,
             Detail = command.Id == CommandCatalog.KeepAwakeForAgentsId ? AgentSessionsWords(library.AgentSessions) : command.Shortcut,
             Verb = CommandCatalog.IsKeepAwake(command.Id) && command.Id != CommandCatalog.AllowSleepId ? "Start" : "",
             Icon = RowIcon.Command,
