@@ -82,6 +82,30 @@ public sealed class SavedLibrary
         return record;
     }
 
+    /// <summary>Keeps the recording of a meeting as its content file and marks the meeting as having audio. Returns null when the item is not a live meeting.</summary>
+    public SavedRecord? SetMeetingAudio(string id, string audioPath)
+    {
+        if (Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindMeeting })
+        {
+            return null;
+        }
+
+        using (var source = new FileStream(audioPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Files.Add(id, SavedRecord.FileContent, source);
+        }
+
+        if (Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindMeeting } record)
+        {
+            Files.Remove(id);
+            return null;
+        }
+
+        var changed = record.WithAudio(NowMillis());
+        Put(changed);
+        return changed;
+    }
+
     /// <summary>Sets what a meeting's notes say. Returns the changed record, or null when the item is not a live meeting.</summary>
     public SavedRecord? SetMeetingNotes(string id, string summary, IReadOnlyList<string> decisions, IReadOnlyList<SavedTodo> todos)
     {

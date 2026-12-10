@@ -4,6 +4,7 @@
 using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Windows.System;
@@ -1311,7 +1312,7 @@ internal sealed partial class YankWindow
         return stack;
     }
 
-    private UIElement RecoveryControls(Button newRecovery)
+    private FrameworkElement RecoveryControls(Button newRecovery)
     {
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
         controls.Children.Add(new TextBlock
@@ -1727,7 +1728,7 @@ internal sealed partial class YankWindow
 
     private static UIElement ToggleRow(string title, bool value, Action<bool> apply)
     {
-        var toggle = new Switch(value);
+        var toggle = Switch.Create(value);
         AutomationProperties.SetName(toggle, title);
         toggle.Toggled += (_, _) => apply(toggle.IsOn);
         return Row(title, toggle);
@@ -1818,7 +1819,7 @@ internal sealed partial class YankWindow
     private UIElement EmailRow()
     {
         const string title = "Send to Yank by email";
-        var toggle = new Switch(_host.EmailOn) { IsEnabled = !_host.EmailBusy };
+        var toggle = Switch.Create(_host.EmailOn, !_host.EmailBusy);
         AutomationProperties.SetName(toggle, title);
         toggle.Toggled += async (_, _) =>
         {
@@ -1847,7 +1848,7 @@ internal sealed partial class YankWindow
     private UIElement BrowserRow()
     {
         const string title = "Save from the browser";
-        var toggle = new Switch(_host.BrowserOn) { IsEnabled = !_host.EmailBusy };
+        var toggle = Switch.Create(_host.BrowserOn, !_host.EmailBusy);
         AutomationProperties.SetName(toggle, title);
         toggle.Toggled += async (_, _) =>
         {

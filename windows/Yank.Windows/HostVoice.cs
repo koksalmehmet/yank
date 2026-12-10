@@ -82,7 +82,7 @@ internal sealed partial class Host
             ShowHud("Playing “" + ShortTitle(record.DisplayName) + "”", undo: false);
             Changed?.Invoke();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex)
         {
             Log.Write("Voice", ex);
             ShowHud(ex.Message, undo: false);

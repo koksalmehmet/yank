@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
@@ -101,6 +102,7 @@ internal static partial class ReaderText
 /// <summary>Reads a saved page, a meeting's notes, a voice memo's transcript or a PDF inside the panel, and opens again where the person stopped.</summary>
 internal sealed class PanelReader
 {
+    private const int NoPdfRun = -1;
     private const double ParagraphSpacing = 12;
     private const double SectionSpacing = Space.Sm;
     private const double ReadingLineHeight = 22;
@@ -150,7 +152,7 @@ internal sealed class PanelReader
     private bool _showsTranscript;
     private PdfDocument? _pdf;
     private uint _pdfNextPage;
-    private bool _pdfRendering;
+    private int _pdfRenderingRun = NoPdfRun;
     private int _pdfRun;
 
     public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress, Action<ReaderContent> readAloud, Action back, Action<string> suggestGroup, Action<string> copy, Func<IReadOnlyList<AgentTool>> otherAgents, Action<string, AgentTool> summariseWith)
@@ -407,12 +409,12 @@ internal sealed class PanelReader
 
     private async Task RenderPdfPagesAsync(int run)
     {
-        if (_pdfRendering || _pdf is not { } document)
+        if (_pdfRenderingRun == run || _pdf is not { } document)
         {
             return;
         }
 
-        _pdfRendering = true;
+        _pdfRenderingRun = run;
         try
         {
             for (var drawn = 0; drawn < PdfPagesPerBatch && _pdfNextPage < document.PageCount; drawn++)
@@ -437,11 +439,17 @@ internal sealed class PanelReader
         catch (Exception ex) when (ex is COMException or ArgumentException)
         {
             Log.Write("Pdf", ex);
-            _pdfNextPage = document.PageCount;
+            if (run == _pdfRun)
+            {
+                _pdfNextPage = document.PageCount;
+            }
         }
         finally
         {
-            _pdfRendering = false;
+            if (_pdfRenderingRun == run)
+            {
+                _pdfRenderingRun = NoPdfRun;
+            }
         }
 
         if (run == _pdfRun && _pdfNextPage < document.PageCount && NearEnd())

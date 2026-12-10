@@ -72,6 +72,7 @@ public sealed class SavedRecord
     private const string DecisionsKey = "decisions";
     private const string TodosKey = "todos";
     private const string HasTranscriptKey = "hasTranscript";
+    private const string HasAudioKey = "hasAudio";
     private const string KeptKey = "kept";
     private const string OpenedKey = "openedAt";
     private const string DismissedKey = "dismissedAt";
@@ -146,6 +147,8 @@ public sealed class SavedRecord
 
     public bool HasTranscript => Bool(HasTranscriptKey) ?? false;
 
+    public bool HasAudio => Bool(HasAudioKey) ?? false;
+
     public IReadOnlyList<SavedSpeaker> Speakers => ListOf(SpeakersKey)
         .OfType<JsonObject>()
         .Select(static speaker => Str(speaker, "id") is { } id ? new SavedSpeaker(id, Str(speaker, "name") ?? "") : null)
@@ -205,11 +208,27 @@ public sealed class SavedRecord
             return Kind switch
             {
                 KindPage when HasText => new HashSet<string> { FileText },
-                KindMeeting when HasTranscript => new HashSet<string> { FileTranscript },
+                KindMeeting => MeetingFileNames(),
                 KindFile or KindVoice => new HashSet<string> { FileContent },
                 _ => new HashSet<string>(),
             };
         }
+    }
+
+    private HashSet<string> MeetingFileNames()
+    {
+        var names = new HashSet<string>();
+        if (HasTranscript)
+        {
+            names.Add(FileTranscript);
+        }
+
+        if (HasAudio)
+        {
+            names.Add(FileContent);
+        }
+
+        return names;
     }
 
     /// <summary>When the record last changed anywhere.</summary>
@@ -264,7 +283,10 @@ public sealed class SavedRecord
         }
 
         var stamp = Math.Max(nowMs, (ClockOf(current) ?? 0) + 1);
-        return Replace(key, MakeField(value, stamp));
+        var field = current is null ? MakeField(value, stamp) : (JsonObject)current.DeepClone();
+        field[ValueKey] = value?.DeepClone();
+        field[ChangedKey] = stamp;
+        return Replace(key, field);
     }
 
     public SavedRecord WithName(string name, long nowMs)
@@ -296,6 +318,8 @@ public sealed class SavedRecord
         With(SummaryKey, JsonValue.Create(TextLimits.CutToBytes(summary, MaxSummaryBytes)), nowMs)
             .With(DecisionsKey, DecisionsJson(decisions), nowMs)
             .With(TodosKey, TodosJson(todos), nowMs);
+
+    public SavedRecord WithAudio(long nowMs) => With(HasAudioKey, JsonValue.Create(true), nowMs);
 
     public SavedRecord WithKept(bool kept, long nowMs) => With(KeptKey, JsonValue.Create(kept), nowMs);
 

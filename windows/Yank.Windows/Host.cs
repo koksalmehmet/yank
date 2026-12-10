@@ -329,6 +329,7 @@ internal sealed partial class Host
 
     private void ShowPage(PanelPageContent page)
     {
+        Lock.CheckIdleExpiry();
         _menu.Hide();
         _picker.Hide();
         if (!_panel.IsOpen)
@@ -500,6 +501,7 @@ internal sealed partial class Host
         EndAwake();
         FlushNote();
         EndSpeech();
+        StopVoice();
         foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary }.Concat(Enumerable.Range(HotkeyCommandBase, CommandCatalog.GlobalKeyed.Count)))
         {
             Native.UnregisterHotKey(_hook.Handle, id);

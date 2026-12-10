@@ -256,30 +256,35 @@ internal sealed class Spring
     }
 }
 
-internal sealed class Switch : ToggleSwitch
+internal static class Switch
 {
     private static readonly string[] States = ["", "PointerOver", "Pressed", "Disabled"];
 
-    public Switch(bool on)
+    public static ToggleSwitch Create(bool on, bool enabled = true)
     {
-        OnContent = "";
-        OffContent = "";
-        MinWidth = 0;
+        var toggle = new ToggleSwitch
+        {
+            OnContent = "",
+            OffContent = "",
+            MinWidth = 0,
+            IsEnabled = enabled,
+        };
         var onFill = Theme.Dark ? Theme.Highlight : Theme.Ground;
         var onKnob = Theme.Dark ? Theme.OnHighlight : Theme.Highlight;
         foreach (var state in States)
         {
-            Resources["ToggleSwitchFillOff" + state] = Theme.Fill;
-            Resources["ToggleSwitchStrokeOff" + state] = Theme.ControlBorder;
-            Resources["ToggleSwitchKnobFillOff" + state] = Theme.Card;
-            Resources["ToggleSwitchFillOn" + state] = onFill;
-            Resources["ToggleSwitchStrokeOn" + state] = Theme.Transparent;
-            Resources["ToggleSwitchKnobFillOn" + state] = onKnob;
+            toggle.Resources["ToggleSwitchFillOff" + state] = Theme.Fill;
+            toggle.Resources["ToggleSwitchStrokeOff" + state] = Theme.ControlBorder;
+            toggle.Resources["ToggleSwitchKnobFillOff" + state] = Theme.Card;
+            toggle.Resources["ToggleSwitchFillOn" + state] = onFill;
+            toggle.Resources["ToggleSwitchStrokeOn" + state] = Theme.Transparent;
+            toggle.Resources["ToggleSwitchKnobFillOn" + state] = onKnob;
         }
 
-        IsOn = on;
-        IsEnabledChanged += (_, _) => Opacity = IsEnabled ? 1 : Metrics.DisabledOpacity;
-        Opacity = IsEnabled ? 1 : Metrics.DisabledOpacity;
+        toggle.IsOn = on;
+        toggle.IsEnabledChanged += (_, _) => toggle.Opacity = toggle.IsEnabled ? 1 : Metrics.DisabledOpacity;
+        toggle.Opacity = toggle.IsEnabled ? 1 : Metrics.DisabledOpacity;
+        return toggle;
     }
 }
 

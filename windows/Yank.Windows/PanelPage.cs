@@ -3,6 +3,7 @@
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Windows.System;
 
@@ -103,12 +104,19 @@ internal sealed class PanelPage
         _body.Content = content.Body;
         _header.Visibility = Visibility.Visible;
         _root.Visibility = Visibility.Visible;
-        (content.Focus ?? _body).Focus(FocusState.Programmatic);
         previous?.Left?.Invoke();
+        _root.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_content, content))
+            {
+                _root.UpdateLayout();
+                (content.Focus ?? _body).Focus(FocusState.Programmatic);
+            }
+        });
     }
 
-    /// <summary>Closes the page. <paramref name="explicitly"/> is true when the person went back, and false when the panel closed or another page took over.</summary>
-    public bool Close(bool explicitly)
+    /// <summary>Closes the page. Going back and closing the panel both count as dismissal.</summary>
+    public bool Close()
     {
         if (_content is not { } content)
         {
@@ -120,11 +128,7 @@ internal sealed class PanelPage
         _root.Visibility = Visibility.Collapsed;
         _body.Content = null;
         _trailing.Content = null;
-        if (explicitly)
-        {
-            content.Dismissed?.Invoke();
-        }
-
+        content.Dismissed?.Invoke();
         content.Left?.Invoke();
         return true;
     }
