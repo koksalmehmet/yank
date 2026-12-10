@@ -159,6 +159,7 @@ public actor SyncState {
         var records: [SyncRecordID: RecordState] = [:]
         var pending: [SyncRecordID: PendingWrite] = [:]
         var removals: Set<Data> = []
+        var pendingUploadRemovals: Set<Data>?
         var rejected: [SyncRecordID: RejectedWrite] = [:]
         var retirement: SyncAccountRetirement?
         var lastInventory: Date?

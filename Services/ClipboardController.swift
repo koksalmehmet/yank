@@ -36,7 +36,6 @@ final class ClipboardController {
     private var launcherWindowController: LauncherWindowController?
     private var caretLauncherWatcher: CaretLauncherWatcher?
     private var historyMemory: HistoryMemory?
-    private var savedRelated: SavedRelated?
     private(set) var savedStore: SavedStore?
     private(set) var noticeStore: NoticeStore?
     private var fileClips: FileClips?
@@ -219,6 +218,8 @@ final class ClipboardController {
                 switch command {
                 case .settings: self?.openYankWindow()
                 case .note: self?.savedPanel?.newNote()
+                case .voiceMemo:
+                    if self?.isMeetingInProgress == false { self?.savedPanel?.showsVoiceMemo = true }
                 case .meeting: self?.meetingPanel?.toggle()
                 case .digest: self?.showDigest()
                 default: self?.featureCommands?.run(command)
@@ -228,17 +229,25 @@ final class ClipboardController {
             showHistoryClip: { [weak self] id in self?.openPanel(focusing: id) }
         )
         launcherModel = launcher
+        launcher.dropFileClips = { [weak self] urls in await self?.fileClips?.add(urls) ?? false }
         launcher.noticeStore = noticeStore
         launcher.keepsAgentsAwake = { [weak agentAwake] in agentAwake?.isOn == true }
         if let savedLibrary {
             let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI,
-                                            speech: readAloud)
+                                            speech: readAloud, speechLibrary: speech, present: { [weak launcher] in
+                if launcher?.isOpen == false { launcher?.presentLauncher?() }
+            })
             savedPanel = panel
+            launcher.savedPanel = panel
             let recorder = MeetingRecorder(settings: dependencies.settings, speech: speech, library: savedLibrary,
-                                           audioRoot: Self.meetingAudioDirectory)
-            meetingPanel = MeetingPanelPresenter(recorder: recorder, saved: panel)
-            savedRelated = SavedRelated(store: store, library: savedLibrary, memory: historyMemory,
-                                        settings: dependencies.settings, open: { [weak panel] in panel?.open($0) })
+                                           audioRoot: Self.meetingAudioDirectory,
+                                           recordingChanged: { [weak hub = dependencies.hub] in hub?.showRecordingCall($0) })
+            let meetings = MeetingPanelPresenter(recorder: recorder, saved: panel,
+                                                 present: { [weak launcher] in
+                if launcher?.isOpen == false { launcher?.presentLauncher?() }
+            })
+            meetingPanel = meetings
+            launcher.meetingPanel = meetings
             launcher.openSavedItem = { [weak panel] record in panel?.open(record) }
             launcher.savedLibrary = savedLibrary
         }
@@ -347,6 +356,7 @@ final class ClipboardController {
         featureCommands?.keepAwakeForAgents.stop()
         savedPanel?.close()
         savedPanel = nil
+        meetingPanel = nil
         fileClips?.stopExpiring()
         featureCommands = nil
         caretLauncherWatcher?.stop()
@@ -355,6 +365,7 @@ final class ClipboardController {
         dependencies.appStatus.mcpServer = nil
         launcherWindowController?.close()
         launcherWindowController = nil
+        launcherModel = nil
         dependencies.hub.setPrimaryPanelProvider(nil)
         // Visual reset only: quitting and the update relaunch keep the saved pause.
         dependencies.hub.showCapturePaused(false)

@@ -38,6 +38,7 @@ final class CommandKeys {
         layout(.center, kVK_ANSI_C),
         layout(.nextDisplay, kVK_ANSI_N),
         Assignment(name: YankCommandID.restoreWindow.rawValue, keyCode: kVK_Delete, modifiers: controlOption),
+        Assignment(name: YankCommandID.pasteLastDictation.rawValue, keyCode: kVK_ANSI_V, modifiers: controlOption),
         Assignment(name: YankCommandID.save.rawValue, keyCode: kVK_ANSI_S, modifiers: controlOption)
     ]
 

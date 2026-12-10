@@ -9,8 +9,7 @@ struct MeetingLiveView: View {
     var recorder: MeetingRecorder
     let stop: () -> Void
 
-    private static let width: CGFloat = 640
-    private static let height: CGFloat = 420
+    let height: CGFloat
     private static let speakerWidth: CGFloat = 72
     private static let timeWidth: CGFloat = 48
     private static let dotSize: CGFloat = 8
@@ -30,7 +29,7 @@ struct MeetingLiveView: View {
                 transcript
             }
         }
-        .frame(width: Self.width, height: Self.height)
+        .frame(height: height)
         .background(Color.yankSurface)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Recording a call")
@@ -95,19 +94,44 @@ struct MeetingLiveView: View {
     }
 }
 
-/// Starts and stops the recording of a call, and shows it in a panel in the middle of the screen while it runs.
 @MainActor
 final class MeetingPanelPresenter {
-    private static let topShare: CGFloat = 0.64
+    private static let callPoll = Duration.seconds(3)
 
-    private let recorder: MeetingRecorder
+    let recorder: MeetingRecorder
     private let saved: SavedPanelPresenter
+    private let present: @MainActor () -> Void
     private let hud = YankActionHUD()
-    private var panel: LauncherPanel?
+    private var callTask: Task<Void, Never>?
 
-    init(recorder: MeetingRecorder, saved: SavedPanelPresenter) {
+    init(recorder: MeetingRecorder, saved: SavedPanelPresenter, present: @escaping @MainActor () -> Void) {
         self.recorder = recorder
         self.saved = saved
+        self.present = present
+        if #available(macOS 14.2, *) { watchCalls() }
+    }
+
+    isolated deinit { callTask?.cancel() }
+
+    @available(macOS 14.2, *)
+    private func watchCalls() {
+        callTask = Task { [weak self] in
+            var offered: MeetingCallDetection.Call?
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: Self.callPoll) } catch { return }
+                guard let call = MeetingCallDetection.currentCall() else {
+                    offered = nil
+                    continue
+                }
+                guard let self, !isInProgress, !AppLockController.shared.isLocked, call != offered else { continue }
+                offered = call
+                let title = recorder.calendarTitle(at: .now) ?? call.name
+                hud.show(.init(message: title, action: .init(title: "Record call", run: { [weak self] in
+                    guard self?.isInProgress == false else { return }
+                    self?.toggle()
+                })), on: nil)
+            }
+        }
     }
 
     /// Starts recording a call, or stops it when one is being recorded.
@@ -124,7 +148,7 @@ final class MeetingPanelPresenter {
             if let message = recorder.message { hud.show(.init(message: message), on: nil) }
             return
         }
-        show()
+        present()
     }
 
     var isInProgress: Bool { recorder.isInProgress }
@@ -132,12 +156,10 @@ final class MeetingPanelPresenter {
     /// Ends the call that is being recorded or finished because the app is quitting, and keeps it in Saved.
     func finishForQuit() async {
         await recorder.finishForQuit()
-        close()
     }
 
     private func stop() async {
         let meeting = await recorder.stop()
-        close()
         if let meeting {
             saved.open(meeting)
         } else if let message = recorder.message {
@@ -145,24 +167,4 @@ final class MeetingPanelPresenter {
         }
     }
 
-    private func show() {
-        let view = MeetingLiveView(recorder: recorder, stop: { [weak self] in self?.toggle() })
-        let hosting = NSHostingView(rootView: view)
-        let size = hosting.fittingSize
-        let pointer = NSEvent.mouseLocation
-        guard let frame = (NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main)?.visibleFrame else {
-            return
-        }
-        let origin = NSPoint(x: frame.midX - size.width / 2, y: frame.minY + frame.height * Self.topShare - size.height)
-        let panel = LauncherPanel(contentRect: NSRect(origin: origin, size: size),
-                                  styleMask: [.borderless, .nonactivatingPanel], accessibilityTitle: "Recording a call")
-        panel.installContent(hosting)
-        panel.orderFrontRegardless()
-        self.panel = panel
-    }
-
-    private func close() {
-        panel?.orderOut(nil)
-        panel = nil
-    }
 }

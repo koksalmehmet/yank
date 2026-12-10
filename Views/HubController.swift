@@ -54,6 +54,7 @@ final class HubController: NSObject {
     private var activeKeepAwake: LauncherKeepAwake.Running?
     private var timerText = ""
     private var awakeText = ""
+    private var recordingCall = false
 
     private static let syncAttentionDelay: Duration = .seconds(30)
     private var syncAttentionShown = false
@@ -286,6 +287,14 @@ final class HubController: NSObject {
         refreshTimer()
     }
 
+    func showRecordingCall(_ recording: Bool) {
+        guard recordingCall != recording else { return }
+        recordingCall = recording
+        statusItem.isVisible = settings.showMenuBarIcon || recording
+        updateCountdowns(force: true)
+        refreshTimer()
+    }
+
     private func refreshTimer() {
         timerTask?.cancel()
         timerTask = nil
@@ -315,20 +324,25 @@ final class HubController: NSObject {
         activeTimer.map { $0.deadline > .now } == true || activeKeepAwake?.deadline.map { $0 > .now } == true
     }
 
-    private func updateCountdowns() {
+    private func updateCountdowns(force: Bool = false) {
         let timer = activeTimer.flatMap { $0.deadline > .now ? $0.countdown : nil } ?? ""
-        setCountdowns(timer: timer, awake: activeKeepAwake?.countdown ?? "")
+        setCountdowns(timer: timer, awake: activeKeepAwake?.countdown ?? "", force: force)
     }
 
-    private func setCountdowns(timer: String, awake: String) {
-        guard timer != timerText || awake != awakeText, let button = statusItem.button else { return }
+    private func setCountdowns(timer: String, awake: String, force: Bool = false) {
+        guard force || timer != timerText || awake != awakeText, let button = statusItem.button else { return }
         finishGlyphDip()
         timerText = timer
         awakeText = awake
         let font = NSFont.monospacedDigitSystemFont(ofSize: TypeScale.control, weight: .regular)
         let title = NSMutableAttributedString(string: timer, attributes: [.font: font])
+        if recordingCall {
+            title.append(NSAttributedString(string: timer.isEmpty ? "●" : "  ●", attributes: [
+                .font: NSFont.systemFont(ofSize: Space.md), .foregroundColor: NSColor(Color.yankDanger)
+            ]))
+        }
         if !awake.isEmpty {
-            if !timer.isEmpty { title.append(NSAttributedString(string: "  ", attributes: [.font: font])) }
+            if title.length > 0 { title.append(NSAttributedString(string: "  ", attributes: [.font: font])) }
             title.append(NSAttributedString(string: "●", attributes: [.font: NSFont.systemFont(ofSize: Space.md)]))
             title.append(NSAttributedString(string: " \(awake)", attributes: [.font: font]))
         }
@@ -342,7 +356,7 @@ final class HubController: NSObject {
     @objc private func menuBarVisibilityChanged() {
         if !settings.showMenuBarIcon { stopCopyFlight() }
         finishGlyphDip()
-        statusItem.isVisible = settings.showMenuBarIcon
+        statusItem.isVisible = settings.showMenuBarIcon || recordingCall
         refreshTimer()
         refreshAttentionDot()
     }
@@ -417,7 +431,8 @@ final class HubController: NSObject {
         case "∞": ", keeping awake until turned off"
         default: ", keeping awake for \(awakeText)"
         }
-        statusItem.button?.setAccessibilityLabel(state.accessibilityDescription + timer + awake)
+        let recording = recordingCall ? ", recording a call" : ""
+        statusItem.button?.setAccessibilityLabel(state.accessibilityDescription + timer + awake + recording)
     }
 
     @objc private func refreshAttentionDot() {

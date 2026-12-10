@@ -47,7 +47,7 @@ final class SavedLibrary {
     /// A note, as it was typed. Text that is already a note is that note.
     @discardableResult
     func saveNote(_ text: String, group: String? = nil) throws -> Result {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(utf8Bytes: SavedRecord.maxNoteBytes)
         guard !trimmed.isEmpty else { throw Failure.nothingToSave }
         if let existing = store.records.first(where: { $0.kind == .note && $0.text == trimmed }) {
             return Result(record: existing, isNew: false)
@@ -58,11 +58,27 @@ final class SavedLibrary {
         return Result(record: note, isNew: true)
     }
 
+    func saveText(_ text: String) async throws -> Result {
+        if let address = SavedRecord.normalizedWebAddress(text) { return try await savePage(address) }
+        return try saveNote(text)
+    }
+
+    func saveImage(_ data: Data) async throws -> Result {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { Self.discard(folder) }
+        let file = folder.appendingPathComponent("Image.png")
+        try data.write(to: file)
+        guard let result = try await takeFile(file, kept: true, origin: "save") else { throw Failure.unreadableFile }
+        return result
+    }
+
     /// A page by its address. The page is fetched here, because only the device that saves it can read it.
     @discardableResult
     func savePage(_ address: String) async throws -> Result {
-        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let existing = store.records.first(where: { $0.kind == .page && $0.address == trimmed }) {
+        guard let trimmed = SavedRecord.normalizedWebAddress(address) else { throw Failure.notAWebAddress }
+        if let existing = store.records.first(where: { $0.kind == .page && $0.address.flatMap(SavedRecord.normalizedWebAddress) == trimmed }) {
             return Result(record: existing, isNew: false)
         }
         let page: PageText.Page
@@ -91,6 +107,10 @@ final class SavedLibrary {
             return nil
         }
         let copy = try await Task.detached(priority: .utility) { try Self.copy(url) }.value
+        if Task.isCancelled {
+            Self.discard(copy.temporary)
+            throw CancellationError()
+        }
         if let same = store.records.first(where: { $0.kind == .file && $0.sha256 == copy.sha256 }) {
             Self.discard(copy.temporary)
             if kept, !same.isKept { try store.update(id: same.id) { record, now in record.set(.kept, .boolean(true), now: now) } }
@@ -119,7 +139,8 @@ final class SavedLibrary {
 
     /// A copy of a Saved file under its own name, in a temporary folder, so another app can open it.
     func openableCopy(of record: SavedRecord) throws -> URL {
-        guard let name = record.fileName, store.hasFile(id: record.id, name: .content) else {
+        let fileName = record.kind == .voice ? record.voiceFileName : record.fileName
+        guard let name = fileName, store.hasFile(id: record.id, name: .content) else {
             throw Failure.unreadableFile
         }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("yank-open-\(record.id.uuidString)")

@@ -6,7 +6,7 @@ import EventKit
 import Observation
 
 /// Records a call: the microphone is "You", the sound the Mac plays is "Them". The words appear as the call goes
-/// on, and when it ends they become a Saved meeting with notes. The recording stays on this Mac.
+/// on, and when it ends they become a Saved meeting with notes.
 @MainActor
 @Observable
 final class MeetingRecorder {
@@ -42,6 +42,7 @@ final class MeetingRecorder {
     private let speech: SpeechLibrary
     private let library: SavedLibrary
     private let audioRoot: URL
+    private let recordingChanged: @MainActor (Bool) -> Void
     private let microphone = AudioCapture()
     private let system = SystemAudioCapture()
     private var isStarting = false
@@ -59,12 +60,15 @@ final class MeetingRecorder {
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var clock: Task<Void, Never>?
     @ObservationIgnored private var savedObserver: NSObjectProtocol?
+    @ObservationIgnored private var audioWrite: Task<URL, Error>?
 
-    init(settings: SettingsManager, speech: SpeechLibrary, library: SavedLibrary, audioRoot: URL) {
+    init(settings: SettingsManager, speech: SpeechLibrary, library: SavedLibrary, audioRoot: URL,
+         recordingChanged: @escaping @MainActor (Bool) -> Void) {
         self.settings = settings
         self.speech = speech
         self.library = library
         self.audioRoot = audioRoot
+        self.recordingChanged = recordingChanged
         savedObserver = NotificationCenter.default.addObserver(
             forName: .yankSavedChanged, object: library.store, queue: .main
         ) { [weak self] _ in
@@ -146,6 +150,7 @@ final class MeetingRecorder {
         themHeard = 0
         elapsed = 0
         phase = .recording
+        recordingChanged(true)
         clock = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: Self.clockStep) } catch { return }
@@ -171,19 +176,29 @@ final class MeetingRecorder {
         let ended = Date()
         stoppedAt = ended
         let rest = await endCapture()
+        recordingChanged(false)
         await listen(rest.you, rest.them)
         let finalTurns = await speech.engine.endMeeting()
         closeTracks()
         relabel(microphoneWith: finalTurns)
         let id = recordID
         defer { phase = .idle }
+        let recorded = await saveRecording(id: id)
         guard !segments.isEmpty else {
-            message = "Nothing was heard"
-            deleteRecord(id)
-            return nil
+            do {
+                try library.store.update(id: id) { record, now in
+                    record.setEnded(ended, now: now)
+                    record.set(.summary, .string(Self.notTranscribed), now: now)
+                    if recorded { record.set(.hasAudio, .boolean(true), now: now) }
+                }
+            } catch {
+                Log.store.error("Could not save the meeting.")
+                message = "Could not save the meeting"
+            }
+            return library.store.record(id: id)
         }
         do {
-            try saveTranscript(id: id, ended: ended)
+            try saveTranscript(id: id, ended: ended, recorded: recorded)
         } catch {
             Log.store.error("Could not keep a meeting transcript.")
             message = "Could not save the meeting"
@@ -206,6 +221,7 @@ final class MeetingRecorder {
     func finishForQuit() async {
         guard phase != .idle || isStarting else { return }
         phase = .writing
+        recordingChanged(false)
         defer { phase = .idle }
         clock?.cancel()
         work?.cancel()
@@ -215,14 +231,16 @@ final class MeetingRecorder {
         let id = recordID
         let ended = stoppedAt ?? Date()
         guard library.store.record(id: id) != nil else { return }
+        let recorded = await saveRecording(id: id)
         do {
             if segments.isEmpty {
                 try library.store.update(id: id) { record, now in
                     record.setEnded(ended, now: now)
                     record.set(.summary, .string(Self.notTranscribed), now: now)
+                    if recorded { record.set(.hasAudio, .boolean(true), now: now) }
                 }
             } else {
-                try saveTranscript(id: id, ended: ended)
+                try saveTranscript(id: id, ended: ended, recorded: recorded)
             }
         } catch {
             Log.store.error("Could not keep a meeting when the app quit.")
@@ -240,13 +258,37 @@ final class MeetingRecorder {
         return (you, await system.stop())
     }
 
-    private func saveTranscript(id: UUID, ended: Date) throws {
+    private func saveRecording(id: UUID) async -> Bool {
+        if library.store.hasFile(id: id, name: .content) { return true }
+        if audioWrite == nil {
+            let folder = MeetingAudio.directory(in: audioRoot, id: id)
+            audioWrite = Task.detached(priority: .utility) { try MeetingAudio.joinTracks(in: folder) }
+        }
+        do {
+            guard let audioWrite else { return false }
+            let file = try await audioWrite.value
+            if !library.store.hasFile(id: id, name: .content) {
+                try library.store.receiveSavedFile(at: file, id: id, name: .content)
+                MeetingAudio.remove(deleted: [id], in: audioRoot)
+            }
+            self.audioWrite = nil
+            return true
+        } catch {
+            audioWrite = nil
+            Log.store.error("Could not save the meeting audio.")
+            message = "Could not save the recording"
+            return false
+        }
+    }
+
+    private func saveTranscript(id: UUID, ended: Date, recorded: Bool) throws {
         let speakers = usedSpeakers()
         try library.store.writeFile(try MeetingTranscript(segments: segments).data(), id: id, name: .transcript)
         try library.store.update(id: id) { record, now in
             record.setEnded(ended, now: now)
             record.setSpeakers(speakers, now: now)
             record.set(.hasTranscript, .boolean(true), now: now)
+            if recorded { record.set(.hasAudio, .boolean(true), now: now) }
         }
     }
 
@@ -364,7 +406,7 @@ final class MeetingRecorder {
     }
 
     /// The title of the calendar event that is on now or starts soon, when Calendar access is already given.
-    private func calendarTitle(at date: Date) -> String? {
+    func calendarTitle(at date: Date) -> String? {
         guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }
         let store = YankPermissions.shared.eventStore
         let soon = date.addingTimeInterval(TimeInterval(Self.eventLeadMinutes * 60))

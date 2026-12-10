@@ -42,15 +42,16 @@ extension SyncEngine {
                             result: inout SyncPassResult) async throws(SyncEngineError) {
         guard inboxClips != nil else { return }
         let folder = state.stagingDirectory.appendingPathComponent("inbox-import", isDirectory: true)
+        let resumes = info.resumableUpload == true
         do {
-            if FileManager.default.fileExists(atPath: folder.path) {
+            if !resumes, FileManager.default.fileExists(atPath: folder.path) {
                 try FileManager.default.removeItem(at: folder)
             }
             try SyncDisk.createDirectory(folder)
         } catch {
             throw .state(.inputOutput)
         }
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { if !resumes { try? FileManager.default.removeItem(at: folder) } }
         var after: String?
         var seenIDs: Set<String> = []
         while true {
@@ -61,7 +62,10 @@ extension SyncEngine {
             for item in page.items {
                 seenIDs.insert(item.id)
                 try checkCancellation()
-                switch try await importInboxItem(item, info: info, folder: folder) {
+                let itemFolder = resumes && Wire.readHexID(item.id) != nil
+                    ? folder.appendingPathComponent(item.id, isDirectory: true) : folder
+                let outcome = try await importInboxItem(item, info: info, folder: itemFolder)
+                switch outcome {
                 case .created:
                     arrivals += 1
                     uploadedChanges &+= 1
@@ -77,15 +81,34 @@ extension SyncEngine {
                     try await removeInboxItem(item.id)
                 case .needsAnotherDevice:
                     reportUnopenableInboxItem(item.id)
+                    continue
+                }
+                if itemFolder != folder {
+                    try removeInboxStaging(itemFolder)
                 }
             }
             guard page.more else {
                 pendingInboxDeletions = pendingInboxDeletions.filter { seenIDs.contains($0.key) }
+                if resumes {
+                    let children: [URL]
+                    do {
+                        children = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                    } catch { throw .state(.inputOutput) }
+                    for child in children where !seenIDs.contains(child.lastPathComponent) {
+                        try removeInboxStaging(child)
+                    }
+                }
                 return
             }
             guard page.next != after else { throw .http(.invalidResponse) }
             after = page.next
         }
+    }
+
+    private func removeInboxStaging(_ folder: URL) throws(SyncEngineError) {
+        do { try FileManager.default.removeItem(at: folder) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile {}
+        catch { throw .state(.inputOutput) }
     }
 
     func retryPendingInboxDeletions() async throws(SyncEngineError) {
@@ -207,7 +230,9 @@ extension SyncEngine {
                 do throws(SyncEngineError) {
                     descriptor = try await uploadInboxText(text, name: "\(Wire.hex(clipID))-text-\(index)", folder: folder, info: info)
                 } catch {
-                    for fileID in uploaded { await removeUploadedFile(fileID) }
+                    if info.resumableUpload != true || isPermanentInboxItemFailure(error) {
+                        for fileID in uploaded { await removeUploadedFile(fileID) }
+                    }
                     if isPermanentInboxItemFailure(error) { return .failed(recordID, error) }
                     throw error
                 }
@@ -219,7 +244,9 @@ extension SyncEngine {
                 do throws(SyncEngineError) {
                     descriptor = try await uploadInboxText(image, name: "\(Wire.hex(clipID))-img-\(index)", folder: folder, info: info)
                 } catch {
-                    for fileID in uploaded { await removeUploadedFile(fileID) }
+                    if info.resumableUpload != true || isPermanentInboxItemFailure(error) {
+                        for fileID in uploaded { await removeUploadedFile(fileID) }
+                    }
                     if isPermanentInboxItemFailure(error) { return .failed(recordID, error) }
                     throw error
                 }
@@ -237,7 +264,8 @@ extension SyncEngine {
                 for fileID in uploaded { await removeUploadedFile(fileID) }
                 return .failed(recordID, .recordTooLarge)
             }
-            let outcome = try await putInboxRecord(sealed, id: recordID, uploaded: uploaded)
+            let outcome = try await putInboxRecord(sealed, id: recordID, uploaded: uploaded,
+                                                   resumes: info.resumableUpload == true)
             switch outcome {
             case .created:
                 anyCreated = true
@@ -254,13 +282,23 @@ extension SyncEngine {
     }
 
     fileprivate func putInboxRecord(_ sealed: SealedSyncRecord, id: SyncRecordID,
-                                    uploaded: [Data]) async throws(SyncEngineError) -> InboxItemResult {
+                                    uploaded: [Data], resumes: Bool) async throws(SyncEngineError) -> InboxItemResult {
         do {
             _ = try await client.putRecord(keys, id, record: sealed, basedOn: nil)
             return .created
         } catch {
-            if !uploaded.isEmpty, recordWriteRefused(error) {
-                for fileID in uploaded { await removeUploadedFile(fileID) }
+            if !uploaded.isEmpty {
+                if resumes {
+                    switch error {
+                    case .exists: try await removeUnreferencedInboxFiles(uploaded, id: id, existing: nil)
+                    case let .conflict(current) where current != nil:
+                        try await removeUnreferencedInboxFiles(uploaded, id: id, existing: current)
+                    case .badRequest: for fileID in uploaded { await removeUploadedFile(fileID) }
+                    default: break
+                    }
+                } else if recordWriteRefused(error) {
+                    for fileID in uploaded { await removeUploadedFile(fileID) }
+                }
             }
             switch error {
             case .exists: return .already
@@ -271,18 +309,38 @@ extension SyncEngine {
         }
     }
 
+    private func removeUnreferencedInboxFiles(_ uploaded: [Data], id: SyncRecordID, existing: SyncRemoteRecord?)
+        async throws(SyncEngineError) {
+        let record: SyncRemoteRecord
+        if let existing {
+            record = existing
+        } else {
+            do { record = try await client.getRecord(keys, id) }
+            catch { throw .http(error) }
+        }
+        let referenced: Set<Data>
+        do throws(SyncError) {
+            let plain = try sync.openRecord(record.sealedRecord(), accountID: keys.accountID, dataKeys: keys.dataKeys,
+                                           collection: id.collection, recordID: id.id)
+            let envelope = try SyncRecordEnvelope(bytes: plain)
+            referenced = Set(envelope.files.values.map(\.id))
+        } catch { throw .record(error) }
+        for file in uploaded where !referenced.contains(file) { await removeUploadedFile(file) }
+    }
+
     fileprivate func uploadInboxText(_ bytes: Data, name: String, folder: URL,
                                      info: SyncServerInfo) async throws(SyncEngineError) -> SyncFileDescriptor {
         let first = try stageInboxText(bytes, name: name, folder: folder, info: info)
-        if try await putInboxFile(first.descriptor, from: first.url) { return first.descriptor }
+        if try await putInboxFile(first.descriptor, from: first.url, info: info) { return first.descriptor }
         let second = try stageInboxText(bytes, name: name + "-retry", folder: folder, info: info)
-        if try await putInboxFile(second.descriptor, from: second.url) { return second.descriptor }
+        if try await putInboxFile(second.descriptor, from: second.url, info: info) { return second.descriptor }
         throw .http(.exists)
     }
 
-    fileprivate func putInboxFile(_ descriptor: SyncFileDescriptor, from url: URL) async throws(SyncEngineError) -> Bool {
+    fileprivate func putInboxFile(_ descriptor: SyncFileDescriptor, from url: URL,
+                                 info: SyncServerInfo) async throws(SyncEngineError) -> Bool {
         do {
-            try await client.putFile(keys, id: descriptor.id, from: url)
+            try await client.uploadFile(keys, id: descriptor.id, from: url, info: info)
             return true
         } catch {
             if case .exists = error { return false }
@@ -297,17 +355,31 @@ extension SyncEngine {
             throw .fileTooLarge
         }
         try checkCancellation()
-        let plain = folder.appendingPathComponent(name + ".plain")
         let sealedURL = folder.appendingPathComponent(name + ".sealed")
+        let metadata = folder.appendingPathComponent(name + ".descriptor")
         do {
-            try SyncDisk.write(bytes, to: plain)
+            if info.resumableUpload == true {
+                try SyncDisk.createDirectory(folder)
+                if FileManager.default.fileExists(atPath: metadata.path),
+                   FileManager.default.fileExists(atPath: sealedURL.path) {
+                    let descriptor = try JSONDecoder().decode(SyncFileDescriptor.self, from: Data(contentsOf: metadata))
+                    if descriptor.length == length, descriptor.sha256 == (try sync.crypto.sha256(bytes)) {
+                        return (descriptor, sealedURL)
+                    }
+                    try FileManager.default.removeItem(at: metadata)
+                }
+                if FileManager.default.fileExists(atPath: sealedURL.path) {
+                    try FileManager.default.removeItem(at: sealedURL)
+                }
+            }
             try SyncDisk.emptyFile(sealedURL)
-            let input = try FileHandle(forReadingFrom: plain)
-            defer { try? input.close() }
             let output = try FileHandle(forWritingTo: sealedURL)
-            defer { try? output.close() }
-            let descriptor = try sync.sealFile(from: input, to: output)
+            let descriptor = try sync.sealFile(bytes: bytes, to: output)
             try output.synchronize()
+            try output.close()
+            if info.resumableUpload == true {
+                try SyncDisk.write(JSONEncoder().encode(descriptor), to: metadata)
+            }
             try checkCancellation()
             return (descriptor, sealedURL)
         } catch let error as SyncEngineError {

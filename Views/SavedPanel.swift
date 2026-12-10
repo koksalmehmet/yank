@@ -2,31 +2,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import AppKit
+import Observation
 import SwiftUI
 
-/// Opens Saved items: a note, a page or a meeting in a panel in the middle of the screen, a file in its own app.
 @MainActor
+@Observable
 final class SavedPanelPresenter {
-    private static let topShare: CGFloat = 0.64
-
     private let library: SavedLibrary
     private let settings: LauncherAISettings
     private let hud = YankActionHUD()
-    private var panel: LauncherPanel?
-    private var model: SavedReaderModel?
+    private(set) var model: SavedReaderModel?
+    var showsVoiceMemo = false
     private let speech: ReadAloud
+    private let speechLibrary: SpeechLibrary
+    private let present: @MainActor () -> Void
 
-    init(library: SavedLibrary, settings: LauncherAISettings, speech: ReadAloud) {
+    init(library: SavedLibrary, settings: LauncherAISettings, speech: ReadAloud, speechLibrary: SpeechLibrary,
+         present: @escaping @MainActor () -> Void) {
         self.library = library
         self.settings = settings
         self.speech = speech
+        self.speechLibrary = speechLibrary
+        self.present = present
     }
 
     func open(_ record: SavedRecord) {
-        if record.kind == .file {
+        if record.kind == .file, record.mimeType != "application/pdf",
+           record.fileName?.lowercased().hasSuffix(".pdf") != true {
             openFile(record)
         } else {
+            if record.kind != .file || library.store.hasFile(id: record.id, name: .content) { markOpened(record) }
             show(record)
+        }
+    }
+
+    private func markOpened(_ record: SavedRecord) {
+        guard record.opened == nil else { return }
+        do {
+            try library.store.update(id: record.id) { saved, now in saved.markOpened(now: now) }
+        } catch {
+            Log.store.error("Could not mark a Saved item as opened.")
         }
     }
 
@@ -35,11 +50,22 @@ final class SavedPanelPresenter {
         show(SavedRecord.note(text: "", now: Date(), deviceName: ThisMac.name))
     }
 
+    func voiceRecorder() -> some View {
+        SavedVoiceMemo(deviceName: ThisMac.name, transcribe: { [speechLibrary] file in
+            guard speechLibrary.isReady, let model = speechLibrary.chosen else { return nil }
+            return try await speechLibrary.engine.transcribe(
+                fileAt: file, model: model.id, language: speechLibrary.languageHint(forModel: model.id),
+                vocabulary: SettingsManager.shared.speechVocabulary
+            ).text
+        }, save: { [library] file, record in
+            try library.store.receiveSavedFile(at: file, id: record.id, name: .content)
+            try library.store.save(record)
+        })
+    }
+
     func close() {
         model?.stop()
         model = nil
-        panel?.orderOut(nil)
-        panel = nil
     }
 
     private func openFile(_ record: SavedRecord) {
@@ -47,12 +73,14 @@ final class SavedPanelPresenter {
             let copy = try library.openableCopy(of: record)
             if !SavedLibrary.opensDirectly(copy) {
                 NSWorkspace.shared.activateFileViewerSelecting([copy])
+                markOpened(record)
                 return
             }
             guard NSWorkspace.shared.open(copy) else {
                 hud.show(.init(message: "Could not open this file"), on: nil)
                 return
             }
+            markOpened(record)
         } catch {
             hud.show(.init(message: "This file is not on this Mac yet"), on: nil)
         }
@@ -61,25 +89,27 @@ final class SavedPanelPresenter {
     private func show(_ record: SavedRecord) {
         close()
         let model = SavedReaderModel(record: record, library: library, settings: settings, speech: speech)
-        let view = SavedReaderView(
-            model: model, groups: library.groups,
+        self.model = model
+        present()
+    }
+
+    func reader(for model: SavedReaderModel, height: CGFloat) -> some View {
+        SavedReaderView(
+            model: model, groups: library.groups, height: height,
             openOriginal: { [weak self] in self?.openOriginal(model.record) },
+            exportVoice: { [weak self] in self?.showVoiceFile(model.record) },
             delete: { [weak self] in self?.delete(model.record) },
             close: { [weak self] in self?.close() }
         )
-        let hosting = NSHostingView(rootView: view)
-        let size = hosting.fittingSize
-        let pointer = NSEvent.mouseLocation
-        guard let frame = (NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main)?.visibleFrame else {
-            return
+    }
+
+    private func showVoiceFile(_ record: SavedRecord) {
+        do {
+            let file = try library.openableCopy(of: record)
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        } catch {
+            hud.show(.init(message: "Could not open this recording"), on: nil)
         }
-        let origin = NSPoint(x: frame.midX - size.width / 2, y: frame.minY + frame.height * Self.topShare - size.height)
-        let panel = LauncherPanel(contentRect: NSRect(origin: origin, size: size),
-                                  styleMask: [.borderless, .nonactivatingPanel], accessibilityTitle: model.title)
-        panel.installContent(hosting)
-        panel.makeKeyAndOrderFront(nil)
-        self.panel = panel
-        self.model = model
     }
 
     private func openOriginal(_ record: SavedRecord) {

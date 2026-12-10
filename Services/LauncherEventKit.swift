@@ -224,6 +224,21 @@ final class LauncherEventKit {
 
     var canReadCalendar: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
 
+    func meetingTitles(in interval: DateInterval) -> [String] {
+        guard canReadCalendar else { return [] }
+        let events = store.events(matching: store.predicateForEvents(
+            withStart: interval.start, end: interval.end, calendars: nil
+        ))
+        return events.filter { event in
+            !event.isAllDay && (event.hasAttendees || Self.meetingURL(for: event).map(Self.isMeetingURL) == true)
+        }.sorted { ($0.startDate ?? .distantFuture) < ($1.startDate ?? .distantFuture) }
+            .prefix(AgentCard.maxRows)
+            .compactMap { event in
+                guard let start = event.startDate, let title = event.title else { return nil }
+                return "\(start.formatted(.iso8601)) · \(title)"
+            }
+    }
+
     actor MeetingSearch {
         private lazy var store = EKEventStore()
 

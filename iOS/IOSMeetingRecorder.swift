@@ -4,26 +4,28 @@
 import AVFoundation
 import Observation
 
-/// Where a meeting's audio is kept: on this phone only, until the person deletes it. The transcript and notes
-/// are what sync.
 enum IOSMeetingAudio {
     private static let folderName = "MeetingAudio"
 
-    static func url(for id: UUID) -> URL? {
+    static func url(for id: UUID, extension suffix: String = "wav") -> URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent(folderName, isDirectory: true).appendingPathComponent("\(id.uuidString).pcm")
+            .appendingPathComponent(folderName, isDirectory: true).appendingPathComponent(id.uuidString)
+            .appendingPathExtension(suffix)
     }
 
     static func exists(_ id: UUID) -> Bool {
-        url(for: id).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        [url(for: id), url(for: id, extension: "pcm")].compactMap { $0 }
+            .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     static func delete(_ id: UUID) {
-        guard let url = url(for: id), FileManager.default.fileExists(atPath: url.path) else { return }
-        do {
-            try FileManager.default.removeItem(at: url)
-        } catch {
-            clipStoreLog.error("Could not delete a meeting recording.")
+        for file in [url(for: id), url(for: id, extension: "pcm")].compactMap({ $0 }) {
+            guard FileManager.default.fileExists(atPath: file.path) else { continue }
+            do {
+                try FileManager.default.removeItem(at: file)
+            } catch {
+                clipStoreLog.error("Could not delete a meeting recording.")
+            }
         }
     }
 
@@ -41,7 +43,9 @@ enum IOSMeetingAudio {
             atPath: url.path, contents: nil,
             attributes: [.posixPermissions: 0o600, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         ) else { throw CocoaError(.fileWriteUnknown) }
-        return try FileHandle(forWritingTo: url)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: SavedRecording.waveHeader(dataBytes: 0, sampleRate: UInt32(SpeechEngine.sampleRate)))
+        return handle
     }
 }
 
@@ -65,6 +69,7 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
     private var buffer: [Float] = []
     private var emitted = 0
     private var writeFailed = false
+    private var dataBytes: UInt32 = 0
 
     init(handle: FileHandle, chunkSeconds: Int, continuation: AsyncStream<Chunk>.Continuation) {
         self.handle = handle
@@ -94,6 +99,9 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
     func finish() {
         writer.sync {
             do {
+                try handle.seek(toOffset: 0)
+                try handle.write(contentsOf: SavedRecording.waveHeader(dataBytes: dataBytes,
+                                                                      sampleRate: UInt32(SpeechEngine.sampleRate)))
                 try handle.close()
             } catch {
                 markWriteFailed()
@@ -107,9 +115,15 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
     }
 
     private func write(_ samples: [Float]) {
+        let count = samples.count * SavedRecording.bytesPerSample
+        guard count <= Int(SavedRecording.maximumWavePayload - dataBytes) else {
+            markWriteFailed()
+            return
+        }
         let pcm = samples.map { Int16(max(-1, min(1, $0)) * Self.int16Scale) }
         do {
             try handle.write(contentsOf: pcm.withUnsafeBytes { Data($0) })
+            dataBytes += UInt32(count)
         } catch {
             markWriteFailed()
         }
@@ -353,6 +367,7 @@ final class IOSMeetingRecorder {
     func stop() async {
         guard phase == .recording, let id = recordID, let sink, let consumer else { return }
         phase = .writing
+        let ended = IOSSavedStore.now()
         listeningProblem = nil
         showActivity(.writing)
         stopListening()
@@ -365,7 +380,17 @@ final class IOSMeetingRecorder {
         self.sink = nil
         self.consumer = nil
         await teardownSession()
-        await write(segments: segments, id: id, hasSpeakers: hasSpeakerModel)
+        var recorded = false
+        if let file = IOSMeetingAudio.url(for: id) {
+            do {
+                try saved.receiveSavedFile(at: file, id: id, name: .content)
+                recorded = true
+            } catch {
+                clipStoreLog.error("Could not save the meeting audio.")
+                message = "Yank couldn’t save the recording."
+            }
+        }
+        await write(segments: segments, id: id, ended: ended, hasSpeakers: hasSpeakerModel, recorded: recorded)
         if writeFailed { message = "The phone ran out of space, so part of the recording is missing." }
         recordID = nil
         finishedID = id
@@ -429,7 +454,7 @@ final class IOSMeetingRecorder {
         let segments: [Segment]
     }
 
-    private func write(segments: [SpokenSegment], id: UUID, hasSpeakers: Bool) async {
+    private func write(segments: [SpokenSegment], id: UUID, ended: Date, hasSpeakers: Bool, recorded: Bool) async {
         let spoken = segments.filter { !$0.text.isEmpty }
         var written: [TranscriptFile.Segment] = []
         var bytes = Self.transcriptSlackBytes
@@ -446,33 +471,36 @@ final class IOSMeetingRecorder {
         let plain = written.map { piece in
             hasSpeakers ? "\(Self.speakerName(piece.speaker)): \(piece.text)" : piece.text
         }.joined(separator: "\n")
-        var notes: IOSMeetingNotes?
-        if !plain.isEmpty, IOSLibraryAI.isAvailable {
-            do throws(IOSLibraryAIError) {
-                notes = try await IOSLibraryAI.meetingNotes(from: plain, meetingDate: startedAt ?? Date())
-            } catch {
-                message = "Yank couldn’t write the notes. The transcript is saved."
-            }
-        } else if !plain.isEmpty {
-            message = "Notes need Apple Intelligence on this iPhone. The transcript is saved."
-        }
         do {
             if !written.isEmpty {
                 try saved.writeFile(try JSONEncoder().encode(TranscriptFile(segments: written)), id: id, name: .transcript)
             }
             try saved.update(id: id) { record, now in
-                record.setEnded(now, now: now)
+                record.setEnded(ended, now: now)
                 record.setSpeakers(speakerIDs.map { SavedSpeaker(id: $0, name: Self.speakerName($0)) }, now: now)
                 if !written.isEmpty { record.set(.hasTranscript, .boolean(true), now: now) }
-                if let notes {
-                    record.set(.summary, .string(notes.summary), now: now)
-                    record.setDecisions(notes.decisions, now: now)
-                    record.setTodos(notes.todos, now: now)
-                }
+                if recorded { record.set(.hasAudio, .boolean(true), now: now) }
             }
         } catch {
             clipStoreLog.error("Could not save a written-up meeting.")
             message = "Yank couldn’t save the meeting."
+            return
+        }
+        guard !plain.isEmpty else { return }
+        guard IOSLibraryAI.isAvailable else {
+            message = "Notes need Apple Intelligence on this iPhone. The transcript is saved."
+            return
+        }
+        do {
+            let notes = try await IOSLibraryAI.meetingNotes(from: plain, meetingDate: startedAt ?? ended)
+            try saved.update(id: id) { record, now in
+                record.set(.summary, .string(notes.summary), now: now)
+                record.setDecisions(notes.decisions, now: now)
+                record.setTodos(MeetingTodoLine.carryingOver(notes.todos, from: record.todos), now: now)
+            }
+        } catch {
+            clipStoreLog.error("Could not write meeting notes.")
+            message = "Yank couldn’t write the notes. The transcript is saved."
         }
     }
 

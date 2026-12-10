@@ -20,6 +20,7 @@ final class Dictation {
     private let axPermission: AccessibilityPermission
     private let capture = AudioCapture()
     private let hud = DictationHUD()
+    private let modelOffer = YankActionHUD()
     private var listening = false
     private var starting = false
     private var escape: Any?
@@ -44,9 +45,8 @@ final class Dictation {
         }
     }
 
-    /// Whether holding the Yank key dictates: the setting is on and the chosen model is on this Mac.
     var holdsToDictate: Bool {
-        settings.dictateOnHold && speech.isReady
+        settings.dictateOnHold
     }
 
     /// The key went down and has been held long enough, or the Dictate command ran (`holding` is false).
@@ -55,7 +55,7 @@ final class Dictation {
         starting = true
         defer { starting = false }
         guard speech.isReady else {
-            hud.show(.message(SpeechError.noModel.message))
+            offerModel()
             return
         }
         guard await AudioCapture.requestAccess() else {
@@ -79,6 +79,21 @@ final class Dictation {
             do { try await Task.sleep(for: Self.longestDictation) } catch { return }
             guard !Task.isCancelled else { return }
             self?.finish()
+        }
+    }
+
+    private func offerModel() {
+        guard let model = speech.chosen else {
+            hud.show(.message(SpeechError.noModel.message))
+            return
+        }
+        switch speech.activity[model.id] {
+        case .downloading:
+            hud.show(.message("Downloading \(model.name)…"))
+        case .failed, nil:
+            let size = ByteCountFormatter.string(fromByteCount: model.bytes, countStyle: .file)
+            let action = YankActionHUD.Feedback.Action(title: "Download \(size)", run: { [speech] in speech.download(model) })
+            modelOffer.show(.init(message: "Dictation needs \(model.name)", action: action), on: nil)
         }
     }
 

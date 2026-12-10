@@ -48,15 +48,16 @@ public enum SavedField: String, CaseIterable, Sendable {
     case name, keyword, group, deleted
     case text, renamed
     case address, title, readIndex, hasText
-    case startedAt, endedAt, speakers, summary, decisions, todos, hasTranscript
+    case startedAt, endedAt, speakers, summary, decisions, todos, hasTranscript, hasAudio
     case kept
+    case opened, dismissed
 }
 
 /// One Saved item that is a note, a page, a meeting or a file. Text and link items stay snippets and
 /// quicklinks. The shape is `docs/SYNC-ITEMS.md`, "Saved items". Every field is kept as a JSON value with its
 /// own change time, so unknown fields and unknown kinds survive a merge unchanged.
 public struct SavedRecord: Equatable, Sendable, Identifiable {
-    public enum Kind: String, CaseIterable, Sendable { case note, page, meeting, file }
+    public enum Kind: String, CaseIterable, Sendable { case note, page, meeting, file, voice }
 
     /// The file a record can carry, by the name the envelope gives it.
     public enum FileName: String, Sendable { case text, transcript, content }
@@ -82,6 +83,8 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
     public var isDeleted: Bool { bool(.deleted) ?? false }
     public var deviceOrigin: String? { attributeString("deviceOrigin") }
     public var deviceName: String? { attributeString("deviceName") }
+    public var opened: Date? { integer(.opened).map(Self.date) }
+    public var dismissed: Date? { integer(.dismissed).map(Self.date) }
 
     // Note
     public var text: String { string(.text) ?? "" }
@@ -94,6 +97,18 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
         guard let address, let url = URL(string: address), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https", url.host?.isEmpty == false else { return nil }
         return url
+    }
+    static func normalizedWebAddress(_ text: String) -> String? {
+        let maximumURLCharacters = 2_048
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.scalarCount <= maximumURLCharacters, !trimmed.contains(where: \.isWhitespace),
+              var parts = URLComponents(string: trimmed), let scheme = parts.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = parts.host?.lowercased(), !host.isEmpty else { return nil }
+        parts.scheme = scheme
+        parts.host = host
+        parts.fragment = nil
+        guard let address = parts.string, address.scalarCount <= maximumURLCharacters else { return nil }
+        return address
     }
     public var title: String { string(.title) ?? "" }
     public var readIndex: Int { integer(.readIndex).flatMap { Int(exactly: $0) } ?? 0 }
@@ -111,6 +126,10 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
         return elements.compactMap { decode($0) }
     }
     public var hasTranscript: Bool { bool(.hasTranscript) ?? false }
+    public var hasAudio: Bool { bool(.hasAudio) ?? false }
+    public var durationMs: Int64? { attributeInteger("durationMs") }
+    public var voiceMIME: String? { attributeString("mime") }
+    public var voiceTranscript: String? { attributeString("transcript") }
 
     // File
     public var fileName: String? { attributeString("fileName") }
@@ -126,8 +145,12 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
         guard !isDeleted else { return [] }
         switch kind {
         case .page: return hasText ? [.text] : []
-        case .meeting: return hasTranscript ? [.transcript] : []
-        case .file: return [.content]
+        case .meeting:
+            var names: Set<FileName> = []
+            if hasTranscript { names.insert(.transcript) }
+            if hasAudio { names.insert(.content) }
+            return names
+        case .file, .voice: return [.content]
         case .note, nil: return []
         }
     }
@@ -213,6 +236,15 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
         return record
     }
 
+    static func voice(name: String, durationMs: Int64, mime: String, transcript: String?, now: Date, deviceName: String) -> Self {
+        var record = Self(id: UUID(), kind: .voice, name: name, group: nil, keyword: nil,
+                          now: now, deviceOrigin: nil, deviceName: deviceName)
+        record.attributes["durationMs"] = .integer(durationMs)
+        record.attributes["mime"] = .string(mime)
+        if let transcript, !transcript.isEmpty { record.attributes["transcript"] = .string(transcript) }
+        return record
+    }
+
     /// The first non-empty line, cut to the name limit. A note with no text is called "Note".
     public static func derivedName(from text: String) -> String {
         let line = text.split(whereSeparator: \.isNewline)
@@ -250,6 +282,16 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
 
     public mutating func setReadIndex(_ index: Int, now: Date) {
         set(.readIndex, .integer(Int64(max(index, 0))), now: now)
+    }
+
+    public mutating func markOpened(now: Date) {
+        guard opened == nil else { return }
+        set(.opened, .integer(Self.milliseconds(now)), now: now)
+    }
+
+    public mutating func markDismissed(now: Date) {
+        guard dismissed == nil else { return }
+        set(.dismissed, .integer(Self.milliseconds(now)), now: now)
     }
 
     public mutating func setEnded(_ date: Date?, now: Date) {

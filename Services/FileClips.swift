@@ -59,9 +59,8 @@ final class FileClips {
         var complete = true
         for item in items {
             do {
-                if item.isOwned {
-                    guard FileManager.default.fileExists(atPath: item.url.path) else { continue }
-                    guard try await library.takeFile(item.url, id: item.id, kept: true, origin: Self.dropOrigin) != nil else {
+                if FileManager.default.fileExists(atPath: item.url.path), item.url.isFileURL {
+                    guard try await library.takeFile(item.url, id: item.id, kept: item.isOwned, origin: Self.dropOrigin) != nil else {
                         complete = false
                         continue
                     }

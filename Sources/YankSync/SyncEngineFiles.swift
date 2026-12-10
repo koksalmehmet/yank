@@ -300,29 +300,52 @@ extension SyncEngine {
     }
 
     func discardPending(_ pending: SyncState.PendingWrite, id: SyncRecordID) async throws(SyncEngineError) {
-        try await save { $0.pending.removeValue(forKey: id) }
+        try await save {
+            $0.pending.removeValue(forKey: id)
+            $0.pendingUploadRemovals = ($0.pendingUploadRemovals ?? []).union(pending.uploads)
+        }
         do { try FileManager.default.removeItem(at: stagingFolder(pending.folder)) }
         catch let error as CocoaError where error.code == .fileNoSuchFile {}
         catch { throw .state(.inputOutput) }
     }
 
-    private func matchesPending(_ item: SyncLocalItem, id: SyncRecordID, pending: SyncState.PendingWrite,
-                                adapter: any SyncCollectionAdapter, info: SyncServerInfo)
-        async throws(SyncEngineError) -> Bool {
-        guard item.fileNames == Set(pending.files.keys) else { return false }
+    private func refreshedPending(_ item: SyncLocalItem, id: SyncRecordID, pending: SyncState.PendingWrite,
+                                  adapter: any SyncCollectionAdapter, info: SyncServerInfo)
+        async throws(SyncEngineError) -> SyncState.PendingWrite? {
+        guard item.fileNames == Set(pending.files.keys) else { return nil }
         let upload = try await uploadItem(item, id: id, adapter: adapter)
+        let envelope: Data
+        let digest: Data
         do {
-            let envelope = try SyncRecordEnvelope(item: upload.json, files: pending.files).encoded()
-            guard try sync.crypto.sha256(envelope) == pending.digest else { return false }
+            envelope = try SyncRecordEnvelope(item: upload.json, files: pending.files).encoded()
+            digest = try sync.crypto.sha256(envelope)
         } catch { throw .record(.invalidRecord) }
+        let same = digest == pending.digest
+        guard same || (info.resumableUpload == true && !pending.uploads.isEmpty) else { return nil }
         for (name, descriptor) in pending.files {
             let url: URL
             do { url = try await adapter.fileForUpload(named: name, in: item) }
             catch { throw .adapter(error) }
-            guard try hashFile(at: url, limit: info.maxFileBytes) == SyncFileContent(descriptor) else { return false }
+            guard try hashFile(at: url, limit: info.maxFileBytes) == SyncFileContent(descriptor) else { return nil }
         }
-        if pending.files.isEmpty, !item.needsRemoteItemForUpload { return true }
-        return try await currentItem(id, adapter: adapter) == item
+        if !pending.files.isEmpty || item.needsRemoteItemForUpload {
+            guard try await currentItem(id, adapter: adapter) == item else { return nil }
+        }
+        if same { return pending }
+        do {
+            guard UInt64(envelope.count) < info.maxRecordBytes else { return nil }
+            let sealed = try sync.sealRecord(envelope, accountID: keys.accountID, dataKey: keys.dataKey,
+                                             collection: id.collection, recordID: id.id)
+            guard UInt64(sealed.ciphertext.count) <= info.maxRecordBytes else { return nil }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let local = LocalContents(item: upload.json, files: pending.files.mapValues { SyncFileContent($0) })
+            let localDigest = try sync.crypto.sha256(encoder.encode(local))
+            return SyncState.PendingWrite(basePosition: pending.basePosition, digest: digest,
+                                          newestChange: upload.newestChange, files: pending.files,
+                                          folder: pending.folder, uploads: pending.uploads, removals: pending.removals,
+                                          writeSalt: sealed.writeSalt, ciphertext: sealed.ciphertext, localDigest: localDigest)
+        } catch { throw .record(.invalidRecord) }
     }
 
     private func changedPending(_ pending: SyncState.PendingWrite, id: SyncRecordID,
@@ -331,7 +354,11 @@ extension SyncEngine {
         let current = try await currentItem(id, adapter: adapter)
         if let current {
             do {
-                if try await matchesPending(current, id: id, pending: pending, adapter: adapter, info: info) { return nil }
+                if let refreshed = try await refreshedPending(current, id: id, pending: pending, adapter: adapter, info: info) {
+                    if refreshed.digest == pending.digest { return nil }
+                    try await save { $0.pending[id] = refreshed }
+                    return [current]
+                }
             } catch {
                 switch error {
                 case .adapter, .record, .file:
@@ -367,7 +394,7 @@ extension SyncEngine {
                     }
                 }
                 let file = folder.appendingPathComponent(Wire.hex(fileID))
-                try await client.putFile(keys, id: fileID, from: file)
+                try await client.uploadFile(keys, id: fileID, from: file, info: info)
             }
             if !pending.uploads.isEmpty {
                 try await checkWritable()
@@ -404,6 +431,7 @@ extension SyncEngine {
             try await save {
                 $0.pending.removeValue(forKey: id)
                 $0.records[id, default: SyncState.RecordState()].agreement = agreement
+                $0.pendingUploadRemovals = ($0.pendingUploadRemovals ?? []).union(pending.uploads)
             }
             try? FileManager.default.removeItem(at: folder)
             if let retryError { throw retryError }
@@ -452,6 +480,7 @@ extension SyncEngine {
         try await save {
             $0.rejected[id] = rejection
             $0.pending.removeValue(forKey: id)
+            $0.pendingUploadRemovals = ($0.pendingUploadRemovals ?? []).union(pending.uploads)
         }
         let folder = stagingFolder(pending.folder)
         try? FileManager.default.removeItem(at: folder)
@@ -468,6 +497,21 @@ extension SyncEngine {
             catch where error == .notFound {}
             catch { throw .http(error) }
             try await save { $0.removals.remove(id) }
+        }
+    }
+
+    func deleteAbandonedUploads(info: SyncServerInfo) async throws(SyncEngineError) {
+        let uploads = await state.snapshot().pendingUploadRemovals ?? []
+        if info.resumableUpload == true {
+            for id in uploads {
+                try await checkWritable()
+                do { try await client.deleteFileUpload(keys, id: id) }
+                catch where error == .notFound {}
+                catch { throw .http(error) }
+                try await save { $0.pendingUploadRemovals?.remove(id) }
+            }
+        } else if !uploads.isEmpty {
+            try await save { $0.pendingUploadRemovals = nil }
         }
     }
 

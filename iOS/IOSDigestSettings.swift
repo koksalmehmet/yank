@@ -58,6 +58,8 @@ struct IOSDigestSettings: View {
 struct IOSDigestCard: View {
     let digest: IOSDailyDigest
     let hide: () -> Void
+    let open: (SavedRecord) -> Void
+    let dismiss: (SavedRecord) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
@@ -70,6 +72,16 @@ struct IOSDigestCard: View {
             }
             ForEach(digest.lines, id: \.self) { line in
                 Text(line).font(.yank(.subheadline)).foregroundStyle(.secondary)
+            }
+            ForEach(digest.revisit) { entry in
+                Button { open(entry.record) } label: {
+                    Label(entry.record.name, systemImage: entry.related ? "link" : "bookmark")
+                }
+                .buttonStyle(.borderless)
+                .contextMenu {
+                    Button("Dismiss") { dismiss(entry.record) }
+                }
+                .accessibilityHint(entry.related ? "Related" : "")
             }
         }
         .padding(Space.xl)

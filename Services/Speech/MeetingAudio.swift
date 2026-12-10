@@ -1,17 +1,11 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import Foundation
+import AVFoundation
 
-/// The recording of a meeting, kept on this Mac next to the Saved item's id. It never syncs, and it goes when the
-/// person deletes the meeting.
 nonisolated enum MeetingAudio {
     /// One sound track as a 16-bit mono WAV file, written as the call goes on.
     final class Track {
-        private static let headerBytes = 44
-        private static let bitsPerSample: UInt16 = 16
-        private static let bytesPerSample = 2
-
         private let handle: FileHandle
         private var dataBytes: UInt32 = 0
 
@@ -20,11 +14,13 @@ nonisolated enum MeetingAudio {
                 throw CocoaError(.fileWriteUnknown)
             }
             handle = try FileHandle(forWritingTo: url)
-            try handle.write(contentsOf: Self.header(dataBytes: 0))
+            try handle.write(contentsOf: SavedRecording.waveHeader(dataBytes: 0, sampleRate: UInt32(AudioCapture.sampleRate)))
         }
 
         func append(_ samples: [Float]) throws {
-            var pcm = Data(capacity: samples.count * Self.bytesPerSample)
+            let bytes = samples.count * SavedRecording.bytesPerSample
+            guard bytes <= Int(SavedRecording.maximumWavePayload - dataBytes) else { throw CocoaError(.fileWriteOutOfSpace) }
+            var pcm = Data(capacity: bytes)
             for sample in samples {
                 let value = Int16(max(-1, min(1, sample)) * Float(Int16.max))
                 withUnsafeBytes(of: value.littleEndian) { pcm.append(contentsOf: $0) }
@@ -36,29 +32,49 @@ nonisolated enum MeetingAudio {
         /// Finishes the file with its true length.
         func close() throws {
             try handle.seek(toOffset: 0)
-            try handle.write(contentsOf: Self.header(dataBytes: dataBytes))
+            try handle.write(contentsOf: SavedRecording.waveHeader(dataBytes: dataBytes, sampleRate: UInt32(AudioCapture.sampleRate)))
             try handle.close()
         }
+    }
 
-        private static func header(dataBytes: UInt32) -> Data {
-            var data = Data(capacity: headerBytes)
-            func text(_ value: String) { data.append(contentsOf: Array(value.utf8)) }
-            func number<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
-            let sampleRate = UInt32(AudioCapture.sampleRate)
-            text("RIFF")
-            number(UInt32(headerBytes - 8) + dataBytes)
-            text("WAVEfmt ")
-            number(UInt32(16))
-            number(UInt16(1))
-            number(UInt16(1))
-            number(sampleRate)
-            number(sampleRate * UInt32(bytesPerSample))
-            number(UInt16(bytesPerSample))
-            number(bitsPerSample)
-            text("data")
-            number(dataBytes)
-            return data
+    static func joinTracks(in folder: URL) throws -> URL {
+        let inputs = try ["you.wav", "them.wav"].map { try AVAudioFile(forReading: folder.appendingPathComponent($0)) }
+        let frameCapacity: AVAudioFrameCount = 16_000
+        let inputBuffers = try inputs.map { input in
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: frameCapacity) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            return buffer
         }
+        let channels = AVAudioChannelCount(inputs.count)
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: AudioCapture.sampleRate, channels: channels),
+              let storage = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: AudioCapture.sampleRate,
+                                          channels: channels, interleaved: true),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCapacity),
+              let outputChannels = buffer.floatChannelData else { throw CocoaError(.fileWriteUnknown) }
+        let url = folder.appendingPathComponent("\(UUID().uuidString).wav")
+        let output = try AVAudioFile(forWriting: url, settings: storage.settings,
+                                     commonFormat: .pcmFormatFloat32, interleaved: false)
+        while true {
+            if Task.isCancelled { throw CancellationError() }
+            for (input, inputBuffer) in zip(inputs, inputBuffers) {
+                let remaining = max(0, input.length - input.framePosition)
+                inputBuffer.frameLength = 0
+                if remaining > 0 {
+                    try input.read(into: inputBuffer, frameCount: AVAudioFrameCount(min(Int64(frameCapacity), remaining)))
+                }
+            }
+            guard let count = inputBuffers.map(\.frameLength).max(), count > 0 else { break }
+            buffer.frameLength = count
+            for (index, inputBuffer) in inputBuffers.enumerated() {
+                guard let channels = inputBuffer.floatChannelData else { throw CocoaError(.fileReadUnknown) }
+                for frame in 0..<Int(count) {
+                    outputChannels[index][frame] = frame < Int(inputBuffer.frameLength) ? channels[0][frame] : 0
+                }
+            }
+            try output.write(from: buffer)
+        }
+        return url
     }
 
     static func directory(in root: URL, id: UUID) -> URL {

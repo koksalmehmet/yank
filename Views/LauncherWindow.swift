@@ -640,6 +640,13 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
         let key = Int(event.keyCode)
         let isReturn = key == kVK_Return || key == kVK_ANSI_KeypadEnter
+        if model.meetingIsVisible || model.savedPanel?.model != nil {
+            if modifiers.isEmpty, key == kVK_Escape {
+                if model.meetingIsVisible { dismiss() } else { model.savedPanel?.close() }
+                return true
+            }
+            return false
+        }
         if let plan = model.doPlan {
             if modifiers.isEmpty, key == kVK_Escape {
                 if !isExecutingDoPlan {
@@ -932,6 +939,10 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         guard model.canRun(action, for: item) else { return }
+        if action == DailyDigest.dismiss {
+            model.dismissSavedReminder(for: item)
+            return
+        }
         if model.fill != nil {
             submitFill()
             return
@@ -987,7 +998,9 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 model.delete(item)
             }
             return
-        case .save: model.saveAsSnippet(item); return
+        case .save:
+            model.saveClip(item) { [weak self] in self?.showFeedback($0) }
+            return
         case .enterInput: model.beginDeveloperInput(for: item); return
         case .cancelTimer: model.run(action, for: item, previousApp: previousApp); return
         case .openSource:
@@ -1035,7 +1048,13 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
         }
-        if action == .paste {
+        let staysInPanel = YankCommandCatalog.yankProvider == item.id.provider &&
+            [YankCommandID.note.rawValue, YankCommandID.meeting.rawValue, YankCommandID.voiceMemo.rawValue].contains(item.id.name)
+            || (action == .open && (SavedLauncherItems.recordID(of: item.id) != nil || DailyDigest.target(of: item.id) != nil))
+        if staysInPanel {
+            _ = model.closeActions()
+            perform()
+        } else if action == .paste {
             dismiss(preservingAuthorizedPaste: pasteAuth != nil, onHidden: PasteController.pasteAfterClosing(perform))
         } else {
             dismiss(preservingAuthorizedPaste: pasteAuth != nil)

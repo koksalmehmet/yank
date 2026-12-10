@@ -7,8 +7,6 @@ import UserNotifications
 /// The morning card: agent runs that finished or stalled in the last day, open to-dos from meetings, and a few
 /// saved things to come back to. It is built on this phone from the Saved records and notices it already has.
 struct IOSDailyDigest: Equatable, Sendable {
-    private static let maxRevisit = 3
-    private static let minimumAgeForRevisit: TimeInterval = 3 * 24 * 60 * 60
     private static let maxTodoNames = 2
     static let secondsPerDay: TimeInterval = 24 * 60 * 60
     private static let minutesPerHour = 60
@@ -16,16 +14,17 @@ struct IOSDailyDigest: Equatable, Sendable {
     let finishedRuns: Int
     let stalledRuns: Int
     let openTodos: [String]
-    let revisit: [String]
+    let revisit: [SavedResurfacing.Entry]
 
     var isEmpty: Bool { finishedRuns == 0 && stalledRuns == 0 && openTodos.isEmpty && revisit.isEmpty }
 
-    static func build(records: [SavedRecord], notices: [NoticeEntry], now: Date) -> IOSDailyDigest {
+    static func build(records: [SavedRecord], notices: [NoticeEntry], clips: [ClipboardItem], now: Date) -> IOSDailyDigest {
         let since = now.addingTimeInterval(-secondsPerDay)
         var finished = 0
         var stalled = 0
         for case .live(let notice) in notices where notice.kind == .keepAwake && notice.createdAt >= since {
-            guard case .object(let detail)? = notice.detail, case .string(let state)? = detail["state"] else { continue }
+            guard notice.createdAt <= now, case .object(let detail)? = notice.detail,
+                  case .string(let state)? = detail["state"] else { continue }
             switch state {
             case "finished": finished += 1
             case "stalled", "failed": stalled += 1
@@ -34,19 +33,14 @@ struct IOSDailyDigest: Equatable, Sendable {
         }
         let live = records.filter { !$0.isDeleted }
         let todos = live.filter { $0.kind == .meeting }.flatMap(\.todos).filter { !$0.done }.map(\.text)
-        let candidates = live.filter { ($0.kind == .note || $0.kind == .page) && now.timeIntervalSince($0.createdAt) >= minimumAgeForRevisit }
-            .sorted { $0.id.uuidString < $1.id.uuidString }
-        var revisit: [String] = []
-        if !candidates.isEmpty {
-            let day = Int(now.timeIntervalSince1970 / secondsPerDay)
-            for offset in 0..<min(maxRevisit, candidates.count) {
-                revisit.append(candidates[(day + offset) % candidates.count].name)
-            }
-        }
+        let revisit = SavedResurfacing.entries(records: live, clips: clips, now: now)
         return IOSDailyDigest(finishedRuns: finished, stalledRuns: stalled, openTodos: todos, revisit: revisit)
     }
 
-    var body: String { lines.joined(separator: ". ") }
+    var body: String {
+        (lines + revisit.map { $0.related ? "Related: \($0.record.name)" : "Come back to \($0.record.name)" })
+            .joined(separator: ". ")
+    }
 
     /// One short sentence per thing worth knowing.
     var lines: [String] {
@@ -57,21 +51,21 @@ struct IOSDailyDigest: Equatable, Sendable {
             let names = openTodos.prefix(Self.maxTodoNames).joined(separator: ", ")
             parts.append(openTodos.count == 1 ? "To do: \(names)" : "\(openTodos.count) to-dos open, including \(names)")
         }
-        if let first = revisit.first { parts.append("Come back to \(first)") }
         return parts
     }
 }
 
-/// Keeps one local notification waiting for the next morning, built from what the phone knows when the app
-/// last ran. A phone with app lock on gets a card with no details.
 @MainActor
 struct IOSDigestScheduler {
-    private static let requestID = "yank.dailyDigest"
+    private static let requestPrefix = "yank.dailyDigest"
+    private static let daysAhead = 9
+    private static let minutesPerHour = 60
     private static let lockedBody = "Your morning card is ready."
 
     let saved: IOSSavedStore
     let notices: IOSNoticeStore
     let settings: IOSSettings
+    let history: ClipStore
 
     /// Asks for permission to notify, once, when the person turns the card on. Returns whether it is allowed.
     static func requestPermission() async -> Bool {
@@ -83,12 +77,12 @@ struct IOSDigestScheduler {
         }
     }
 
-    /// Replaces the waiting notification with one for the next time the card is due, or with none when the card
-    /// is off, has nothing to say, or notifications are not allowed.
     func refresh(now: Date = Date()) async {
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [Self.requestID])
         let setting = settings.syncedFields.digest
+        let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(Self.requestPrefix) }
+        if Task.isCancelled { return }
+        center.removePendingNotificationRequests(withIdentifiers: pending)
         guard setting.enabled else { return }
         let allowed = await center.notificationSettings().authorizationStatus
         guard allowed == .authorized || allowed == .provisional else { return }
@@ -99,22 +93,29 @@ struct IOSDigestScheduler {
             clipStoreLog.error("Could not read what the daily card is built from.")
             return
         }
-        let digest = IOSDailyDigest.build(records: saved.savedForSync, notices: notices.noticesForSync, now: now)
-        guard !digest.isEmpty else { return }
-        let content = UNMutableNotificationContent()
-        content.title = "Yank"
-        content.body = settings.appLockEnabled ? Self.lockedBody : digest.body
-        var time = DateComponents()
-        time.hour = setting.minutes / 60
-        time.minute = setting.minutes % 60
-        let request = UNNotificationRequest(
-            identifier: Self.requestID, content: content,
-            trigger: UNCalendarNotificationTrigger(dateMatching: time, repeats: false)
-        )
-        do {
-            try await center.add(request)
-        } catch {
-            clipStoreLog.error("Could not schedule the daily card.")
+        let calendar = Calendar.current
+        for day in 0..<Self.daysAhead {
+            if Task.isCancelled { return }
+            guard let date = calendar.date(byAdding: .day, value: day, to: calendar.startOfDay(for: now)),
+                  let due = calendar.date(bySettingHour: setting.minutes / Self.minutesPerHour,
+                                          minute: setting.minutes % Self.minutesPerHour, second: 0, of: date),
+                  due > now else { continue }
+            let digest = IOSDailyDigest.build(records: saved.savedForSync, notices: notices.noticesForSync,
+                                              clips: history.items, now: due)
+            guard !digest.isEmpty else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = "Yank"
+            content.body = settings.appLockEnabled ? Self.lockedBody : digest.body
+            let time = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: due)
+            let request = UNNotificationRequest(
+                identifier: "\(Self.requestPrefix).\(Int(due.timeIntervalSince1970))", content: content,
+                trigger: UNCalendarNotificationTrigger(dateMatching: time, repeats: false)
+            )
+            do {
+                try await center.add(request)
+            } catch {
+                clipStoreLog.error("Could not schedule the daily card.")
+            }
         }
     }
 }

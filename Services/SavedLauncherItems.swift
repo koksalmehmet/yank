@@ -16,15 +16,19 @@ enum SavedLauncherItems {
         return records.sorted { $0.createdAt < $1.createdAt }.compactMap { record in
             guard let kind = record.kind, seen.insert(sameness(of: record, kind: kind)).inserted else { return nil }
             // The disk is asked only for a file row whose detail shows whether its content is here.
-            let asksDisk = kind == .file && !filesStayHere
+            let asksDisk = (kind == .file || kind == .voice) && !filesStayHere
+            let fileClip = kind == .file && !record.isKept
             let command = LauncherCommand(
                 id: .init(provider: provider, name: record.id.uuidString),
                 title: record.name.isEmpty ? kind.fallbackTitle : record.name,
                 subtitle: SavedRowWords.detail(for: record, filesStayLocal: filesStayHere, fileIsHere: !asksDisk || fileIsHere(record)),
                 keywords: keywords(for: record, kind: kind),
-                defaultAction: .open
+                defaultAction: .open,
+                otherActions: fileClip ? [.save] : []
             )
-            return LauncherItem(command: command, icon: .symbol(kind.symbol))
+            return LauncherItem(command: command, icon: .symbol(kind.symbol),
+                                scope: fileClip ? .clips : .all, fileClipDate: fileClip ? record.createdAt : nil,
+                                canDragFile: kind == .file)
         }
     }
 
@@ -37,7 +41,7 @@ enum SavedLauncherItems {
         case .page: "page \(record.address ?? record.id.uuidString)"
         case .note: "note \(record.text)"
         case .file: "file \(record.sha256 ?? record.id.uuidString)"
-        case .meeting: record.id.uuidString
+        case .meeting, .voice: record.id.uuidString
         }
     }
 
@@ -48,8 +52,9 @@ enum SavedLauncherItems {
         switch kind {
         case .note: words.append(String(record.text.prefix(searchableCharacters)))
         case .page: words += [record.address, record.title].compactMap { $0 }
-        case .meeting: words.append(record.summary)
+        case .meeting: words.append(record.notesText)
         case .file: words += [record.fileName].compactMap { $0 }
+        case .voice: if let transcript = record.voiceTranscript { words.append(transcript) }
         }
         return words.filter { !$0.isEmpty }
     }
@@ -62,6 +67,7 @@ extension SavedRecord.Kind {
         case .page: "link"
         case .meeting: "person.2"
         case .file: "doc"
+        case .voice: "mic"
         }
     }
 
@@ -71,6 +77,7 @@ extension SavedRecord.Kind {
         case .page: "Page"
         case .meeting: "Meeting"
         case .file: "File"
+        case .voice: "Voice memo"
         }
     }
 }

@@ -66,6 +66,7 @@ final class AgentKeepAwake {
     private var windowStart = Date()
     private var windowCPU: UInt64 = 0
     private var windowPIDs: Set<pid_t> = []
+    private var output: [pid_t: [ProcessList.Output]] = [:]
     private var reportedStall = false
 
     init(target: Target = .agents, onEvent: @escaping @MainActor (Event) -> Void) {
@@ -136,7 +137,7 @@ final class AgentKeepAwake {
             resetWindow(entries, at: now)
         } else {
             session?.agents = titles
-            if case .agents = target { watchForQuiet(found.map(\.entry), at: now) }
+            watchForQuiet(found.map(\.entry), at: now)
         }
         return true
     }
@@ -178,23 +179,36 @@ final class AgentKeepAwake {
             resetWindow(entries, at: now)
             return
         }
+        let activity = outputFiles(entries)
+        if activity != output {
+            reportedStall = false
+            resetWindow(entries, at: now, output: activity)
+            return
+        }
         let elapsed = now.timeIntervalSince(windowStart)
         guard elapsed >= Self.stallWindow else { return }
         let used = entries.reduce(UInt64(0)) { $0 &+ $1.cpuNanoseconds }
-        let share = Double(used &- windowCPU) / (elapsed * Self.nanosecondsPerSecond)
+        let share = used < windowCPU ? Self.quietShare : Double(used - windowCPU) / (elapsed * Self.nanosecondsPerSecond)
         if share < Self.quietShare, !reportedStall {
             reportedStall = true
             onEvent(.stalled(session))
         } else if share >= Self.quietShare {
             reportedStall = false
         }
-        resetWindow(entries, at: now)
+        resetWindow(entries, at: now, output: activity)
     }
 
-    private func resetWindow(_ entries: [ProcessList.Entry], at now: Date) {
+    private func resetWindow(_ entries: [ProcessList.Entry], at now: Date, output: [pid_t: [ProcessList.Output]]? = nil) {
         windowStart = now
         windowPIDs = Set(entries.map(\.pid))
         windowCPU = entries.reduce(UInt64(0)) { $0 &+ $1.cpuNanoseconds }
+        self.output = output ?? outputFiles(entries)
+    }
+
+    private func outputFiles(_ entries: [ProcessList.Entry]) -> [pid_t: [ProcessList.Output]] {
+        Dictionary(entries.map {
+            ($0.pid, ProcessList.outputFiles(of: $0.pid, includingAgentLogs: !isCommand))
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     private func finish(_ finished: Session, endedAt: Date) {

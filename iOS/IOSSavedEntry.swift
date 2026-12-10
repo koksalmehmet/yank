@@ -49,6 +49,8 @@ enum SavedEntry: Identifiable {
                 || record.text.localizedCaseInsensitiveContains(needle)
                 || record.address?.localizedCaseInsensitiveContains(needle) == true
                 || record.fileName?.localizedCaseInsensitiveContains(needle) == true
+                || record.voiceTranscript?.localizedCaseInsensitiveContains(needle) == true
+                || (record.kind == .meeting && record.notesText.localizedCaseInsensitiveContains(needle))
         }
     }
 }
@@ -61,10 +63,11 @@ struct SavedSection: Identifiable {
     var id: String { group ?? "" }
 
     /// Entries in no group first, then each group by name, newest entry first within each.
-    static func sections(items: [SavedItem], records: [SavedRecord], query: String) -> [SavedSection] {
+    static func sections(items: [SavedItem], records: [SavedRecord], query: String,
+                         transcriptMatches: Set<UUID>) -> [SavedSection] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let all = (items.map(SavedEntry.item) + records.map(SavedEntry.record))
-            .filter { needle.isEmpty || $0.matches(needle) }
+            .filter { needle.isEmpty || $0.matches(needle) || transcriptMatches.contains($0.id) }
             .sorted { $0.activity > $1.activity }
         let grouped = Dictionary(grouping: all, by: \.group)
         let names = grouped.keys.compactMap { $0 }
@@ -82,6 +85,7 @@ extension SavedRowWords {
         case .page: "doc.text"
         case .meeting: "person.2.wave.2"
         case .file: "doc"
+        case .voice: "mic"
         case nil: "questionmark"
         }
     }

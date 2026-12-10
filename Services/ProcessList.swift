@@ -18,6 +18,12 @@ nonisolated enum ProcessList {
     }
 
     private static let runtimeNames: Set<String> = ["node", "bun", "deno", "python", "python3", "ruby"]
+    private static let openFileLimit = 2_048
+
+    struct Output: Equatable, Sendable {
+        let inode: UInt64
+        let bytes: Int64
+    }
 
     static func running() -> [Entry] {
         let slots = proc_listallpids(nil, 0)
@@ -60,6 +66,35 @@ nonisolated enum ProcessList {
         }
         let name = URL(fileURLWithPath: path).lastPathComponent
         return name.isEmpty || name == "/" ? nil : name
+    }
+
+    static func outputFiles(of pid: pid_t, includingAgentLogs: Bool) -> [Output] {
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        let available = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard available > 0 else { return [] }
+        let count = min(openFileLimit, Int(available) / stride)
+        var files = Array(repeating: proc_fdinfo(), count: count)
+        let read = files.withUnsafeMutableBytes { buffer -> Int32 in
+            guard let pointer = buffer.baseAddress else { return 0 }
+            return proc_pidinfo(pid, PROC_PIDLISTFDS, 0, pointer, Int32(buffer.count))
+        }
+        guard read > 0 else { return [] }
+        return files.prefix(Int(read) / stride).compactMap { file in
+            guard file.proc_fdtype == PROX_FDTYPE_VNODE,
+                  includingAgentLogs || file.proc_fd == STDOUT_FILENO || file.proc_fd == STDERR_FILENO else { return nil }
+            var info = vnode_fdinfowithpath()
+            let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+            guard proc_pidfdinfo(pid, file.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size,
+                  info.pvip.vip_vi.vi_stat.vst_mode & UInt16(S_IFMT) == UInt16(S_IFREG) else { return nil }
+            if file.proc_fd != STDOUT_FILENO, file.proc_fd != STDERR_FILENO {
+                let path = withUnsafePointer(to: &info.pvip.vip_path) {
+                    $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+                }
+                guard path.hasSuffix(".jsonl") else { return nil }
+            }
+            let stat = info.pvip.vip_vi.vi_stat
+            return Output(inode: stat.vst_ino, bytes: stat.vst_size)
+        }.sorted { ($0.inode, $0.bytes) < ($1.inode, $1.bytes) }
     }
 
     private static func executableName(of pid: pid_t) -> String? {

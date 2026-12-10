@@ -138,8 +138,10 @@ final class LauncherAISettings {
 
     var hasCloudProvider: Bool { (try? makeCloudProvider()) != nil }
 
-    /// Whether questions go to an agent that can answer with cards.
-    var answersAsCards: Bool { provider == .ownService && serviceKind == .agent }
+    var requestAgents: [AgentCLI] {
+        guard serviceKind == .agent else { return [] }
+        return AgentCLI.allCases.filter { agentLocation?.executables[$0] != nil }
+    }
 
     /// Looks for the agents again and keeps what it finds.
     func findAgents() async {
@@ -152,12 +154,13 @@ final class LauncherAISettings {
     func makeCloudProvider() throws -> any LauncherAIProvider {
         switch serviceKind {
         case .endpoint: try makeEndpointProvider()
-        case .agent: try makeAgentProvider()
+        case .agent: try makeAgentProvider(agent)
         }
     }
 
-    private func makeAgentProvider() throws -> AgentCLIProvider {
-        guard let location = agentLocation, let executable = location.executables[agent] else {
+    func makeAgentProvider(_ agent: AgentCLI) throws -> AgentCLIProvider {
+        guard let location = agentLocation, let executable = location.executables[agent],
+              FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw LauncherAIError("\(agent.title) was not found. Open Settings to look again.")
         }
         return AgentCLIProvider(agent: agent, executable: executable, searchPath: location.searchPath)

@@ -27,6 +27,7 @@ final class IOSAppRuntime {
     private var serverTask: Task<Void, Never>?
     private var serverWakeTask: Task<IOSSyncRunOutcome, Never>?
     private var serverStartID: UUID?
+    private var digestTask: Task<Void, Never>?
     struct ControlSaveFeedback: Equatable, Sendable {
         let id: UUID
         let outcome: ExplicitClipboardSaveOutcome
@@ -163,9 +164,10 @@ final class IOSAppRuntime {
     /// Sets up the morning card for the next time it is due. It runs in a short background task so it still
     /// finishes when the app is being left.
     func refreshDigest() {
-        let scheduler = IOSDigestScheduler(saved: saved, notices: notices, settings: settings)
+        digestTask?.cancel()
+        let scheduler = IOSDigestScheduler(saved: saved, notices: notices, settings: settings, history: store)
         let background = UIApplication.shared.beginBackgroundTask(withName: "Daily digest")
-        Task {
+        digestTask = Task {
             await scheduler.refresh()
             if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
         }
@@ -266,6 +268,7 @@ final class IOSAppRuntime {
                 clipStoreLog.error("Could not save history after a server wake.")
                 return .failed
             }
+            refreshDigest()
             if store.items != previous || library.libraryForSync != previousLibrary { return .newData }
             return result.issues.isEmpty && result.retirement == nil ? .noData : .failed
         }

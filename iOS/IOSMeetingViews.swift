@@ -175,6 +175,7 @@ struct IOSMeetingView: View {
     @State private var newName = ""
     @State private var audioExists = false
     @State private var showsTranscript = false
+    @State private var asksMeetings = false
     @State private var problem: String?
 
     struct Segment: Identifiable, Decodable {
@@ -207,15 +208,23 @@ struct IOSMeetingView: View {
                     }
                     Button("Copy notes") { UIPasteboard.general.string = record.notesText }
                         .disabled(record.notesText.isEmpty)
+                    if IOSLibraryAI.isAvailable {
+                        Button("Ask about meetings") { asksMeetings = true }
+                    }
                 }
-                if audioExists {
+                if record.hasAudio || audioExists {
                     Section {
-                        Button("Delete recording", role: .destructive) {
-                            IOSMeetingAudio.delete(recordID)
-                            audioExists = false
+                        if store.hasFile(id: recordID, name: .content),
+                           let file = store.fileURL(id: recordID, name: .content) {
+                            SavedAudioPlayer(file: file, type: .wav)
+                        } else if record.hasAudio {
+                            Text("Recording not downloaded").foregroundStyle(.secondary)
+                        } else if audioExists {
+                            Button("Delete recording", role: .destructive) {
+                                IOSMeetingAudio.delete(recordID)
+                                audioExists = IOSMeetingAudio.exists(recordID)
+                            }
                         }
-                    } footer: {
-                        Text("The audio stays on this iPhone until you delete it.")
                     }
                 }
                 if let problem { Section { Text(problem).foregroundStyle(Color.yankDanger) } }
@@ -224,6 +233,9 @@ struct IOSMeetingView: View {
         .navigationTitle(record?.name ?? "Meeting")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: recordID) { load() }
+        .sheet(isPresented: $asksMeetings) {
+            NavigationStack { IOSAskSavedView(store: store, meetingsOnly: true) }
+        }
         .alert("Rename speaker", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Save", action: saveName)

@@ -7,6 +7,7 @@ import SwiftUI
 /// next.
 struct IOSDictationReadyView: View {
     var session: IOSDictationSession
+    @State private var downloads = IOSSpeechDownloads()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -18,6 +19,20 @@ struct IOSDictationReadyView: View {
             if session.phase == .off {
                 Text(session.message ?? "Dictation is off.")
                     .multilineTextAlignment(.center)
+                if let model = firstModel {
+                    let size = ByteCountFormatter.string(fromByteCount: model.bytes, countStyle: .file)
+                    if downloads.activeID == model.id {
+                        ProgressView(value: Double(downloads.receivedBytes), total: Double(model.bytes))
+                        Button("Cancel download", action: downloads.cancel)
+                    } else {
+                        Button("Download \(size)") {
+                            downloads.start(model, store: IOSSpeechModels.store) { _ in
+                                Task { await session.warmUp() }
+                            }
+                        }
+                    }
+                    if let problem = downloads.problem { Text(problem).foregroundStyle(Color.yankDanger) }
+                }
             } else {
                 Text("Dictation is on. Go back to what you were typing and tap the mic.")
                     .multilineTextAlignment(.center)
@@ -27,5 +42,11 @@ struct IOSDictationReadyView: View {
         }
         .padding(Space.xxxl)
         .presentationDetents([.medium])
+    }
+
+    private var firstModel: SpeechCatalogueEntry? {
+        let store = IOSSpeechModels.store
+        guard !store.installed().contains(where: \.transcribes), let catalogue = store.catalogue else { return nil }
+        return catalogue.entry(catalogue.defaults.phone)
     }
 }
