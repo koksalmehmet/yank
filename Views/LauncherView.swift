@@ -55,7 +55,13 @@ struct LauncherView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            if let plan = model.doPlan {
+            if let meetings = model.meetingPanel, model.meetingIsVisible {
+                MeetingLiveView(recorder: meetings.recorder, stop: meetings.toggle,
+                                height: min(model.maxContentHeight, LauncherLayout.editorHeight))
+            } else if let panel = model.savedPanel, let reader = panel.model {
+                panel.reader(for: reader, height: min(model.maxContentHeight, LauncherLayout.editorHeight))
+                    .id(reader.record.id)
+            } else if let plan = model.doPlan {
                 planCard(plan)
             } else if let tone = model.toneCard {
                 toneCard(tone)
@@ -63,7 +69,8 @@ struct LauncherView: View {
                 draftEditor(open)
             } else if let answer = model.agentAnswer {
                 LauncherAgentCardView(answer: answer, maxHeight: model.maxContentHeight,
-                                      onCopy: onCopyAgentAnswer, onAskAgain: model.askAgain)
+                                      onCopy: onCopyAgentAnswer, onAskAgain: model.askAgain,
+                                      onReview: { model.beginDoPlan(proposal: $0) })
             } else {
                 searchField
                 results
@@ -74,13 +81,23 @@ struct LauncherView: View {
                     revealedRequest = model.openRequest
                 }
             }
-            if model.doPlan == nil, showsFooter {
+            if model.doPlan == nil, !model.meetingIsVisible, model.savedPanel?.model == nil, showsFooter {
                 VStack(spacing: 0) {
                     LauncherRule()
                     footer
                 }
                 .transition(.opacity)
             }
+        }
+        .sheet(isPresented: Binding(get: { model.savedPanel?.showsVoiceMemo == true },
+                                    set: { model.savedPanel?.showsVoiceMemo = $0 })) {
+            if let panel = model.savedPanel { panel.voiceRecorder() }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = ClipboardWatcher.droppableFiles(urls)
+            guard !AppLockController.shared.isLocked, !files.isEmpty, let drop = model.dropFileClips else { return false }
+            Task { _ = await drop(files) }
+            return true
         }
     }
 
@@ -158,6 +175,9 @@ struct LauncherView: View {
         }
         .onChange(of: model.agentAnswer != nil) { _, hasAnswer in
             if hasAnswer { focusedSearchRequest = nil } else { focusSearch() }
+        }
+        .onChange(of: model.savedPanel?.model?.record.id) { _, reader in
+            if reader != nil { focusedSearchRequest = nil } else { focusSearch() }
         }
         .onChange(of: model.draft != nil) { _, hasDraft in
             if !hasDraft { focusSearch() }
@@ -424,7 +444,7 @@ struct LauncherView: View {
         let revealed = !staggered || revealedRequest == model.openRequest
         let fixing = model.fixingSelectionID == item.id ? "Fixing…" : nil
         let failure = model.failedAction?.id == item.id ? model.failedAction?.message : nil
-        return LauncherRow(
+        let row = LauncherRow(
             item: item, store: store, status: fixing ?? (selected ? model.pendingConfirmation?.prompt : nil) ?? failure,
             number: index < LauncherLayout.numberedLimit ? index + 1 : nil,
             shortcut: item.shortcutLabel,
@@ -456,6 +476,16 @@ struct LauncherView: View {
             duration: LauncherLayout.transitionDuration
         ).delay(Double(index) * LauncherLayout.rowStagger), value: revealed)
         .modifier(HistorySourceFade(order: model.historySourceOrder(item.id), reveal: model.historyReveal))
+        return fileDrag(row, for: item)
+    }
+
+    @ViewBuilder
+    private func fileDrag<Row: View>(_ row: Row, for item: LauncherItem) -> some View {
+        if item.canDragFile, !AppLockController.shared.isLocked {
+            row.onDrag { model.dragFileClip(item) }
+        } else {
+            row
+        }
     }
 
     private func rowHint(for item: LauncherItem) -> String? {

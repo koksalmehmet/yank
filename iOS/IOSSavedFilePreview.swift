@@ -16,7 +16,15 @@ struct IOSSavedFilePreview: View {
     var body: some View {
         Group {
             if let shown {
-                QuickLookView(url: shown)
+                if record.kind == .voice {
+                    List {
+                        if let type = record.voiceFileType { SavedAudioPlayer(file: shown, type: type) }
+                        ShareLink(item: shown) { Label("Share audio file", systemImage: "square.and.arrow.up") }
+                        if let transcript = record.voiceTranscript { Text(transcript).textSelection(.enabled) }
+                    }
+                } else {
+                    QuickLookView(url: shown)
+                }
             } else if failed {
                 ContentUnavailableView { Text("Yank couldn’t open this file.") }
             } else {
@@ -45,7 +53,8 @@ struct IOSSavedFilePreview: View {
             let folder = FileManager.default.temporaryDirectory
                 .appendingPathComponent("SavedPreview-\(record.id.uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let copy = folder.appendingPathComponent(Self.safeName(record.fileName))
+            let name = record.kind == .voice ? record.voiceFileName : record.fileName
+            let copy = folder.appendingPathComponent(Self.safeName(name))
             if FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.removeItem(at: copy) }
             try FileManager.default.copyItem(at: source, to: copy)
             shown = copy

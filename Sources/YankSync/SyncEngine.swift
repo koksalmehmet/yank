@@ -424,6 +424,7 @@ public actor SyncEngine {
             try await inventory(info: info, unavailable: &unavailable, result: &result)
         }
         if mode == .normal {
+            try await deleteAbandonedUploads(info: info)
             try await push(info: info, unavailable: unavailable, result: &result)
             var pushAvailable = info.push
             #if DEBUG && os(macOS)

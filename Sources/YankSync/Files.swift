@@ -117,14 +117,33 @@ extension YankSync {
 
     @_spi(SelfTest) public func sealFile(from input: FileHandle, to output: FileHandle, fileID: Data,
                   fileKey: Data) throws(SyncError) -> SyncFileDescriptor {
+        try sealFile(to: output, fileID: fileID, fileKey: fileKey) { count in
+            try readFile(input, count: count)
+        }
+    }
+
+    func sealFile(bytes: Data, to output: FileHandle) throws(SyncError) -> SyncFileDescriptor {
+        var position = bytes.startIndex
+        return try sealFile(to: output, fileID: crypto.randomBytes(count: Wire.idSize),
+                            fileKey: crypto.randomBytes(count: Wire.keySize)) { count in
+            let end = position + min(count, bytes.endIndex - position)
+            let chunk = bytes.subdata(in: position..<end)
+            position = end
+            return chunk
+        }
+    }
+
+    private func sealFile(to output: FileHandle, fileID: Data, fileKey: Data,
+                          read: (Int) throws(SyncError) -> Data) throws(SyncError) -> SyncFileDescriptor {
         guard fileID.count == Wire.idSize, fileKey.count == Wire.keySize else { throw .invalidFileDescriptor }
         var length: UInt64 = 0
         var index: UInt64 = 0
         var hash = try crypto.makeSHA256()
-        var chunk = try readFile(input, count: Self.fileChunkSize)
+        var chunk = try read(Self.fileChunkSize)
         try writeFile(Data([Wire.version]), to: output)
         while true {
-            let nextByte = try readFile(input, count: 1)
+            if Task.isCancelled { throw .cancelled }
+            let nextByte = try read(1)
             let final = nextByte.isEmpty
             let (total, overflow) = length.addingReportingOverflow(UInt64(chunk.count))
             guard !overflow else { throw .invalidLength }
@@ -134,7 +153,7 @@ extension YankSync {
             try writeFile(sealed, to: output)
             index += 1
             if final { break }
-            chunk = try nextByte + readFile(input, count: Self.fileChunkSize - nextByte.count)
+            chunk = try nextByte + read(Self.fileChunkSize - nextByte.count)
         }
         return try SyncFileDescriptor(id: fileID, key: fileKey, length: length, chunks: index, sha256: hash.finalize())
     }

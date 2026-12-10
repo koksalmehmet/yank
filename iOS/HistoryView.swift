@@ -443,11 +443,11 @@ struct HistoryView: View {
         } label: {
             Label("Copy", systemImage: "doc.on.doc")
         }
-        if syncRuntime != nil, item.type == .text {
+        if syncRuntime != nil {
             Button {
                 saveClip(item)
             } label: {
-                Label("Save…", systemImage: "bookmark")
+                Label("Save", systemImage: "bookmark")
             }
         }
         if canShareLink(item) {
@@ -542,12 +542,25 @@ struct HistoryView: View {
     }
 
     private func saveClip(_ item: ClipboardItem) {
+        guard let saved = syncRuntime?.saved, !IOSAppLock.shared.isLocked else { return }
+        let generation = IOSAppLock.shared.lockGeneration
         Task { @MainActor in
-            guard let text = await store.fullText(for: item) else {
-                showCapsule("Clip unavailable", symbol: "exclamationmark.triangle", isError: true)
-                return
+            let saver = IOSPageSaver(store: saved)
+            do {
+                if item.type == .image, let data = await store.imagePNGData(for: item) {
+                    guard !IOSAppLock.shared.isLocked, generation == IOSAppLock.shared.lockGeneration else { return }
+                    try await saver.saveImage(data)
+                } else if let text = await store.fullText(for: item) {
+                    guard !IOSAppLock.shared.isLocked, generation == IOSAppLock.shared.lockGeneration else { return }
+                    try await saver.saveText(text)
+                } else {
+                    throw IOSPageSaveError.unavailable
+                }
+                showCapsule("Saved", symbol: "bookmark")
+            } catch {
+                clipStoreLog.error("Could not save a clip.")
+                showCapsule("Yank couldn’t save this clip.", symbol: "exclamationmark.triangle", isError: true)
             }
-            editor = SavedDraft(content: text)
         }
     }
 

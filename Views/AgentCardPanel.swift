@@ -27,6 +27,7 @@ struct LauncherAgentCardView: View {
     let maxHeight: CGFloat
     let onCopy: (String) -> Void
     let onAskAgain: () -> Void
+    let onReview: (String) -> Void
 
     private static let chartHeight: CGFloat = 180
     private static let footerHeight: CGFloat = 48
@@ -76,8 +77,11 @@ struct LauncherAgentCardView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: Space.md)
-            ForEach(card.actions, id: \.title) { action in
-                Button(action.title) { onCopy(action.copy) }
+            ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
+                switch action.effect {
+                case .copy(let text): Button(action.title) { onCopy(text) }
+                case .review(let request): Button("Review \(action.title)") { onReview(request) }
+                }
             }
             Button(answer.copyTitle) { onCopy(card.plainText) }
             Button("Ask again", action: onAskAgain)

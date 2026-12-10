@@ -3,6 +3,7 @@
 
 import AppKit
 import Observation
+import PDFKit
 import SwiftUI
 
 /// The state of one Saved item open in its panel.
@@ -15,6 +16,7 @@ final class SavedReaderModel {
     private(set) var record: SavedRecord
     var draft: String
     private(set) var summary: String?
+    private(set) var answer: String?
     private(set) var working = false
     private(set) var message: String?
     let page: ReaderText
@@ -40,6 +42,10 @@ final class SavedReaderModel {
     }
 
     var title: String { record.name.isEmpty ? (record.kind?.fallbackTitle ?? "") : record.name }
+    var savedFile: URL? {
+        guard library.store.hasFile(id: record.id, name: .content) else { return nil }
+        return library.store.fileURL(id: record.id, name: .content)
+    }
 
     var canUseOwnProvider: Bool { settings.hasCloudProvider }
 
@@ -156,6 +162,15 @@ final class SavedReaderModel {
         run { [self] ai in summary = try await ai.summarise(readableText, via: route) }
     }
 
+    func ask(_ question: String, via route: LibraryAI.Route) {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        run { [self] ai in
+            let text = try SavedQuestionContext.text(for: record) { library.store.readFile(id: record.id, name: $0) }
+            answer = try await ai.answer(trimmed, about: text, via: route)
+        }
+    }
+
     func suggestGroup(via route: LibraryAI.Route) {
         run { [self] ai in
             let group = try await ai.suggestGroup(for: readableText, via: route)
@@ -193,26 +208,44 @@ final class SavedReaderModel {
 struct SavedReaderView: View {
     @Bindable var model: SavedReaderModel
     let groups: [String]
+    let height: CGFloat
     let openOriginal: () -> Void
+    let exportVoice: () -> Void
     let delete: () -> Void
     let close: () -> Void
+    @State private var asking = false
+    @State private var question = ""
+    @State private var askRoute = LibraryAI.Route.onDevice
+    @FocusState private var editingNote: Bool
 
-    private static let width: CGFloat = 640
-    private static let height: CGFloat = 520
     private static let speakerWidth: CGFloat = 72
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let answer = model.answer {
+                ScrollView { Text(answer).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    .padding(Space.lg)
+                    .frame(maxHeight: height / 2)
+                Divider()
+            }
             content
             Divider()
             footer
         }
-        .frame(width: Self.width, height: Self.height)
+        .frame(height: height)
         .background(Color.yankSurface)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.title)
+        .alert("Ask about this item", isPresented: $asking) {
+            TextField("Question", text: $question)
+            Button("Ask") {
+                model.ask(question, via: askRoute)
+                question = ""
+            }
+            Button("Cancel", role: .cancel) { question = "" }
+        }
     }
 
     private var header: some View {
@@ -248,13 +281,46 @@ struct SavedReaderView: View {
                 .scrollContentBackground(.hidden)
                 .padding(Space.md)
                 .onChange(of: model.draft) { model.noteChanged() }
+                .focused($editingNote)
+                .task {
+                    await Task.yield()
+                    if !Task.isCancelled { editingNote = true }
+                }
                 .accessibilityLabel("Note")
         case .page:
             page
         case .meeting:
             meeting
-        case .file, nil:
+        case .file:
+            if let file = model.savedFile, let document = PDFDocument(url: file) {
+                SavedPDFReader(document: document)
+            } else {
+                ContentUnavailableView("PDF unavailable", systemImage: "doc")
+            }
+        case .voice:
+            voice
+        case nil:
             Spacer()
+        }
+    }
+
+    private var voice: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.lg) {
+                if let file = model.savedFile {
+                    if let type = model.record.voiceFileType {
+                        SavedAudioPlayer(file: file, type: type)
+                    }
+                    Button("Show audio file", action: exportVoice)
+                } else {
+                    Text("Recording not downloaded").foregroundStyle(.secondary)
+                }
+                if let transcript = model.record.voiceTranscript {
+                    Text(transcript).textSelection(.enabled)
+                }
+            }
+            .padding(Space.xl)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -307,10 +373,22 @@ struct SavedReaderView: View {
 
     @ViewBuilder
     private var meeting: some View {
-        if model.showsTranscript, let transcript = model.transcript {
-            transcriptList(transcript)
-        } else {
-            notes
+        VStack(alignment: .leading, spacing: 0) {
+            if model.record.hasAudio {
+                Group {
+                    if let file = model.savedFile {
+                        SavedAudioPlayer(file: file, type: .wav)
+                    } else {
+                        Text("Recording not downloaded").foregroundStyle(.secondary)
+                    }
+                }
+                .padding(Space.lg)
+            }
+            if model.showsTranscript, let transcript = model.transcript {
+                transcriptList(transcript)
+            } else {
+                notes
+            }
         }
     }
 
@@ -378,8 +456,11 @@ struct SavedReaderView: View {
     }
 
     private var idleNote: String {
-        guard model.record.kind == .meeting else { return "Opens where you left off" }
-        return model.notesRoute == .ownProvider ? "Written with your provider" : "Written on this Mac"
+        switch model.record.kind {
+        case .page: return "Opens where you left off"
+        case .meeting: return model.notesRoute == .ownProvider ? "Written with your provider" : "Written on this Mac"
+        default: return ""
+        }
     }
 
     private var footer: some View {
@@ -396,7 +477,7 @@ struct SavedReaderView: View {
                 Button("Copy notes") { model.copyNotes() }.disabled(model.notesText.isEmpty)
                 Button(model.record.summary.isEmpty ? "Write notes" : "Write again") { model.writeNotes(via: .onDevice) }
                     .disabled(model.working || model.transcript == nil)
-            } else {
+            } else if model.record.kind == .note || model.record.kind == .page {
                 if model.record.kind != .note || !model.draft.isEmpty {
                     Button(action: model.toggleReading) {
                         Label(model.isReading ? "Stop reading" : "Read aloud",
@@ -406,12 +487,26 @@ struct SavedReaderView: View {
                 Button("Summarise") { model.summarise(via: .onDevice) }.disabled(model.working)
             }
             Menu {
+                if model.record.kind != .file {
+                    Button("Ask about this item") {
+                        askRoute = .onDevice
+                        asking = true
+                    }
+                    .disabled(model.working)
+                    if model.canUseOwnProvider {
+                        Button("Ask with your provider") {
+                            askRoute = .ownProvider
+                            asking = true
+                        }
+                        .disabled(model.working)
+                    }
+                }
                 if model.canUseOwnProvider, model.record.kind == .meeting {
                     Button("Write notes with your provider") { model.writeNotes(via: .ownProvider) }
-                } else if model.canUseOwnProvider {
+                } else if model.canUseOwnProvider, model.record.kind == .note || model.record.kind == .page {
                     Button("Summarise with your provider") { model.summarise(via: .ownProvider) }
                 }
-                if model.record.kind != .meeting {
+                if model.record.kind == .note || model.record.kind == .page {
                     Button("Suggest a group") { model.suggestGroup(via: .onDevice) }
                 }
                 Menu("Move to group") {
@@ -430,5 +525,20 @@ struct SavedReaderView: View {
         }
         .padding(.horizontal, Space.lg)
         .frame(height: 48)
+    }
+}
+
+private struct SavedPDFReader: NSViewRepresentable {
+    let document: PDFDocument
+
+    func makeNSView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        return view
+    }
+
+    func updateNSView(_ view: PDFView, context: Context) {
+        if view.document !== document { view.document = document }
     }
 }

@@ -45,6 +45,7 @@ enum YankCommandID: String, Sendable {
     case openURL
     case save
     case note
+    case voiceMemo
     case dictate
     case pasteLastDictation
     case readAloud
@@ -732,6 +733,14 @@ enum YankCommandCatalog {
             launcher: YankCommand.Row(provider: yankProvider, name: "note", kind: .yank)
         ),
         .init(
+            .voiceMemo,
+            "Record voice memo",
+            "mic",
+            keywords: ["voice", "memo", "record"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: YankCommandID.voiceMemo.rawValue, kind: .yank)
+        ),
+        .init(
             .dictate,
             "Dictate",
             "mic",
@@ -745,6 +754,7 @@ enum YankCommandCatalog {
             "text.insert",
             keywords: ["dictation", "paste", "again", "last", "voice"],
             tool: .launcher,
+            shortcut: .fixed("⌃⌥V"),
             launcher: YankCommand.Row(provider: yankProvider, name: "pasteLastDictation", kind: .yank)
         ),
         .init(

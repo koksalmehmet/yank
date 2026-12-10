@@ -27,6 +27,7 @@ public struct SyncServerInfo: Decodable, Equatable, Sendable {
     public let maxFileBytes: UInt64
     public let maxWaitSeconds: Int
     public let push: Bool
+    public let resumableUpload: Bool?
     /// The address of the web client for this server, when its owner set one.
     public let web: String?
     /// What this server can do beyond the base protocol, such as `pairing-2`, `devices` and `enrol-invites`.
@@ -384,6 +385,99 @@ public struct SyncServerClient: Sendable {
         try SyncHTTPStatus.reject(response, expecting: [200, 201])
     }
 
+    func uploadFile(_ account: AccountKeys, id: Data, from file: URL,
+                    info: SyncServerInfo) async throws(SyncHTTPError) {
+        guard info.resumableUpload == true else {
+            try await putFile(account, id: id, from: file)
+            return
+        }
+        let length: UInt64
+        do {
+            let input = try FileHandle(forReadingFrom: file)
+            length = try input.seekToEnd()
+            try input.close()
+        } catch { throw .fileIO }
+        guard length <= info.maxFileBytes else { throw .tooLarge }
+
+        let path = try filePath(id) + "/upload"
+        let registration = try encode(UploadLength(length: length))
+        func resume() async throws(SyncHTTPError) -> UploadProgress {
+            let response = try await sendRaw("POST", path, account: account,
+                                             headers: ["Content-Type": "application/json"], body: registration)
+            if response.status == 409 { throw .exists }
+            try SyncHTTPStatus.reject(response, expecting: [200])
+            let progress = try decode(UploadProgress.self, response.body)
+            try progress.validate(length: length)
+            return progress
+        }
+
+        var progress = try await resume()
+        var retries = 0
+        while !progress.done {
+            guard !Task.isCancelled else { throw .cancelled }
+            let batch = UploadProgress.batchBytes + (progress.offset == 0 ? UploadProgress.versionBytes : 0)
+            let end = progress.offset + min(length - progress.offset, batch)
+            let bytes: Data
+            do {
+                let input = try FileHandle(forReadingFrom: file)
+                try input.seek(toOffset: progress.offset)
+                let count = Int(end - progress.offset)
+                guard let data = try input.read(upToCount: count), data.count == count else { throw SyncHTTPError.fileIO }
+                try input.close()
+                bytes = data
+            } catch { throw .fileIO }
+
+            do throws(SyncHTTPError) {
+                let response = try await sendRaw("PATCH", path, account: account,
+                                                 headers: ["Content-Type": "application/octet-stream",
+                                                           "Content-Length": String(bytes.count),
+                                                           "Yank-Upload-Offset": String(progress.offset)], body: bytes)
+                if response.status == 409 { throw SyncHTTPError.exists }
+                try SyncHTTPStatus.reject(response, expecting: [end == length ? 201 : 200])
+                let next = try decode(UploadProgress.self, response.body)
+                try next.validate(length: length)
+                guard next.offset == end else { throw SyncHTTPError.invalidResponse }
+                progress = next
+                retries = 0
+            } catch {
+                switch error {
+                case .network, .unreachable, .exists, .internalServer, .badGateway, .invalidResponse:
+                    guard retries < UploadProgress.retryLimit else { throw error }
+                    retries += 1
+                    progress = try await resume()
+                default:
+                    throw error
+                }
+            }
+        }
+    }
+
+    func deleteFileUpload(_ account: AccountKeys, id: Data) async throws(SyncHTTPError) {
+        _ = try await send("DELETE", filePath(id) + "/upload", account: account, expecting: [204])
+    }
+
+    private struct UploadLength: Encodable {
+        let length: UInt64
+    }
+
+    private struct UploadProgress: Decodable {
+        static let versionBytes: UInt64 = 1
+        static let sealedChunkBytes = UInt64(YankSync.fileChunkSize + Wire.tagSize)
+        static let maxPatchBytes: UInt64 = 4 << 20
+        static let batchBytes = (maxPatchBytes - versionBytes) / sealedChunkBytes * sealedChunkBytes
+        static let retryLimit = 2
+
+        let offset: UInt64
+        let done: Bool
+
+        func validate(length: UInt64) throws(SyncHTTPError) {
+            guard offset <= length, done == (offset == length),
+                  done || offset == 0 ||
+                    (offset > Self.versionBytes && (offset - Self.versionBytes).isMultiple(of: Self.sealedChunkBytes))
+            else { throw .invalidResponse }
+        }
+    }
+
     public func getFile(_ account: AccountKeys, id: Data, to file: URL,
                         range: SyncFileRange? = nil) async throws(SyncHTTPError) {
         let headers = range.map { ["Range": $0.header] } ?? [:]
@@ -607,7 +701,7 @@ enum SyncHTTPStatus {
         case (409, "rekey-required"): throw .rekeyRequired
         case (412, "conflict"):
             throw .conflict(current: try decode(ConflictBody.self, response.body).record)
-        case (413, "too-large"): throw .tooLarge
+        case (413, "too-large"), (413, "file-too-large"): throw .tooLarge
         case (413, "quota-exceeded"): throw .quotaExceeded
         case (416, "bad-request"): throw .rangeNotSatisfiable
         case (429, _): throw .rateLimited(retryAfter: response.header("Retry-After").flatMap(UInt64.init))

@@ -23,7 +23,11 @@ enum SavedRowWords {
             guard let started = record.startedAt else { return "meeting" }
             guard let ended = record.endedAt else { return "meeting · \(started.formatted(abbreviatedDay))" }
             let minutes = max(1, Int(ended.timeIntervalSince(started) / 60))
-            return "meeting · \(minutes) min"
+            return "meeting · \(minutes) min" + (record.hasAudio && filesStayLocal ? " · Kept on this device" : "")
+        case .voice:
+            let duration = Duration.milliseconds(record.durationMs ?? 0).formatted(.time(pattern: .minuteSecond))
+            if filesStayLocal { return "voice · \(duration) · Kept on this device" }
+            return fileIsHere ? "voice · \(duration)" : "voice · \(duration) · Not downloaded"
         case .file:
             var parts: [String] = []
             if let size = record.size {

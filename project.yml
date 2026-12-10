@@ -147,6 +147,9 @@ targets:
       - Shared/ClipShareCore.swift
       - Shared/ReaderText.swift
       - Shared/SavedRowWords.swift
+      - Shared/SavedAudioPlayer.swift
+      - Shared/SavedVoiceMemo.swift
+      - Shared/SavedQuestionContext.swift
       - Shared/MeetingTodoLine.swift
       - Shared/SpeechAudio.swift
       - Shared/SpeechEngine.swift
@@ -206,6 +209,7 @@ targets:
       - iOS/IOSDictationSession.swift
       - iOS/IOSDigestSettings.swift
       - iOS/IOSLibraryAI.swift
+      - iOS/IOSAskSavedView.swift
       - iOS/IOSMeetingCalendar.swift
       - iOS/IOSMeetingRecorder.swift
       - iOS/IOSMeetingViews.swift
@@ -370,6 +374,8 @@ targets:
       - iOS/IOSSavedInbox.swift
       - iOS/ShareConfirmationView.swift
       - iOS/ShareViewController.swift
+      - Shared/ReaderText.swift
+      - iOS/IOSReadAloud.swift
       - path: Privacy/Extensions/PrivacyInfo.xcprivacy
     dependencies:
       - sdk: AppIntents.framework

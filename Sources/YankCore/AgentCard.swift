@@ -6,8 +6,13 @@ import Foundation
 /// An answer from the person's own agent, as a card. The shape is `docs/AGENT-CARDS.md`.
 public struct AgentCard: Equatable, Sendable {
     public struct Action: Equatable, Sendable {
+        public enum Effect: Equatable, Sendable {
+            case copy(String)
+            case review(String)
+        }
+
         public let title: String
-        public let copy: String
+        public let effect: Effect
     }
 
     public struct Item: Equatable, Sendable {
@@ -31,6 +36,7 @@ public struct AgentCard: Equatable, Sendable {
     public static let maxFooter = 120
     public static let maxActions = 3
     public static let maxActionTitle = 32
+    private static let maxReviewRequest = 512
     public static let maxColumns = 6
     public static let maxRows = 50
     public static let maxItems = 50
@@ -111,10 +117,17 @@ public struct AgentCard: Equatable, Sendable {
     private static func actions(_ value: Any?) -> [Action] {
         guard let list = value as? [[String: Any]] else { return [] }
         return list.prefix(maxActions).compactMap { entry in
-            guard let title = string(entry["title"], limit: maxActionTitle), let copy = entry["copy"] as? String else {
-                return nil
+            guard let title = string(entry["title"], limit: maxActionTitle) else { return nil }
+            if let copy = entry["copy"] as? String {
+                return Action(title: title, effect: .copy(copy))
             }
-            return Action(title: title, copy: copy)
+            if let request = entry["review"] as? String {
+                let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, text.count <= maxReviewRequest {
+                    return Action(title: title, effect: .review(text))
+                }
+            }
+            return nil
         }
     }
 

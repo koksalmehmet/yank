@@ -24,7 +24,6 @@ enum IOSPageSaveError: Error, Equatable {
 struct IOSPageSaver {
     let store: IOSSavedStore
 
-    private static let maxAddressCharacters = 2_048
     private static let maxPageBytes: UInt64 = 8 * 1_024 * 1_024
     private static let maxFileBytes: UInt64 = 256 * 1_024 * 1_024
     private static let timeout: TimeInterval = 30
@@ -32,15 +31,26 @@ struct IOSPageSaver {
 
     /// The address as it is kept: web scheme and host in lower case, no fragment. Nil when it is not a web address.
     static func normalized(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.scalarCount <= maxAddressCharacters, var parts = URLComponents(string: trimmed),
-              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = parts.host?.lowercased(), !host.isEmpty else { return nil }
-        parts.scheme = scheme
-        parts.host = host
-        parts.fragment = nil
-        guard let result = parts.string, result.scalarCount <= maxAddressCharacters else { return nil }
-        return result
+        SavedRecord.normalizedWebAddress(text)
+    }
+
+    func saveText(_ text: String) async throws {
+        if let address = Self.normalized(text) {
+            do {
+                try await save(address: address)
+            } catch .unreachable {
+                _ = try keepAddressOnly(address)
+            }
+        } else {
+            _ = try saveNote(text)
+        }
+    }
+
+    func saveImage(_ data: Data) async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try data.write(to: file, options: .completeFileProtectionUntilFirstUserAuthentication)
+        defer { remove(file) }
+        _ = try await store.addFile(at: file, fileName: "Image.png", mimeType: "image/png", origin: "save")
     }
 
     /// Saves the page at `text`, or updates the record a saved copy of it already has.
@@ -127,10 +137,7 @@ struct IOSPageSaver {
             }
         case .note:
             let text = try String(contentsOf: inbox.payloadURL(for: entry), encoding: .utf8)
-            try store.loadIfNeeded()
-            try store.save(.note(text: text.prefix(utf8Bytes: SavedRecord.maxNoteBytes), now: IOSSavedStore.now(),
-                                 deviceOrigin: DeviceIdentity.current, deviceName: IOSDeviceWords.name))
-            return .imported
+            return try saveNote(text) ? .imported : .dropped
         case .file:
             _ = try await store.addFile(
                 at: inbox.payloadURL(for: entry), fileName: entry.fileName ?? "File",
@@ -138,6 +145,15 @@ struct IOSPageSaver {
             )
             return .imported
         }
+    }
+
+    private func saveNote(_ text: String) throws -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(utf8Bytes: SavedRecord.maxNoteBytes)
+        try store.loadIfNeeded()
+        guard !trimmed.isEmpty, !store.records.contains(where: { $0.kind == .note && $0.text == trimmed }) else { return false }
+        try store.save(.note(text: trimmed, now: IOSSavedStore.now(), deviceOrigin: DeviceIdentity.current,
+                             deviceName: IOSDeviceWords.name))
+        return true
     }
 
     /// Keeps a page that could not be fetched as its address alone. Returns false when it is already saved.

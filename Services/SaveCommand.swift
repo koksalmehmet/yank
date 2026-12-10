@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import AppKit
+@preconcurrency import ApplicationServices
 
 /// The Save command: keeps what the person is looking at in the front app. A selection wins over a page, and a page
 /// wins over the files selected in Finder.
@@ -14,6 +15,7 @@ final class SaveCommand {
     }
 
     private static let maxNodes = 400
+    private static let pointerParentLimit = 6
     private static let keyOrigin = "save"
     private static let webAddressPrefixes = ["https://", "http://"]
 
@@ -42,7 +44,7 @@ final class SaveCommand {
                 return
             }
             switch source {
-            case let .selection(text): report([try library.saveNote(text)])
+            case let .selection(text): report([try await library.saveText(text)])
             case let .page(address): report([try await library.savePage(address)])
             case let .files(urls):
                 var outcomes: [SavedLibrary.Result] = []
@@ -74,8 +76,27 @@ final class SaveCommand {
         guard let app else { return nil }
         if let address = pageAddress(in: app) { return .page(address) }
         if app.bundleIdentifier == "com.apple.finder" {
+            if let file = fileUnderPointer(in: app) { return .files([file]) }
             let urls = try await finder.files()
             if !urls.isEmpty { return .files(urls) }
+        }
+        return nil
+    }
+
+    private func fileUnderPointer(in app: NSRunningApplication) -> URL? {
+        guard AXIsProcessTrusted(), let pointer = CGEvent(source: nil)?.location else { return nil }
+        var hit: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(pointer.x), Float(pointer.y), &hit)
+        guard status == .success else { return nil }
+        for _ in 0..<Self.pointerParentLimit {
+            guard let element = hit else { return nil }
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(element, &pid) == .success, pid == app.processIdentifier else { return nil }
+            let url = AccessibilityAttributes.urlAttribute(element, kAXURLAttribute as CFString) ??
+                AccessibilityAttributes.stringAttribute(element, kAXURLAttribute as CFString).flatMap(URL.init(string:))
+            if let url, url.isFileURL, let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
+               values.isRegularFile == true { return url }
+            hit = AccessibilityAttributes.elementAttribute(element, kAXParentAttribute as CFString)
         }
         return nil
     }

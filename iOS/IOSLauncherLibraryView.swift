@@ -25,6 +25,8 @@ struct SavedListView: View {
     @State private var deletion: Deletion?
     @State private var loadFailed = false
     @State private var digest: IOSDailyDigest?
+    @State private var showsVoiceMemo = false
+    @State private var asksSaved = false
     @AppStorage("yank.digestHiddenDay") private var digestHiddenDay = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
@@ -54,10 +56,22 @@ struct SavedListView: View {
     }
 
     private var sections: [SavedSection] {
-        SavedSection.sections(
+        let records = saved.isReady ? saved.records : []
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = trimmed.isEmpty ? [] : records.compactMap { record -> UUID? in
+            guard record.kind == .meeting, record.hasTranscript,
+                  let data = saved.readFile(id: record.id, name: .transcript) else { return nil }
+            do {
+                let text = try SavedQuestionContext.transcript(data, record: record)
+                return text.localizedCaseInsensitiveContains(trimmed) ? record.id : nil
+            } catch {
+                clipStoreLog.error("Could not search a meeting transcript.")
+                return nil
+            }
+        }
+        return SavedSection.sections(
             items: library.isReady ? library.libraryForSync.savedItems : [],
-            records: saved.isReady ? saved.records : [],
-            query: query
+            records: records, query: query, transcriptMatches: Set(matches)
         )
     }
 
@@ -74,7 +88,7 @@ struct SavedListView: View {
                 } actions: {
                     Button("Try again", action: load)
                 }
-            } else if shown.isEmpty {
+            } else if shown.isEmpty && (digest?.isEmpty != false || !query.isEmpty || digestHiddenDay == Self.today) {
                 if query.isEmpty {
                     ContentUnavailableView { Text("Save a clip. It shows up here.") }
                 } else {
@@ -83,7 +97,8 @@ struct SavedListView: View {
             } else {
                 List {
                     if query.isEmpty, let digest, !digest.isEmpty, digestHiddenDay != Self.today {
-                        IOSDigestCard(digest: digest) { digestHiddenDay = Self.today }
+                        IOSDigestCard(digest: digest, hide: { digestHiddenDay = Self.today },
+                                      open: { open(.record($0)) }, dismiss: dismissReminder)
                             .listRowInsets(EdgeInsets(top: Space.lg, leading: Space.xl, bottom: Space.lg, trailing: Space.xl))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
@@ -120,6 +135,27 @@ struct SavedListView: View {
         .sheet(item: $presented) { destination in
             NavigationStack { destinationView(destination) }
         }
+        .sheet(isPresented: $showsVoiceMemo) {
+            SavedVoiceMemo(deviceName: IOSDeviceWords.name, transcribe: transcribeVoice, save: { file, record in
+                try saved.receiveSavedFile(at: file, id: record.id, name: .content)
+                try saved.save(record)
+            })
+        }
+        .sheet(isPresented: $asksSaved) {
+            NavigationStack { IOSAskSavedView(store: saved, meetingsOnly: false) }
+        }
+        .safeAreaInset(edge: .bottom, alignment: .trailing) {
+            HStack(spacing: Space.md) {
+                if IOSLibraryAI.isAvailable {
+                    Button("Ask Saved") { asksSaved = true }
+                }
+                Button { showsVoiceMemo = true } label: { Label("Record voice memo", systemImage: "mic") }
+            }
+            .buttonStyle(.bordered)
+            .padding(.horizontal, Space.xl)
+            .padding(.bottom, Space.md)
+            .disabled(loadFailed)
+        }
         .sheet(item: $grouping) { entry in
             NavigationStack {
                 SavedGroupPicker(groups: groups, current: entry.group) { setGroup($0, for: entry) }
@@ -133,6 +169,9 @@ struct SavedListView: View {
         }
         .task { load() }
         .task(id: saved.savedForSync) { refreshDigest() }
+        .onChange(of: notices.noticesForSync) { refreshDigest() }
+        .onChange(of: history.items.first?.id) { refreshDigest() }
+        .onChange(of: settings.syncedFields.digest) { refreshDigest() }
         .task(id: deletion?.id) {
             guard let deleted = deletion?.id else { return }
             do {
@@ -147,8 +186,18 @@ struct SavedListView: View {
         }
     }
 
+    private func transcribeVoice(_ file: URL) async throws -> String? {
+        let models = IOSSpeechModels.store.installed().filter(\.transcribes)
+        let fields = settings.syncedFields
+        guard let model = models.first(where: { $0.id == fields.speechModel }) ?? models.first else { return nil }
+        let engine = SpeechEngine(store: IOSSpeechModels.store)
+        return try await engine.transcribe(fileAt: file, model: model.id,
+                                           language: IOSSpeechSettings.languageHint(fields.speechLanguage, forModel: model.id),
+                                           vocabulary: fields.vocabulary ?? []).text
+    }
+
     private static var today: Int {
-        Int(Date().timeIntervalSince1970 / IOSDailyDigest.secondsPerDay)
+        Int(Calendar.current.startOfDay(for: .now).timeIntervalSince1970)
     }
 
     /// The morning card, built from what is saved now. It shows here as well as in the notification.
@@ -164,7 +213,22 @@ struct SavedListView: View {
             digest = nil
             return
         }
-        digest = IOSDailyDigest.build(records: saved.savedForSync, notices: notices.noticesForSync, now: Date())
+        let now = Date()
+        let time = Calendar.current.dateComponents([.hour, .minute], from: now)
+        guard (time.hour ?? 0) * 60 + (time.minute ?? 0) >= settings.syncedFields.digest.minutes else {
+            digest = nil
+            return
+        }
+        digest = IOSDailyDigest.build(records: saved.savedForSync, notices: notices.noticesForSync,
+                                      clips: history.items, now: now)
+    }
+
+    private func dismissReminder(_ record: SavedRecord) {
+        do {
+            try saved.update(id: record.id) { item, now in item.markDismissed(now: now) }
+        } catch {
+            announce("Yank couldn’t dismiss this reminder.", true)
+        }
     }
 
     @ViewBuilder private func destinationView(_ destination: Presented) -> some View {
@@ -210,7 +274,7 @@ struct SavedListView: View {
             return item.keyword
         case .record(let record):
             // The disk is asked only for the one row that shows whether its file is here.
-            let asksDisk = record.kind == .file && !filesStayLocal
+            let asksDisk = (record.kind == .file || record.kind == .voice) && !filesStayLocal
             return SavedRowWords.detail(
                 for: record, filesStayLocal: filesStayLocal,
                 fileIsHere: !asksDisk || saved.hasFile(id: record.id, name: .content)
@@ -236,15 +300,21 @@ struct SavedListView: View {
         case .item(let item):
             open(item)
         case .record(let record):
+            if (record.kind == .file || record.kind == .voice), !saved.hasFile(id: record.id, name: .content) {
+                announce("This file isn’t on this phone yet.", true)
+                return
+            }
+            if record.opened == nil {
+                do {
+                    try saved.update(id: record.id) { item, now in item.markOpened(now: now) }
+                } catch {
+                    clipStoreLog.error("Could not mark a Saved item as opened.")
+                }
+            }
             switch record.kind {
             case .note: presented = .note(record.id)
             case .page: presented = .page(record.id)
-            case .file:
-                guard saved.hasFile(id: record.id, name: .content) else {
-                    announce("This file isn’t on this phone yet.", true)
-                    return
-                }
-                presented = .file(record.id)
+            case .file, .voice: presented = .file(record.id)
             case .meeting: presented = .meeting(record.id)
             case nil: break
             }

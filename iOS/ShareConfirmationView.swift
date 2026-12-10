@@ -51,6 +51,8 @@ struct ShareConfirmationView: View {
     let outcome: Outcome
     var onUndo: (() -> Void)?
     var onDone: (() -> Void)?
+    var reader: IOSReadAloud?
+    var onRead: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
@@ -150,6 +152,10 @@ struct ShareConfirmationView: View {
         HStack(spacing: Self.buttonSpacing) {
             if case .saved = outcome, let onUndo {
                 Button("Undo", action: onUndo)
+                    .buttonStyle(YankButtonStyle(expands: true))
+            }
+            if let onRead, let reader {
+                Button(reader.state == .speaking ? "Stop reading" : "Read aloud", action: onRead)
                     .buttonStyle(YankButtonStyle(expands: true))
             }
             Button("Done") { onDone?() }

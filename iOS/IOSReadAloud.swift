@@ -4,6 +4,7 @@
 import AVFoundation
 import NaturalLanguage
 import Observation
+import OSLog
 
 /// Reads a saved page aloud with the system voice, one sentence at a time, and reports the sentence it has
 /// reached so the page can keep the place you stopped.
@@ -17,6 +18,7 @@ final class IOSReadAloud: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private static let reportEvery = 8
+    private static let log = Logger(subsystem: "com.thepatientzero.yank", category: "read-aloud")
 
     private(set) var state: State = .idle
     /// The sentence being spoken, or the one reading will start from.
@@ -47,7 +49,7 @@ final class IOSReadAloud: NSObject, AVSpeechSynthesizerDelegate {
                 try session.setActive(true)
                 ownsSession = true
             } catch {
-                clipStoreLog.error("Could not start the audio session for reading aloud.")
+                Self.log.error("Could not start the audio session for reading aloud.")
                 return
             }
         }
@@ -93,7 +95,7 @@ final class IOSReadAloud: NSObject, AVSpeechSynthesizerDelegate {
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
-            clipStoreLog.error("Could not release the audio session after reading aloud.")
+            Self.log.error("Could not release the audio session after reading aloud.")
         }
     }
 

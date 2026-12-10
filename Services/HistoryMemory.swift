@@ -323,14 +323,6 @@ final class HistoryMemory: HistoryMemorySyncStore {
         }
     }
 
-    /// The candidate whose text is closest in meaning to `text`, when it is at least `minimum` alike. Nothing is
-    /// stored: the candidates' vectors are kept in memory while Yank runs.
-    func closest(to text: String, among candidates: [RelatedCandidate], minimum: Float) async -> RelatedCandidate? {
-        guard let index else { return nil }
-        let found = await index.closest(to: text, among: candidates, minimum: minimum)
-        return candidates.first { $0.id == found }
-    }
-
     func closestSources(to question: String, in store: ClipboardStore) async -> [HistoryMemorySource] {
         guard let settings, settings.askYourHistory else { return [] }
         let scores = await index?.scores(for: question) ?? [:]
@@ -600,13 +592,6 @@ final class HistoryMemory: HistoryMemorySyncStore {
     }
 }
 
-/// A piece of text to compare a copy with. `stamp` changes when the text does.
-struct RelatedCandidate: Sendable {
-    let id: UUID
-    let stamp: Int
-    let text: String
-}
-
 private actor HistoryMemoryIndex {
     struct Embedded: Sendable {
         let model: String
@@ -715,26 +700,6 @@ private actor HistoryMemoryIndex {
             return Embedded(model: "sentence:\(sentenceLanguage.rawValue)", vector: vector)
         }
         return nil
-    }
-
-    private var relatedVectors: [UUID: (stamp: Int, embedded: Embedded)] = [:]
-
-    func closest(to text: String, among candidates: [RelatedCandidate], minimum: Float) async -> UUID? {
-        guard let query = await embed(text) else { return nil }
-        var best: (id: UUID, score: Float)?
-        for candidate in candidates {
-            guard !Task.isCancelled else { return nil }
-            if relatedVectors[candidate.id]?.stamp != candidate.stamp {
-                guard let embedded = await embed(candidate.text) else { continue }
-                relatedVectors[candidate.id] = (candidate.stamp, embedded)
-            }
-            guard let known = relatedVectors[candidate.id]?.embedded, known.model == query.model,
-                  let score = Self.dot(query.vector, known.vector), score >= minimum, score > (best?.score ?? 0)
-            else { continue }
-            best = (candidate.id, score)
-        }
-        relatedVectors = relatedVectors.filter { entry in candidates.contains { $0.id == entry.key } }
-        return best?.id
     }
 
     func scores(for question: String) async -> [UUID: Float] {

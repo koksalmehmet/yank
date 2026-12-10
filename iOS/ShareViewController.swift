@@ -80,6 +80,7 @@ final class ShareViewController: UIViewController {
     private var dismissalContinuation: CheckedContinuation<Void, Never>?
     private var didDismiss = false
     private var automaticDismissal: Task<Void, Never>?
+    private let reader = IOSReadAloud()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -141,10 +142,15 @@ final class ShareViewController: UIViewController {
             IOSMotion.successFeedback()
             let excerpt = savedCount == 1 ? lastExcerpt : "\(savedCount) items"
             let outcome = ShareConfirmationView.Outcome.saved(excerpt: excerpt)
+            let selectedText: String? = if slots.count == 1, case let .text(text)? = slots.first { text } else { nil }
+            let onRead: (() -> Void)? = selectedText.map { text in
+                { [weak self] in self?.readSelection(text) }
+            }
             present(
                 outcome,
                 onUndo: { [weak self] in self?.undo(savedEntries, in: appGroup) },
-                onDone: { [weak self] in self?.finishDismissal() }
+                onDone: { [weak self] in self?.finishDismissal() },
+                onRead: onRead
             )
             postAccessibilityAnnouncement(for: outcome)
             scheduleAutomaticDismissal()
@@ -235,9 +241,19 @@ final class ShareViewController: UIViewController {
     }
 
     private func finishDismissal() {
+        reader.stop()
         didDismiss = true
         dismissalContinuation?.resume()
         dismissalContinuation = nil
+    }
+
+    private func readSelection(_ text: String) {
+        automaticDismissal?.cancel()
+        if reader.state == .speaking {
+            reader.stop()
+        } else {
+            reader.play(ReaderText(text).sentences, from: 0) { _ in }
+        }
     }
 
     private func skipSummary(failures: [(position: Int, error: Error)], notTried: [Int]) -> String {
@@ -472,14 +488,17 @@ final class ShareViewController: UIViewController {
     private func present(
         _ outcome: ShareConfirmationView.Outcome,
         onUndo: (() -> Void)? = nil,
-        onDone: (() -> Void)? = nil
+        onDone: (() -> Void)? = nil,
+        onRead: (() -> Void)? = nil
     ) {
         if let previous = hostingController {
             previous.willMove(toParent: nil)
             previous.view.removeFromSuperview()
             previous.removeFromParent()
         }
-        let host = UIHostingController(rootView: ShareConfirmationView(outcome: outcome, onUndo: onUndo, onDone: onDone))
+        let host = UIHostingController(rootView: ShareConfirmationView(
+            outcome: outcome, onUndo: onUndo, onDone: onDone, reader: reader, onRead: onRead
+        ))
         hostingController = host
         host.view.backgroundColor = .clear
         addChild(host)

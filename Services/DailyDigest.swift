@@ -8,11 +8,13 @@ import Foundation
 nonisolated enum DailyDigest {
     static let provider = "digest"
     static let heading = "This morning"
+    static let dismiss = LauncherCommand.Action(id: "dismissSavedReminder", title: "Dismiss")
 
     /// What a digest row points at.
     enum Target: Equatable {
         case agentRun(UUID)
         case meeting(UUID)
+        case saved(UUID)
     }
 
     private static let lastDay: TimeInterval = 24 * 60 * 60
@@ -20,12 +22,14 @@ nonisolated enum DailyDigest {
     private static let maxMeetings = 3
     private static let agentPrefix = "agent:"
     private static let meetingPrefix = "meeting:"
+    private static let savedPrefix = "saved:"
     private static let ownerYou = "you"
 
     static func target(of id: LauncherCommand.ID) -> Target? {
         guard id.provider == provider else { return nil }
         if id.name.hasPrefix(agentPrefix) { return UUID(uuidString: String(id.name.dropFirst(agentPrefix.count))).map(Target.agentRun) }
         if id.name.hasPrefix(meetingPrefix) { return UUID(uuidString: String(id.name.dropFirst(meetingPrefix.count))).map(Target.meeting) }
+        if id.name.hasPrefix(savedPrefix) { return UUID(uuidString: String(id.name.dropFirst(savedPrefix.count))).map(Target.saved) }
         return nil
     }
 
@@ -37,9 +41,18 @@ nonisolated enum DailyDigest {
     }
 
     /// The rows, in the order they are shown: agent runs, newest first, then meetings.
-    static func items(setting: DigestSetting, now: Date, notices: [NoticeEntry], records: [SavedRecord]) -> [LauncherItem] {
+    static func items(setting: DigestSetting, now: Date, notices: [NoticeEntry], records: [SavedRecord],
+                      resurfaced: [SavedResurfacing.Entry]) -> [LauncherItem] {
         guard isDue(setting, now: now) else { return [] }
-        return agentRows(from: notices, now: now) + meetingRows(from: records)
+        let saved = resurfaced.map { entry in
+            let command = LauncherCommand(
+                id: .init(provider: provider, name: savedPrefix + entry.id.uuidString),
+                title: entry.record.name, subtitle: entry.related ? "Related" : nil,
+                keywords: [], defaultAction: .open, otherActions: [dismiss]
+            )
+            return LauncherItem(command: command, icon: .symbol(entry.record.kind?.symbol ?? "bookmark"))
+        }
+        return agentRows(from: notices, now: now) + meetingRows(from: records) + saved
     }
 
     private static func agentRows(from entries: [NoticeEntry], now: Date) -> [LauncherItem] {
