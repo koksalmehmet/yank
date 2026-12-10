@@ -211,6 +211,7 @@ class SyncEngine(
     private val noticeDao = database.noticeDao()
     private val savedSync = SavedCollectionSync(this, database, http, SavedFileStore(context.filesDir))
     private val noticesSync = NoticesCollectionSync(this, database, http)
+    private val lan = LanTypeOn(context)
     private val syncMutex = Mutex()
     private val pairingMutex = Mutex()
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1062,33 +1063,37 @@ class SyncEngine(
         runCatching { runSyncUnlocked() }
     }
 
+    fun startLanBrowse() = lan.acquire()
+
+    fun stopLanBrowse() = lan.release()
+
     /**
-     * Sends [text] to be typed on the computer [deviceIdHex]: a notice that goes with the next sync and runs out after five
-     * minutes. False when sync is off.
+     * Sends [text] to be typed on the computer [deviceIdHex]. When the computer is on the local network and takes it there, that
+     * is all. Otherwise it is a notice that goes with the next sync and runs out after five minutes, with the same id either
+     * way. False when sync is off.
      */
     suspend fun sendTypedText(deviceIdHex: String, text: String): Boolean {
         val config = vault.loadConfig() ?: return false
         val now = System.currentTimeMillis()
-        noticesSync.create(
-            config,
-            NoticeEntity(
-                id = SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH)),
-                syncAccountId = config.accountIdHex,
-                deletedAtMs = null,
-                type = NoticeEntity.TYPE_TYPED_TEXT,
-                fromDevice = config.deviceIdHex,
-                toDevice = deviceIdHex,
-                createdAtMs = now,
-                expiresAtMs = now + NoticeEntity.TYPED_TEXT_LIFETIME_MS,
-                title = null,
-                body = null,
-                text = text.takeCharacters(NoticeEntity.MAX_TEXT),
-                detailJson = null,
-                syncPosition = 0L,
-                dirty = true,
-                shown = true,
-            ),
+        val notice = NoticeEntity(
+            id = SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH)),
+            syncAccountId = config.accountIdHex,
+            deletedAtMs = null,
+            type = NoticeEntity.TYPE_TYPED_TEXT,
+            fromDevice = config.deviceIdHex,
+            toDevice = deviceIdHex,
+            createdAtMs = now,
+            expiresAtMs = now + NoticeEntity.TYPED_TEXT_LIFETIME_MS,
+            title = null,
+            body = null,
+            text = text.takeCharacters(NoticeEntity.MAX_TEXT),
+            detailJson = null,
+            syncPosition = 0L,
+            dirty = true,
+            shown = true,
         )
+        if (lan.send(config, deviceIdHex, notice.id) { noticesSync.seal(config, notice) }) return true
+        noticesSync.create(config, notice)
         requestBackgroundSync()
         return true
     }

@@ -184,6 +184,7 @@ class YankInputMethodService :
 
     /** The computer dictated words go to, by device id; null types on this phone. */
     private var dictationDestinationId by mutableStateOf<String?>(null)
+    private var lanBrowsing = false
 
     @Volatile
     private var lexicon: TypingLexicon? = null
@@ -443,6 +444,7 @@ class YankInputMethodService :
         editorSessionGeneration += 1
         cancelPendingInsert()
         typing.start(editorInfo)
+        startLanBrowse()
         typingVisible = true
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
@@ -472,6 +474,7 @@ class YankInputMethodService :
         editorSessionGeneration += 1
         cancelPendingInsert()
         dictation.cancel()
+        stopLanBrowse()
         typing.finish()
         app.appLockManager.onKeyboardHidden()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -484,7 +487,20 @@ class YankInputMethodService :
         super.onFinishInput()
     }
 
+    private fun startLanBrowse() {
+        if (lanBrowsing || pairedComputers(app.syncEngine.state.value).isEmpty()) return
+        lanBrowsing = true
+        app.syncEngine.startLanBrowse()
+    }
+
+    private fun stopLanBrowse() {
+        if (!lanBrowsing) return
+        lanBrowsing = false
+        app.syncEngine.stopLanBrowse()
+    }
+
     override fun onDestroy() {
+        stopLanBrowse()
         editorSessionGeneration += 1
         cancelPendingInsert()
         unregisterClipboardListener()

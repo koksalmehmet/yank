@@ -116,7 +116,8 @@ class DictationSession(
                     if (editorGeneration() != generation) {
                         state = DictationState.Idle
                     } else if (deliver(result.text)) {
-                        state = DictationState.Idle
+                        val fallback = if (result.fellBack) speech.fallbackNotice() else null
+                        state = if (fallback != null) DictationState.Notice(fallback, needsSetup = false) else DictationState.Idle
                     } else {
                         state = DictationState.Notice("The words had nowhere to go.", needsSetup = false)
                     }
@@ -136,10 +137,11 @@ class DictationSession(
         SpeechFailure.NotOnThisDevice -> DictationState.Notice("Dictation does not run on this phone.", needsSetup = false)
         SpeechFailure.OutOfMemory -> DictationState.Notice("This phone ran out of memory. Try the English model.", needsSetup = true)
         SpeechFailure.Unusable -> DictationState.Notice("The speech model could not be used. Fetch it again in Yank, under Dictation.", needsSetup = true)
+        is SpeechFailure.ProviderFailed -> DictationState.Notice(reason.message, needsSetup = false)
     }
 
     private companion object {
-        const val NOT_READY_MESSAGE = "Allow the microphone and get a speech model in Yank, under Dictation."
+        const val NOT_READY_MESSAGE = "Allow the microphone and get a speech model in Yank, under Dictation, or use your provider for speech."
         const val MAX_SECONDS = 120
         const val MIN_TENTHS_OF_SECOND = 3
         const val INITIAL_SAMPLES = SPEECH_SAMPLE_RATE * 10

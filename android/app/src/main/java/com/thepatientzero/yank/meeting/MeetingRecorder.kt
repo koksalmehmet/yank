@@ -48,7 +48,7 @@ sealed interface MeetingState {
         val lines: List<TranscriptSegment> = emptyList(),
     ) : MeetingState
     data class Processing(val name: String, val progress: Float) : MeetingState
-    data class Saved(val itemId: String) : MeetingState
+    data class Saved(val itemId: String, val note: String? = null) : MeetingState
     data class Failed(val message: String) : MeetingState
 }
 
@@ -165,6 +165,9 @@ class MeetingRecorder(
     private class LiveTranscript {
         val words = mutableListOf<HeardWord>()
         var coveredSamples = 0L
+
+        @Volatile
+        var fellBack = false
     }
 
     /**
@@ -185,6 +188,7 @@ class MeetingRecorder(
                 }
                 is SpeechRuntime.PieceResult.Done -> {
                     live.words += piece.words
+                    if (piece.fellBack) live.fellBack = true
                     live.coveredSamples += piece.samples
                     val lines = MeetingTranscript.segments(live.words, null)
                     mutableState.update { current -> (current as? MeetingState.Recording)?.copy(lines = lines) ?: current }
@@ -234,12 +238,16 @@ class MeetingRecorder(
         val jobNumber = speech.newJob()
         val audio = File(directory, "${file.nameWithoutExtension}.${VoiceMemoEncoder.EXTENSION}")
         try {
+            var fellBack = live?.fellBack == true
             val words = live?.words.orEmpty() + when (
                 val result = speech.transcribeRecording(recording, jobNumber, from = live?.coveredSamples ?: 0L) { done ->
                     mutableState.value = MeetingState.Processing(title, done * TRANSCRIBE_SHARE)
                 }
             ) {
-                is SpeechRuntime.LongResult.Done -> result.words
+                is SpeechRuntime.LongResult.Done -> {
+                    if (result.fellBack) fellBack = true
+                    result.words
+                }
                 is SpeechRuntime.LongResult.Failed -> {
                     mutableState.value = MeetingState.Failed(messageFor(result.reason))
                     return
@@ -277,7 +285,7 @@ class MeetingRecorder(
                 return
             }
             file.delete()
-            mutableState.value = MeetingState.Saved(entity.id)
+            mutableState.value = MeetingState.Saved(entity.id, if (fellBack) speech.fallbackNotice() else null)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -313,6 +321,7 @@ class MeetingRecorder(
         SpeechFailure.OutOfMemory -> "This phone ran out of memory. Try the English model. The recording is still on this phone."
         SpeechFailure.Unusable -> "The speech model could not be used. Fetch it again under Dictation. The recording is still on this phone."
         SpeechFailure.NothingHeard -> "Nothing was heard in that recording. It is still on this phone."
+        is SpeechFailure.ProviderFailed -> "${reason.message} The recording is still on this phone."
     }
 
     private fun defaultName(startedAtMs: Long): String {
@@ -325,7 +334,7 @@ class MeetingRecorder(
         private const val DIRECTORY = "meetings"
         private const val PREFIX = "recording-"
         private const val EXTENSION = "pcm"
-        private const val NOT_READY_MESSAGE = "Allow the microphone and get a speech model first, under Dictation."
+        private const val NOT_READY_MESSAGE = "Allow the microphone and get a speech model first, under Dictation, or use your provider for speech."
         private const val MAX_HOURS = 3L
         private const val MAX_SAMPLES = MAX_HOURS * 60L * 60L * SPEECH_SAMPLE_RATE
         private const val MIN_MEETING_MS = 5_000L

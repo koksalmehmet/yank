@@ -88,21 +88,7 @@ internal class NoticesCollectionSync(
             repeat(PUSH_ATTEMPTS) {
                 val local = dao.getById(idHex) ?: return true
                 if (!local.dirty) return true
-                val item = if (local.isDeleted) {
-                    JsonObject(mapOf(DELETED_AT to JsonPrimitive(local.deletedAtMs)))
-                } else {
-                    JsonObject(mapOf(NOTICE to noticeJson(local)))
-                }
-                val envelope = JsonObject(
-                    mapOf("v" to JsonPrimitive(1), "files" to JsonObject(emptyMap()), "item" to item),
-                )
-                val sealed = SyncCrypto.sealRecord(
-                    jsonBytes = SyncEngine.canonicalJson(envelope).toByteArray(Charsets.UTF_8),
-                    accountId = config.accountKeys.accountId,
-                    dataKey = config.accountKeys.dataKey,
-                    collection = COLLECTION,
-                    recordId = SyncCrypto.hexDecode(idHex),
-                )
+                val sealed = seal(config, local)
                 if (sealed.ciphertext.size.toLong() > info.maxRecordBytes) {
                     Log.w(TAG, "Notice $idHex is larger than the server takes")
                     return false
@@ -142,6 +128,24 @@ internal class NoticesCollectionSync(
             Log.w(TAG, "Notice upload failed for $idHex: ${error.message}")
             return false
         }
+    }
+
+    fun seal(config: StoredSyncConfig, notice: NoticeEntity): SealedRecord {
+        val item = if (notice.isDeleted) {
+            JsonObject(mapOf(DELETED_AT to JsonPrimitive(notice.deletedAtMs)))
+        } else {
+            JsonObject(mapOf(NOTICE to noticeJson(notice)))
+        }
+        val envelope = JsonObject(
+            mapOf("v" to JsonPrimitive(1), "files" to JsonObject(emptyMap()), "item" to item),
+        )
+        return SyncCrypto.sealRecord(
+            jsonBytes = SyncEngine.canonicalJson(envelope).toByteArray(Charsets.UTF_8),
+            accountId = config.accountKeys.accountId,
+            dataKey = config.accountKeys.dataKey,
+            collection = COLLECTION,
+            recordId = SyncCrypto.hexDecode(notice.id),
+        )
     }
 
     /** Marks every notice that ran out as deleted, so the next upload ends it on the server. Every device does this. */
