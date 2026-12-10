@@ -252,6 +252,9 @@ func (a *account) deleteFile(id string) error {
 	if err != nil {
 		return err
 	}
+	if err := a.removeRedundantUploads(id); err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil {
 		return err
 	}

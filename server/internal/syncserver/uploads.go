@@ -6,6 +6,7 @@ package syncserver
 import (
 	"errors"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,14 +20,17 @@ const (
 	uploadOffsetHeader = "Yank-Upload-Offset"
 	uploadLifetime     = 24 * time.Hour
 	maxUploadPatch     = 4 << 20
-	fileVersionBytes   = 1
-	sealedChunkBytes   = (1 << 20) + 16
+	sealedFileVersion  = 0x01
+	sealedChunkBytes   = fileChunkSize + fileTagSize
 )
+
+var errInvalidFileVersion = errors.New("invalid sealed file version")
 
 type pendingUpload struct {
 	length    int64
 	offset    int64
 	touchedAt time.Time
+	legacy    bool
 }
 
 type uploadProgress struct {
@@ -40,14 +44,25 @@ type uploadOffset struct {
 
 func (a *account) uploadPath(id string, upload pendingUpload) string {
 	name := id + "." + strconv.FormatInt(upload.length, 10) + "." + strconv.FormatInt(upload.offset, 10)
+	if !upload.legacy {
+		name += "." + strconv.FormatInt(upload.touchedAt.UnixNano(), 10)
+	}
 	return filepath.Join(a.dir, uploadsDir, name)
 }
 
 func uploadChunkBoundary(offset int64) bool {
-	return offset > fileVersionBytes && (offset-fileVersionBytes)%sealedChunkBytes == 0
+	return offset > fileVersionSize && (offset-fileVersionSize)%sealedChunkBytes == 0
 }
 
-func (a *account) loadUploads() error {
+func validSealedFileLength(length int64) bool {
+	if length < fileVersionSize+fileTagSize {
+		return false
+	}
+	finalChunk := (length - fileVersionSize) % sealedChunkBytes
+	return finalChunk == 0 || finalChunk >= fileTagSize
+}
+
+func (a *account) loadUploads(logger *log.Logger) error {
 	dir, err := a.childDir(uploadsDir)
 	if err != nil {
 		return err
@@ -57,9 +72,10 @@ func (a *account) loadUploads() error {
 		return err
 	}
 	a.uploads = make(map[string]*pendingUpload, len(entries))
+	a.redundantUploads = make(map[string][]string)
 	for _, entry := range entries {
 		parts := strings.Split(entry.Name(), ".")
-		if len(parts) != 3 || !validID(parts[0]) {
+		if (len(parts) != 3 && len(parts) != 4) || !validID(parts[0]) {
 			return errors.New("invalid stored upload name")
 		}
 		id := parts[0]
@@ -69,19 +85,26 @@ func (a *account) loadUploads() error {
 			(offset != 0 && !uploadChunkBoundary(offset)) {
 			return errors.New("invalid stored upload length or offset")
 		}
-		upload := pendingUpload{length: length, offset: offset}
-		path := a.uploadPath(id, upload)
 		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
+		upload := pendingUpload{length: length, offset: offset, legacy: len(parts) == 3}
+		if upload.legacy {
+			upload.touchedAt = info.ModTime()
+		} else {
+			touched, err := strconv.ParseInt(parts[3], 10, 64)
+			if err != nil {
+				return errors.New("invalid stored upload activity time")
+			}
+			upload.touchedAt = time.Unix(0, touched)
+		}
+		path := a.uploadPath(id, upload)
 		if filepath.Base(path) != entry.Name() || !info.Mode().IsRegular() || info.Size() < offset || info.Size() > length {
 			return errors.New("invalid stored upload file")
 		}
 		if _, err := os.Stat(a.filePath(id)); err == nil {
-			if err := os.Remove(path); err != nil {
-				return err
-			}
+			a.redundantUploads[id] = append(a.redundantUploads[id], path)
 			continue
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -89,11 +112,15 @@ func (a *account) loadUploads() error {
 		if _, duplicate := a.uploads[id]; duplicate {
 			return errors.New("repeated stored upload id")
 		}
-		upload.touchedAt = info.ModTime()
 		a.uploads[id] = &upload
 		a.used += length
 	}
-	return syncDirectory(dir)
+	for id := range a.redundantUploads {
+		if err := a.removeRedundantUploads(id); err != nil {
+			logger.Printf("redundant upload cleanup failed: %v", err)
+		}
+	}
+	return nil
 }
 
 func (s *Server) startFileUpload(w http.ResponseWriter, r *http.Request, a *account, id string) {
@@ -108,11 +135,11 @@ func (s *Server) startFileUpload(w http.ResponseWriter, r *http.Request, a *acco
 		return
 	}
 	switch {
-	case body.Length <= 0:
-		fail(w, http.StatusBadRequest, "bad-request")
-		return
 	case body.Length > s.cfg.MaxFileBytes:
 		fail(w, http.StatusRequestEntityTooLarge, "file-too-large")
+		return
+	case !validSealedFileLength(body.Length):
+		fail(w, http.StatusBadRequest, "bad-request")
 		return
 	}
 	a.mu.Lock()
@@ -143,8 +170,8 @@ func (s *Server) startFileUpload(w http.ResponseWriter, r *http.Request, a *acco
 			storeError(w, errQuota)
 			return
 		}
-		upload = &pendingUpload{length: body.Length}
-		if err := a.createPendingUpload(a.uploadPath(id, *upload), now); err != nil {
+		upload = &pendingUpload{length: body.Length, touchedAt: now}
+		if err := a.createPendingUpload(a.uploadPath(id, *upload)); err != nil {
 			storeError(w, err)
 			return
 		}
@@ -154,12 +181,11 @@ func (s *Server) startFileUpload(w http.ResponseWriter, r *http.Request, a *acco
 			fail(w, http.StatusConflict, "conflict")
 			return
 		}
-		if err := writePendingUpload(a.uploadPath(id, *upload), 0, nil, now); err != nil {
+		if err := a.saveUploadProgress(id, upload, upload.offset, now); err != nil {
 			storeError(w, err)
 			return
 		}
 	}
-	upload.touchedAt = now
 	a.uploads[id] = upload
 	respond(w, http.StatusOK, uploadProgress{Offset: upload.offset})
 }
@@ -185,7 +211,7 @@ func (s *Server) appendFileUpload(w http.ResponseWriter, r *http.Request, a *acc
 		a.mu.Unlock()
 		return
 	}
-	if r.ContentLength > upload.length-upload.offset {
+	if !validSealedFileLength(upload.length) || r.ContentLength > upload.length-upload.offset {
 		a.mu.Unlock()
 		fail(w, http.StatusBadRequest, "bad-request")
 		return
@@ -223,9 +249,19 @@ func (s *Server) appendFileUpload(w http.ResponseWriter, r *http.Request, a *acc
 		respond(w, http.StatusConflict, uploadOffset{Offset: current.offset})
 		return
 	}
+	if upload.legacy {
+		if err := a.saveUploadProgress(id, upload, upload.offset, upload.touchedAt); err != nil {
+			storeError(w, err)
+			return
+		}
+	}
 	path := a.uploadPath(id, *upload)
-	if err := writePendingUpload(path, upload.offset, data, now); err != nil {
-		storeError(w, err)
+	if err := writePendingUpload(path, upload.offset, data); err != nil {
+		if errors.Is(err, errInvalidFileVersion) {
+			fail(w, http.StatusBadRequest, "bad-request")
+		} else {
+			storeError(w, err)
+		}
 		return
 	}
 	if done {
@@ -236,16 +272,10 @@ func (s *Server) appendFileUpload(w http.ResponseWriter, r *http.Request, a *acc
 		respond(w, http.StatusCreated, uploadProgress{Offset: nextOffset, Done: true})
 		return
 	}
-	next := pendingUpload{length: upload.length, offset: nextOffset, touchedAt: now}
-	if err := os.Rename(path, a.uploadPath(id, next)); err != nil {
+	if err := a.saveUploadProgress(id, upload, nextOffset, now); err != nil {
 		storeError(w, err)
 		return
 	}
-	if err := syncDirectory(filepath.Dir(path)); err != nil {
-		storeError(w, a.uploadStorageFailed(err))
-		return
-	}
-	*upload = next
 	respond(w, http.StatusOK, uploadProgress{Offset: nextOffset})
 }
 
@@ -275,36 +305,54 @@ func (a *account) fileUploadAt(w http.ResponseWriter, id string, offset int64, n
 	return upload
 }
 
-func (a *account) createPendingUpload(path string, now time.Time) (err error) {
+func (a *account) createPendingUpload(path string) (err error) {
 	f, err := os.CreateTemp(filepath.Dir(path), tempPrefix)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, discardTemp(f.Name())) }()
-	if err := os.Chtimes(f.Name(), now, now); err != nil {
-		return errors.Join(err, f.Close())
-	}
 	if err := publishTemp(f, path); err != nil {
 		return a.uploadStorageFailed(err)
 	}
 	return nil
 }
 
-func writePendingUpload(path string, offset int64, data []byte, now time.Time) (err error) {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+func writePendingUpload(path string, offset int64, data []byte) (err error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
-	if len(data) != 0 {
-		if _, err := f.WriteAt(data, offset); err != nil {
+	version := data[0]
+	if offset != 0 {
+		var header [fileVersionSize]byte
+		if _, err := f.ReadAt(header[:], 0); err != nil {
 			return err
 		}
+		version = header[0]
 	}
-	if err := os.Chtimes(path, now, now); err != nil {
+	if version != sealedFileVersion {
+		return errInvalidFileVersion
+	}
+	if _, err := f.WriteAt(data, offset); err != nil {
 		return err
 	}
 	return f.Sync()
+}
+
+func (a *account) saveUploadProgress(id string, upload *pendingUpload, offset int64, touchedAt time.Time) error {
+	next := pendingUpload{length: upload.length, offset: offset, touchedAt: touchedAt}
+	path, nextPath := a.uploadPath(id, *upload), a.uploadPath(id, next)
+	if path != nextPath {
+		if err := os.Rename(path, nextPath); err != nil {
+			return err
+		}
+		if err := syncDirectory(filepath.Dir(path)); err != nil {
+			return a.uploadStorageFailed(err)
+		}
+	}
+	*upload = next
+	return nil
 }
 
 func (a *account) publishPendingUpload(id, path string) error {
@@ -365,11 +413,30 @@ func (a *account) activeUpload(id string, now time.Time) (*pendingUpload, error)
 	return upload, nil
 }
 
+func (a *account) removeRedundantUploads(id string) error {
+	paths := a.redundantUploads[id]
+	if len(paths) == 0 {
+		return nil
+	}
+	var failures error
+	for _, path := range paths {
+		failures = errors.Join(failures, discardTemp(path))
+	}
+	if err := errors.Join(failures, syncDirectory(filepath.Dir(paths[0]))); err != nil {
+		return err
+	}
+	delete(a.redundantUploads, id)
+	return nil
+}
+
 func (a *account) expireUploads(now time.Time) error {
 	if a.failed || a.purging {
 		return nil
 	}
 	var failures error
+	for id := range a.redundantUploads {
+		failures = errors.Join(failures, a.removeRedundantUploads(id))
+	}
 	for id, upload := range a.uploads {
 		if now.Sub(upload.touchedAt) >= uploadLifetime {
 			failures = errors.Join(failures, a.removeUpload(id))

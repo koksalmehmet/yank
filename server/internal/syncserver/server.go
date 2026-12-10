@@ -75,7 +75,10 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 		webOrigins = append(webOrigins, policy)
 		webOriginSet[policy.origin] = policy
 	}
-	store, err := openStore(cfg.DataDir)
+	if logger == nil {
+		logger = log.New(io.Discard, "", 0)
+	}
+	store, err := openStore(cfg.DataDir, logger)
 	if err != nil {
 		return nil, errors.Join(errDisk, err)
 	}
@@ -104,9 +107,6 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 	oidc, err := newOIDCGate(cfg, nowFn)
 	if err != nil {
 		return nil, err
-	}
-	if logger == nil {
-		logger = log.New(io.Discard, "", 0)
 	}
 	webClient, err := cfg.webClientOrigin()
 	if err != nil {
