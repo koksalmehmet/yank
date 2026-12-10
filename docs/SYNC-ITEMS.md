@@ -230,13 +230,16 @@ that record.
 | `decisions` | Field, array of at most 200 strings of at most 1024 characters | `decisions.changedAt` |
 | `todos` | Field, array of at most 200 objects `{"id", "text", "done", "owner", "due"}`. `id` is a random string of 8 to 32 characters. `text` is at most 1024 characters. `owner` is an optional speaker name. `due` is an optional date: milliseconds since 1970 at 12:00 local time of the writing device on the day it is due | `todos.changedAt` |
 | `hasTranscript` | Field, Boolean | `hasTranscript.changedAt` |
+| `hasAudio` | Field, Boolean, absent means false | `hasAudio.changedAt` |
 
 | File name in `files` | Present when | Unsealed bytes | Maximum |
 | --- | --- | --- | --- |
 | `transcript` | `hasTranscript` is true | UTF-8 JSON `{"segments":[{"speaker","start","end","text"}]}`, times in milliseconds from the start | 8 MiB |
+| `content` | `hasAudio` is true | The recording, AAC in MP4 (`audio/mp4`) | The server's `maxFileBytes` |
 
-The recording itself never syncs: each device keeps a local reference to its own audio file next to the
-record's ID and deletes it when the person does. The `name` is the meeting's title.
+The device that recorded the meeting uploads the recording as `content` and sets `hasAudio`. Removing the
+recording clears `hasAudio` and drops the file in the same write. A device that cannot play the file offers it as a
+download. The `name` is the meeting's title.
 
 ### File
 
