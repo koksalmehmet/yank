@@ -45,6 +45,10 @@ function dayKey(time: number): string {
   return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 }
 
+function dueMomentsReached(ageDays: number): number {
+  return BACK_AFTER_DAYS.filter((days) => ageDays >= days).length;
+}
+
 function clockLabel(time: number): string {
   return new Date(time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 }
@@ -158,9 +162,10 @@ export class DigestService {
       if (row.kind !== 'back' || savedId === null || this.shownToday().has(savedId)) {
         continue;
       }
+      const item = this.saved.find(savedId);
       const state = readBack(savedId);
-      if (state === null || state.day !== today) {
-        writeBack(savedId, { count: (state?.count ?? 0) + 1, day: today });
+      if (item !== null && (state === null || state.day !== today)) {
+        writeBack(savedId, { count: dueMomentsReached((Date.now() - item.createdAt) / MS_PER_DAY), day: today });
       }
       this.shownToday.update((shown) => new Map(shown).set(savedId, true));
     }
@@ -236,8 +241,7 @@ export class DigestService {
       }
       const state = readBack(item.id);
       const showing = state !== null && state.day === today;
-      const next = BACK_AFTER_DAYS[state?.count ?? 0];
-      if (showing || (next !== undefined && age >= next)) {
+      if (showing || dueMomentsReached(age) > (state?.count ?? 0)) {
         rows.push({ row: this.backRow(item, 'back', `saved ${new Date(item.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`), related: false, age });
       }
     }

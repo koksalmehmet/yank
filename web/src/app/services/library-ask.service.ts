@@ -71,7 +71,7 @@ export class LibraryAskService {
     );
   }
 
-  private async textOf(entry: SavedRecordEntry, download: boolean): Promise<string> {
+  private async textOf(entry: Exclude<SavedRecordEntry, { readonly kind: 'file' }>, download: boolean): Promise<string> {
     switch (entry.kind) {
       case 'note':
         return entry.text;
@@ -81,8 +81,6 @@ export class LibraryAskService {
         return download ? this.loaded(entry.name, () => this.records.loadPageText(entry)) : '';
       case 'meeting':
         return this.meetingText(entry, download);
-      case 'file':
-        return '';
     }
   }
 

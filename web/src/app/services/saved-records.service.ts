@@ -3,7 +3,7 @@
 
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { base64UrlDecode, hexEncode, randomBytes, utf8Decode, utf8Encode } from '../crypto/bytes';
-import { SealedFileBlob, openFileBlob, sealFileBlob } from '../crypto/file-stream';
+import { SealedFileBlob, openFileBlob, sealFileBlob, storedFileLength } from '../crypto/file-stream';
 import { PendingUpload, deletePendingUpload, loadPendingUploads, savePendingUpload } from '../crypto/device-store';
 import { FileDescriptor, GCM_TAG_SIZE, fileChunkCount, openFile, sealFile } from '../crypto/protocol';
 import {
@@ -37,6 +37,7 @@ import {
   deletedSavedWire,
   fieldValue,
   isWebAddress,
+  mergeLostSavedWrite,
   newSavedWire,
   noteNameFromText,
   parseSavedRecord,
@@ -83,6 +84,16 @@ export interface VoiceRecording {
 }
 
 type UploadReport = (doneBytes: number, totalBytes: number) => void;
+
+interface UploadHome {
+  readonly address: string;
+  readonly accountId: string;
+}
+
+interface KeptVoiceUpload {
+  readonly home: UploadHome;
+  readonly idHex: string;
+}
 
 type PendingItem =
   | { readonly kind: 'file'; readonly fileName: string; readonly type: string; readonly size: number; readonly group: string | null }
@@ -191,6 +202,7 @@ export class SavedRecordsService implements CollectionSink {
   private readonly positions = new Map<string, number>();
   private readonly pageTexts = new Map<string, string>();
   private readonly sealedUploads = new Map<string, SealedFileBlob>();
+  private readonly keptVoiceUploads = new Map<string, KeptVoiceUpload>();
   private resuming = false;
 
   /** Note text that could not be saved as the person left it, by note id; a note not yet saved has the id it will be created with. */
@@ -236,6 +248,11 @@ export class SavedRecordsService implements CollectionSink {
     this.positions.clear();
     this.pageTexts.clear();
     this.sealedUploads.clear();
+    for (const kept of this.keptVoiceUploads.values()) {
+      deletePendingUpload(kept.home.address, kept.home.accountId, kept.idHex).catch((err: unknown) => {
+        console.warn('Could not forget a voice memo left from this sign-in.', err);
+      });
+    }
     this.uploadStatus.set(null);
     this.uploadFailure.set(null);
   }
@@ -442,17 +459,25 @@ export class SavedRecordsService implements CollectionSink {
       startedAt: recording.startedAt,
       group,
     };
-    await this.rememberUpload(sealed.descriptor, recording.audio, item);
+    const home = await this.rememberUpload(sealed.descriptor, recording.audio, item);
+    if (home !== null) {
+      this.keptVoiceUploads.set(key, { home, idHex: fileIdHex(sealed.descriptor) });
+    }
     await this.sendSealed(key, sealed, progress.sending);
-    return (await this.finishUpload(key, item, sealed.descriptor)) as SavedVoice;
+    const saved = (await this.finishUpload(key, item, sealed.descriptor)) as SavedVoice;
+    this.keptVoiceUploads.delete(key);
+    return saved;
   }
 
   async abandonVoice(recording: VoiceRecording): Promise<void> {
     const key = voiceKey(recording);
     const sealed = this.sealedUploads.get(key);
-    if (sealed) {
-      this.sealedUploads.delete(key);
-      await this.dropUpload(sealed.descriptor);
+    const kept = this.keptVoiceUploads.get(key);
+    this.sealedUploads.delete(key);
+    this.keptVoiceUploads.delete(key);
+    const idHex = kept?.idHex ?? (sealed ? fileIdHex(sealed.descriptor) : null);
+    if (idHex !== null) {
+      await this.dropUpload(idHex, kept?.home);
     }
   }
 
@@ -573,7 +598,11 @@ export class SavedRecordsService implements CollectionSink {
   }
 
   /** Downloads and opens a saved file, four chunks per request, resuming a request that fails. */
-  async downloadFile(file: SavedFile | SavedVoice, onProgress?: (done: number, total: number) => void, signal?: AbortSignal): Promise<Blob> {
+  async downloadFile(
+    file: Pick<SavedFile | SavedVoice, 'files' | 'mime'>,
+    onProgress?: (done: number, total: number) => void,
+    signal?: AbortSignal
+  ): Promise<Blob> {
     const descriptor = file.files[FILE_CONTENT_FILE];
     const headers = this.auth.authHeaders;
     if (!descriptor || !headers) {
@@ -665,7 +694,7 @@ export class SavedRecordsService implements CollectionSink {
     } catch (err) {
       if (!isTransientFailure(err)) {
         this.sealedUploads.delete(key);
-        await this.dropUpload(sealed.descriptor);
+        await this.dropUpload(fileIdHex(sealed.descriptor));
       }
       throw err;
     }
@@ -679,7 +708,7 @@ export class SavedRecordsService implements CollectionSink {
     } catch (err) {
       if (!isTransientFailure(err)) {
         this.sealedUploads.delete(key);
-        await this.deleteFiles([descriptor]);
+        await this.deleteUnclaimedFile(descriptor);
         await this.forgetUpload(fileIdHex(descriptor));
       }
       throw err;
@@ -731,63 +760,70 @@ export class SavedRecordsService implements CollectionSink {
       return;
     }
     const name = item.kind === 'file' ? item.fileName : voiceName(item.startedAt);
-    const key = `pending:${entry.fileIdHex}`;
     this.uploadStatus.set(`Finishing ${name}…`);
     try {
-      const sealed = await sealFileBlob(entry.source, undefined, descriptor);
-      this.sealedUploads.set(key, sealed);
-      await this.sendSealed(key, sealed);
-      await this.createFromUpload(item, sealed.descriptor);
+      const headers = this.auth.authHeaders;
+      if (!headers) {
+        throw new Error('Not signed in');
+      }
+      await this.api.putFileResuming(
+        headers,
+        entry.fileIdHex,
+        storedFileLength(descriptor),
+        async (chunk) => (await sealFileBlob(entry.source, undefined, descriptor, chunk)).blob
+      );
+      await this.createFromUpload(item, descriptor);
     } catch (err) {
       console.warn('Could not finish an unfinished upload.', err);
       if (!isTransientFailure(err)) {
-        await this.deleteFiles([descriptor]);
-        await this.forgetUpload(entry.fileIdHex);
+        await this.dropUpload(entry.fileIdHex);
+        await this.deleteUnclaimedFile(descriptor);
         this.uploadFailure.set(`${name} could not be added.`);
       }
-    } finally {
-      this.sealedUploads.delete(key);
     }
   }
 
-  private async rememberUpload(descriptor: FileDescriptor, source: Blob, item: PendingItem): Promise<void> {
+  private async rememberUpload(descriptor: FileDescriptor, source: Blob, item: PendingItem): Promise<UploadHome | null> {
     const active = this.auth.session();
     if (!active) {
-      return;
+      return null;
     }
+    const home: UploadHome = { address: active.serverOrigin, accountId: active.keys.accountHeader };
     try {
-      await savePendingUpload(
-        active.serverOrigin,
-        active.keys.accountHeader,
-        fileIdHex(descriptor),
-        utf8Encode(JSON.stringify(descriptor)),
-        source,
-        JSON.stringify(item)
-      );
+      await savePendingUpload(home.address, home.accountId, fileIdHex(descriptor), utf8Encode(JSON.stringify(descriptor)), source, JSON.stringify(item));
+      return home;
     } catch (err) {
       console.warn('Could not keep this upload for a restart.', err);
+      return null;
     }
   }
 
-  private async forgetUpload(idHex: string): Promise<void> {
+  private async forgetUpload(idHex: string, kept?: UploadHome): Promise<void> {
     const active = this.auth.session();
-    if (!active) {
+    const home = kept ?? (active ? { address: active.serverOrigin, accountId: active.keys.accountHeader } : null);
+    if (home === null) {
       return;
     }
     try {
-      await deletePendingUpload(active.serverOrigin, active.keys.accountHeader, idHex);
+      await deletePendingUpload(home.address, home.accountId, idHex);
     } catch (err) {
       console.warn('Could not forget a finished upload.', err);
     }
   }
 
-  private async dropUpload(descriptor: FileDescriptor): Promise<void> {
-    await this.forgetUpload(fileIdHex(descriptor));
+  private async dropUpload(idHex: string, kept?: UploadHome): Promise<void> {
+    await this.forgetUpload(idHex, kept);
     const headers = this.auth.authHeaders;
     if (headers) {
-      await this.api.cancelUpload(headers, fileIdHex(descriptor)).catch((err: unknown) => {
+      await this.api.cancelUpload(headers, idHex).catch((err: unknown) => {
         console.warn('Could not drop the unfinished upload from the server.', err);
       });
+    }
+  }
+
+  private async deleteUnclaimedFile(descriptor: FileDescriptor): Promise<void> {
+    if (this.find(fileIdHex(descriptor)) === null) {
+      await this.deleteFiles([descriptor]);
     }
   }
 
@@ -896,8 +932,12 @@ export class SavedRecordsService implements CollectionSink {
     entry: SavedRecordEntry,
     build: (current: StoredEnvelope) => RecordEnvelope | null
   ): Promise<SavedRecordEntry | null> {
-    const written = await this.writer.modify(SAVED_COLLECTION, entry.id, toStored(entry), (current) =>
-      current === null ? null : build(current)
+    const written = await this.writer.modify(
+      SAVED_COLLECTION,
+      entry.id,
+      toStored(entry),
+      (current) => (current === null ? null : build(current)),
+      mergeLostSavedWrite
     );
     return written ? this.install(entry.id, written) : null;
   }

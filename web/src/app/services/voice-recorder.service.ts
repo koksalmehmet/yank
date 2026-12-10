@@ -107,6 +107,9 @@ export class VoiceRecorderService {
       this.phase.set('idle');
       return item;
     } catch (err) {
+      if (this.recording !== recording) {
+        return null;
+      }
       if (err instanceof SavedFormError) {
         this.error.set(err.message);
       } else {

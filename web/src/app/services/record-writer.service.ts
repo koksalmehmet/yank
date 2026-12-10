@@ -103,7 +103,8 @@ export class RecordWriterService {
     collection: string,
     idHex: string,
     start: StoredEnvelope | null,
-    change: (current: StoredEnvelope | null) => RecordEnvelope | null
+    change: (current: StoredEnvelope | null) => RecordEnvelope | null,
+    merge?: (lost: RecordEnvelope, replay: RecordEnvelope, theirs: RecordEnvelope) => RecordEnvelope
   ): Promise<StoredEnvelope | null> {
     const active = this.auth.session();
     const headers = this.auth.authHeaders;
@@ -112,11 +113,13 @@ export class RecordWriterService {
     }
     const idBytes = hexDecode(idHex);
     let current = start;
+    let lost: RecordEnvelope | null = null;
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
-      const next = change(current);
-      if (next === null) {
+      const replay = change(current);
+      if (replay === null) {
         return current;
       }
+      const next = merge && lost !== null && current !== null ? merge(lost, replay, current.envelope) : replay;
       const sealed = await sealRecord(
         utf8Encode(canonicalJsonString(next)),
         active.keys.accountId,
@@ -142,6 +145,7 @@ export class RecordWriterService {
         if (!theirs) {
           throw new Error('Could not open the current copy of this record.');
         }
+        lost = next;
         current = { envelope: theirs, position: err.conflictRecord.position };
       }
     }
