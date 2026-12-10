@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,21 +75,22 @@ type account struct {
 	id  string
 	dir string
 
-	mu         sync.Mutex
-	state      accountState
-	failed     bool
-	purging    bool
-	used       int64
-	uploads    map[string]*pendingUpload
-	byKey      []recordEntry
-	byPosition []recordEntry
-	inbox      []inboxEntry
-	tokens     []tokenEntry
-	shares     []shareEntry
-	grants     []grantEntry
-	passkeys   []passkeyEntry
-	libraryRev uint64
-	changed    chan struct{}
+	mu               sync.Mutex
+	state            accountState
+	failed           bool
+	purging          bool
+	used             int64
+	uploads          map[string]*pendingUpload
+	redundantUploads map[string][]string
+	byKey            []recordEntry
+	byPosition       []recordEntry
+	inbox            []inboxEntry
+	tokens           []tokenEntry
+	shares           []shareEntry
+	grants           []grantEntry
+	passkeys         []passkeyEntry
+	libraryRev       uint64
+	changed          chan struct{}
 }
 
 type diskStore struct {
@@ -106,7 +108,7 @@ type diskStore struct {
 	invites      map[string]string
 }
 
-func openStore(root string) (*diskStore, error) {
+func openStore(root string, logger *log.Logger) (*diskStore, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -139,7 +141,7 @@ func openStore(root string) (*diskStore, error) {
 		if !entry.IsDir() || !validID(name) {
 			continue
 		}
-		account, err := loadAccount(store, name)
+		account, err := loadAccount(store, name, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +179,7 @@ func makeDataDir(path string) error {
 	return syncDirectory(parent)
 }
 
-func loadAccount(store *diskStore, id string) (*account, error) {
+func loadAccount(store *diskStore, id string, logger *log.Logger) (*account, error) {
 	dir := filepath.Join(store.root, id)
 	if err := cleanTemps(dir); err != nil {
 		return nil, err
@@ -224,7 +226,7 @@ func loadAccount(store *diskStore, id string) (*account, error) {
 	if err := a.bindUnboundPasskeys(time.Now()); err != nil {
 		return nil, err
 	}
-	if err := a.loadUploads(); err != nil {
+	if err := a.loadUploads(logger); err != nil {
 		return nil, err
 	}
 	return a, nil
