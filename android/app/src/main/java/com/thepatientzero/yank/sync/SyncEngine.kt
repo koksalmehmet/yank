@@ -69,6 +69,9 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+/** How typed text left this phone: straight to the computer over the network, with the next sync, or not at all because sync is off. */
+enum class TypedTextPath { Network, NextSync, NotSent }
+
 /** A share link: it opens once and stops working at [expiresAtSeconds], in seconds since 1970. */
 data class ShareLink(val url: String, val expiresAtSeconds: Long, val idHex: String)
 
@@ -1070,10 +1073,10 @@ class SyncEngine(
     /**
      * Sends [text] to be typed on the computer [deviceIdHex]. When the computer is on the local network and takes it there, that
      * is all. Otherwise it is a notice that goes with the next sync and runs out after five minutes, with the same id either
-     * way. False when sync is off.
+     * way. [TypedTextPath.NotSent] when sync is off.
      */
-    suspend fun sendTypedText(deviceIdHex: String, text: String): Boolean {
-        val config = vault.loadConfig() ?: return false
+    suspend fun sendTypedText(deviceIdHex: String, text: String): TypedTextPath {
+        val config = vault.loadConfig() ?: return TypedTextPath.NotSent
         val now = System.currentTimeMillis()
         val notice = NoticeEntity(
             id = SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH)),
@@ -1092,10 +1095,10 @@ class SyncEngine(
             dirty = true,
             shown = true,
         )
-        if (lan.send(config, deviceIdHex, notice.id) { noticesSync.seal(config, notice) }) return true
+        if (lan.send(config, deviceIdHex, notice.id) { noticesSync.seal(config, notice) }) return TypedTextPath.Network
         noticesSync.create(config, notice)
         requestBackgroundSync()
-        return true
+        return TypedTextPath.NextSync
     }
 
     fun requestBackgroundSync() {

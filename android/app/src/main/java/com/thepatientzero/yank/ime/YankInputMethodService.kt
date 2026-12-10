@@ -112,6 +112,7 @@ import com.thepatientzero.yank.ime.typing.TypingLexicon
 import com.thepatientzero.yank.speech.DictationSession
 import com.thepatientzero.yank.sync.SyncDeviceEntry
 import com.thepatientzero.yank.sync.SyncUiState
+import com.thepatientzero.yank.sync.TypedTextPath
 import com.thepatientzero.yank.ui.components.YankAppTile
 import com.thepatientzero.yank.ui.components.YankButton
 import com.thepatientzero.yank.ui.components.YankKeyCap
@@ -185,6 +186,7 @@ class YankInputMethodService :
     /** The computer dictated words go to, by device id; null types on this phone. */
     private var dictationDestinationId by mutableStateOf<String?>(null)
     private var lanBrowsing = false
+    private var inputViewActive = false
 
     @Volatile
     private var lexicon: TypingLexicon? = null
@@ -270,6 +272,7 @@ class YankInputMethodService :
                 val quicklinks by app.clipRepository.observeLiveQuicklinks().collectAsState(initial = emptyList())
                 val syncState by app.syncEngine.state.collectAsState()
                 val computers = remember(syncState.connected, syncState.devices) { pairedComputers(syncState) }
+                LaunchedEffect(computers) { if (inputViewActive) startLanBrowse() }
                 val lockFlow by app.appLockManager.isLocked.collectAsState()
                 val pasteAuthorized by app.appLockManager.keyboardPasteAuthorized.collectAsState()
                 val keyboardLocked = settings.appLockEnabled &&
@@ -444,6 +447,7 @@ class YankInputMethodService :
         editorSessionGeneration += 1
         cancelPendingInsert()
         typing.start(editorInfo)
+        inputViewActive = true
         startLanBrowse()
         typingVisible = true
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
@@ -474,6 +478,7 @@ class YankInputMethodService :
         editorSessionGeneration += 1
         cancelPendingInsert()
         dictation.cancel()
+        inputViewActive = false
         stopLanBrowse()
         typing.finish()
         app.appLockManager.onKeyboardHidden()
@@ -564,7 +569,7 @@ class YankInputMethodService :
     private suspend fun deliverDictation(text: String): Boolean {
         val computer = pairedComputers(app.syncEngine.state.value).firstOrNull { it.idHex == dictationDestinationId }
             ?: return insertDictation(text)
-        return app.syncEngine.sendTypedText(computer.idHex, text)
+        return app.syncEngine.sendTypedText(computer.idHex, text) != TypedTextPath.NotSent
     }
 
     private fun insertDictation(text: String): Boolean {

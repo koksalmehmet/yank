@@ -79,6 +79,8 @@ class SpeechRuntime(
 
     private fun missingLocal(): SpeechFailure = if (SpeechEngine.isAvailable) SpeechFailure.NoModel else SpeechFailure.NotOnThisDevice
 
+    fun usesProvider(): Boolean = providerOn(settingsStore.settings.value)
+
     fun canTranscribe(): Boolean {
         val settings = settingsStore.settings.value
         return providerOn(settings) || localModel(settings) != null
@@ -141,8 +143,9 @@ class SpeechRuntime(
         val wav = withContext(Dispatchers.Default) { WavFile.encode(samples, count) }
         val language = settings.speechLanguage.takeIf { it != YankSettings.SPEECH_LANGUAGE_AUTO }
         return try {
-            val text = provider.transcribe(wav, language, settings.vocabulary.map { it.term })
-            Remote.Text(Heard(text, wordsOf(text, count)))
+            val transcript = provider.transcribe(wav, language, settings.vocabulary.map { it.term })
+            val timed = transcript.words.map { HeardWord(it.startMs, it.endMs, it.text) }
+            Remote.Text(Heard(transcript.text, timed.ifEmpty { wordsOf(transcript.text, count) }))
         } catch (error: AiProviderException) {
             Remote.Failed(error.message.orEmpty())
         }

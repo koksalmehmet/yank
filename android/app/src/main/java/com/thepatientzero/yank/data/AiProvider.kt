@@ -12,6 +12,7 @@ import java.net.URI
 import java.net.URL
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -25,12 +26,19 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** A provider setting the person must fix, or a failed request; the message is meant to be shown as it is. */
-class AiProviderException(message: String) : Exception(message)
+class AiProviderException(message: String, val status: Int = 0) : Exception(message)
+
+/** One word of a provider's transcript with the time it was spoken, in milliseconds from the start of the audio. */
+data class ProviderWord(val startMs: Long, val endMs: Long, val text: String)
+
+/** What a provider heard: the text, and the word times when the provider sent them (empty when it did not). */
+data class ProviderTranscript(val text: String, val words: List<ProviderWord>)
 
 /** Where the person's own service listens: [base] has no trailing slash, and [host] is what is shown beside anything sent. */
 data class AiEndpoint(val base: String, val host: String)
@@ -62,6 +70,8 @@ class AiProvider(context: Context, private val vault: SyncSeedVault) {
 
     @Volatile
     private var apiKey = vault.loadSecret(SECRET_NAME)
+
+    private val plainSpeechBases: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** The key kept now, for showing in the settings form. */
     val key: String get() = apiKey
@@ -100,32 +110,49 @@ class AiProvider(context: Context, private val vault: SyncSeedVault) {
         contentOf(reply)?.takeIf { it.isNotBlank() }?.trim() ?: throw AiProviderException("${endpoint.host} sent an empty answer.")
     }
 
-    suspend fun transcribe(wav: ByteArray, language: String?, vocabulary: List<String>): String {
+    suspend fun transcribe(wav: ByteArray, language: String?, vocabulary: List<String>): ProviderTranscript {
         val current = mutableConfig.value
         val endpoint = current.endpoint ?: throw AiProviderException("Add your provider address in Settings.")
         val boundary = "yank-" + UUID.randomUUID().toString().replace("-", "")
-        val body = ByteArrayOutputStream(wav.size + MULTIPART_OVERHEAD_BYTES).apply {
-            addField(boundary, "model", current.speechModel.ifBlank { DEFAULT_SPEECH_MODEL })
+        val timestamps = endpoint.base !in plainSpeechBases
+        val body = withContext(Dispatchers.Default) { multipartBody(boundary, wav, current.speechModel, language, vocabulary, timestamps) }
+        val reply = try {
+            sendSpeech(endpoint, boundary, body)
+        } catch (error: AiProviderException) {
+            if (!timestamps || error.status != HTTP_BAD_REQUEST) throw error
+            plainSpeechBases.add(endpoint.base)
+            val plain = withContext(Dispatchers.Default) { multipartBody(boundary, wav, current.speechModel, language, vocabulary, false) }
+            sendSpeech(endpoint, boundary, plain)
+        }
+        return transcriptOf(reply) ?: throw AiProviderException("${endpoint.host} sent no text.")
+    }
+
+    private suspend fun sendSpeech(endpoint: AiEndpoint, boundary: String, body: ByteArray): String {
+        val request = Request()
+        return coroutineScope {
+            val work = async(Dispatchers.IO) {
+                post("${endpoint.base}/audio/transcriptions", endpoint, "multipart/form-data; boundary=$boundary", body, SPEECH_TIMEOUT_MS, request)
+            }
+            try {
+                work.await()
+            } catch (cancelled: CancellationException) {
+                request.cancel()
+                throw cancelled
+            }
+        }
+    }
+
+    private fun multipartBody(boundary: String, wav: ByteArray, speechModel: String, language: String?, vocabulary: List<String>, timestamps: Boolean): ByteArray =
+        ByteArrayOutputStream(wav.size + MULTIPART_OVERHEAD_BYTES).apply {
+            addField(boundary, "model", speechModel.ifBlank { DEFAULT_SPEECH_MODEL })
+            addField(boundary, "response_format", if (timestamps) "verbose_json" else "json")
+            if (timestamps) addField(boundary, "timestamp_granularities[]", "word")
             language?.let { addField(boundary, "language", it.substringBefore('-').lowercase(Locale.ROOT)) }
             if (vocabulary.isNotEmpty()) addField(boundary, "prompt", vocabulary.joinToString(", "))
             write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toByteArray(Charsets.UTF_8))
             write(wav)
             write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
         }.toByteArray()
-        val request = Request()
-        return coroutineScope {
-            val work = async(Dispatchers.IO) {
-                post("${endpoint.base}/audio/transcriptions", endpoint, "multipart/form-data; boundary=$boundary", body, SPEECH_TIMEOUT_MS, request)
-            }
-            val reply = try {
-                work.await()
-            } catch (cancelled: CancellationException) {
-                request.cancel()
-                throw cancelled
-            }
-            textOf(reply)?.trim() ?: throw AiProviderException("${endpoint.host} sent no text.")
-        }
-    }
 
     private class Request {
         @Volatile
@@ -152,15 +179,20 @@ class AiProvider(context: Context, private val vault: SyncSeedVault) {
     }
 
     private fun post(url: String, endpoint: AiEndpoint, contentType: String, body: ByteArray, readTimeoutMs: Int, request: Request?): String {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            instanceFollowRedirects = false
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = readTimeoutMs
-            setFixedLengthStreamingMode(body.size)
-            setRequestProperty("Content-Type", contentType)
-            if (apiKey.isNotEmpty()) setRequestProperty("Authorization", "Bearer $apiKey")
+        val connection = try {
+            (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                instanceFollowRedirects = false
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = readTimeoutMs
+                setFixedLengthStreamingMode(body.size)
+                setRequestProperty("Content-Type", contentType)
+                if (apiKey.isNotEmpty()) setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+        } catch (error: IOException) {
+            Log.w(TAG, "The provider address could not be opened: ${error.message}")
+            throw AiProviderException("Could not reach ${endpoint.host}.")
         }
         request?.attach(connection)
         try {
@@ -175,7 +207,7 @@ class AiProvider(context: Context, private val vault: SyncSeedVault) {
             if (status == HTTP_UNAUTHORIZED || status == HTTP_FORBIDDEN) {
                 throw AiProviderException("${endpoint.host} did not accept the API key.")
             }
-            if (status !in HTTP_OK_RANGE) throw AiProviderException("${endpoint.host} could not answer ($status).")
+            if (status !in HTTP_OK_RANGE) throw AiProviderException("${endpoint.host} could not answer ($status).", status)
             return try {
                 connection.inputStream.use { it.readBytes() }.toString(Charsets.UTF_8)
             } catch (error: IOException) {
@@ -195,8 +227,17 @@ class AiProvider(context: Context, private val vault: SyncSeedVault) {
             ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
     }.getOrNull()
 
-    private fun textOf(reply: String): String? = runCatching {
-        Json.parseToJsonElement(reply).jsonObject["text"]?.jsonPrimitive?.contentOrNull
+    private fun transcriptOf(reply: String): ProviderTranscript? = runCatching {
+        val root = Json.parseToJsonElement(reply).jsonObject
+        val text = root["text"]?.jsonPrimitive?.contentOrNull?.trim() ?: return@runCatching null
+        val words = root["words"]?.jsonArray.orEmpty().mapNotNull { element ->
+            val entry = element.jsonObject
+            val word = entry["word"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val start = entry["start"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+            val end = entry["end"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+            ProviderWord((start * MS_PER_SECOND).toLong(), (end * MS_PER_SECOND).toLong(), word)
+        }
+        ProviderTranscript(text, words)
     }.getOrNull()
 
     companion object {
@@ -212,7 +253,9 @@ class AiProvider(context: Context, private val vault: SyncSeedVault) {
         private const val CHAT_TIMEOUT_MS = 120_000
         private const val SPEECH_TIMEOUT_MS = 120_000
         private const val MULTIPART_OVERHEAD_BYTES = 1_024
+        private const val MS_PER_SECOND = 1_000
         private const val HTTP_UNAUTHORIZED = 401
+        private const val HTTP_BAD_REQUEST = 400
         private const val HTTP_FORBIDDEN = 403
         private val HTTP_OK_RANGE = 200..299
         private val KEY_CHARACTERS = 0x21..0x7E

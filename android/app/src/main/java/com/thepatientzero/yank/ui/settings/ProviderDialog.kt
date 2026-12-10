@@ -74,7 +74,8 @@ fun ProviderDialog(provider: AiProvider, onDismiss: () -> Unit) {
         confirmButton = {
             YankSecondaryButton(onClick = {
                 try {
-                    provider.save(address, model, speechModel, key)
+                    val hostChanged = AiProvider.parseAddress(address)?.host != config.endpoint?.host
+                    provider.save(address, model, speechModel, if (hostChanged && key == provider.key) "" else key)
                     onDismiss()
                 } catch (error: AiProviderException) {
                     problem = error.message

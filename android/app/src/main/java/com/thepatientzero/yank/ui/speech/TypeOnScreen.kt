@@ -48,6 +48,7 @@ import com.thepatientzero.yank.speech.DictationState
 import com.thepatientzero.yank.speech.SpeechRuntime
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
+import com.thepatientzero.yank.sync.TypedTextPath
 import com.thepatientzero.yank.ui.components.GroupCard
 import com.thepatientzero.yank.ui.components.GroupRow
 import com.thepatientzero.yank.ui.components.YankButton
@@ -156,13 +157,17 @@ fun TypeOnScreen(
                                 val target = chosen ?: return@YankButton
                                 sending = true
                                 scope.launch {
-                                    val sent = try {
+                                    val path = try {
                                         syncEngine.sendTypedText(target.idHex, heard.trim())
                                     } finally {
                                         sending = false
                                     }
-                                    status = if (sent) "Sent to ${target.name}. It types within a few seconds, or when it next syncs." else "Sync is off."
-                                    if (sent) heard = ""
+                                    status = when (path) {
+                                        TypedTextPath.Network -> "Sent to ${target.name}."
+                                        TypedTextPath.NextSync -> "Sent to ${target.name}. It types when it next syncs."
+                                        TypedTextPath.NotSent -> "Sync is off."
+                                    }
+                                    if (path != TypedTextPath.NotSent) heard = ""
                                 }
                             },
                         ) { Text("Send") }

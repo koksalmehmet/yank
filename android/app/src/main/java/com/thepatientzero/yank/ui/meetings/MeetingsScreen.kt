@@ -196,7 +196,13 @@ fun MeetingsScreen(
                         trackColor = colors.fill,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = YankSpace.s4),
                     )
-                    Hint("This runs on your phone and can take a while for a long meeting. You can leave this screen.")
+                    Hint(
+                        if (speech.usesProvider()) {
+                            "Your provider is writing this down, so the audio goes to it. This can take a while for a long meeting. You can leave this screen."
+                        } else {
+                            "This runs on your phone and can take a while for a long meeting. You can leave this screen."
+                        },
+                    )
                 }
                 is MeetingState.Saved -> {
                     Hint("Saved. You find it under Saved, with its transcript.")

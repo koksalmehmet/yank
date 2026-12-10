@@ -9,6 +9,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import com.thepatientzero.yank.data.StoredSyncConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,6 +38,7 @@ internal class LanTypeOn(context: Context) {
     private val known = ConcurrentHashMap<String, String>()
     private val pending = ArrayDeque<String>()
     private var resolving = false
+    private var generation = 0
     private var users = 0
     private var discovery: NsdManager.DiscoveryListener? = null
     private var refresh: Job? = null
@@ -113,11 +115,12 @@ internal class LanTypeOn(context: Context) {
             }
         }
         synchronized(lock) {
+            generation += 1
             pending.clear()
             resolving = false
+            known.clear()
+            sightings.clear()
         }
-        known.clear()
-        sightings.clear()
     }
 
     private fun enqueue(name: String) {
@@ -128,16 +131,16 @@ internal class LanTypeOn(context: Context) {
     }
 
     private fun resolveNext() {
-        val name = synchronized(lock) {
+        val (name, epoch) = synchronized(lock) {
             if (resolving) return
             val next = pending.removeFirstOrNull() ?: return
             resolving = true
-            next
+            next to generation
         }
         val type = known[name]
         val nsd = manager
         if (type == null || nsd == null) {
-            resolved()
+            resolved(epoch)
             return
         }
         val request = NsdServiceInfo().apply {
@@ -150,32 +153,44 @@ internal class LanTypeOn(context: Context) {
                 object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                         Log.w(TAG, "A computer on the network could not be looked up ($errorCode)")
-                        resolved()
+                        resolved(epoch)
                     }
 
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        remember(serviceInfo)
-                        resolved()
+                        remember(serviceInfo, epoch)
+                        resolved(epoch)
                     }
                 },
             )
         } catch (error: IllegalArgumentException) {
             Log.w(TAG, "A computer on the network could not be looked up: ${error.message}")
-            resolved()
+            resolved(epoch)
         }
     }
 
-    private fun resolved() {
-        synchronized(lock) { resolving = false }
+    private fun resolved(epoch: Int) {
+        synchronized(lock) {
+            if (epoch != generation) return
+            resolving = false
+        }
         resolveNext()
     }
 
-    private fun remember(info: NsdServiceInfo) {
+    private fun remember(info: NsdServiceInfo, epoch: Int) {
         val attributes = info.attributes
         if (attributes["v"]?.toString(Charsets.US_ASCII) != PROTOCOL_VERSION) return
         val token = attributes["t"]?.toString(Charsets.US_ASCII) ?: return
         val host = hostOf(info) ?: return
-        sightings[info.serviceName] = Sighting(host, info.port, token, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            if (epoch != generation) return
+            sightings.values.removeIf { now - it.seenAtMs > FRESH_MS }
+            while (sightings.size >= MAX_SIGHTINGS && !sightings.containsKey(info.serviceName)) {
+                val oldest = sightings.entries.minByOrNull { it.value.seenAtMs } ?: break
+                sightings.remove(oldest.key)
+            }
+            sightings[info.serviceName] = Sighting(host, info.port, token, now)
+        }
     }
 
     private fun hostOf(info: NsdServiceInfo): InetAddress? {
@@ -232,14 +247,26 @@ internal class LanTypeOn(context: Context) {
 
     private fun exchange(peer: Sighting, frame: ByteArray, expected: ByteArray): Boolean = try {
         Socket().use { socket ->
-            socket.tcpNoDelay = true
-            socket.connect(InetSocketAddress(peer.host, peer.port), CONNECT_TIMEOUT_MS)
-            socket.getOutputStream().apply {
-                write(frame)
-                flush()
+            val watchdog = scope.launch {
+                delay(ACK_DEADLINE_MS)
+                try {
+                    socket.close()
+                } catch (error: IOException) {
+                    Log.w(TAG, "The network connection could not be closed after the deadline: ${error.message}")
+                }
             }
-            val ack = readAck(socket)
-            ack != null && MessageDigest.isEqual(ack, expected)
+            try {
+                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress(peer.host, peer.port), CONNECT_TIMEOUT_MS)
+                socket.getOutputStream().apply {
+                    write(frame)
+                    flush()
+                }
+                val ack = readAck(socket)
+                ack != null && MessageDigest.isEqual(ack, expected)
+            } finally {
+                watchdog.cancel()
+            }
         }
     } catch (error: IOException) {
         Log.w(TAG, "The computer did not take the notice over the network: ${error.message}")
@@ -275,6 +302,7 @@ internal class LanTypeOn(context: Context) {
         const val WINDOW_SECONDS = 600L
         const val FRESH_MS = 60_000L
         const val REFRESH_MS = 20_000L
+        const val MAX_SIGHTINGS = 256
         const val MAX_FRAME_BYTES = 65_536
         const val CONNECT_TIMEOUT_MS = 400
         const val ACK_DEADLINE_MS = 1_500L
