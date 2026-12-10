@@ -7,7 +7,10 @@ import SwiftUI
 struct SettingsAISection: View {
     @Bindable var settings: LauncherAISettings
     var setting: String? = nil
+    @State private var address = ""
+    @FocusState private var editingAddress: Bool
     @State private var key = ""
+    @State private var keyEndpoint: ChatCompletionsLauncherAI.Endpoint?
     @State private var keyError: String?
     @State private var confirmKeyRemoval = false
     @State private var keyRemovalMessage: String?
@@ -107,12 +110,19 @@ struct SettingsAISection: View {
         let endpoint = settings.endpoint
         return Group {
             YankSettingsRow(.aiAddress) {
-                TextField("Base address", text: $settings.address, prompt: Text("https://…"))
+                TextField("Base address", text: $address, prompt: Text("https://…"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
+                    .focused($editingAddress)
+                    .onSubmit(saveAddress)
+                    .onAppear { address = settings.address }
+                    .onChange(of: editingAddress) { _, editing in
+                        if !editing { saveAddress() }
+                    }
+                    .onDisappear(perform: saveAddress)
             }
-            if !settings.address.isEmpty && endpoint == nil {
+            if !address.isEmpty && ChatCompletionsLauncherAI.Endpoint(address) == nil {
                 note("Use HTTPS for remote addresses. HTTP is allowed for loopback addresses.", color: .yankDanger)
             }
             YankSettingsRow(.aiModel) {
@@ -129,30 +139,39 @@ struct SettingsAISection: View {
             }
             YankSettingsRow(.aiKey) {
                 SecureField("API key", text: Binding(get: { key }, set: { value in
+                    guard address == settings.address, let endpoint = settings.endpoint, endpoint == keyEndpoint else { return }
                     key = value
-                    guard let endpoint else { return }
                     keyRemovalMessage = nil
                     keyOperation { try settings.saveKey(value, for: endpoint) }
                 }), prompt: endpoint?.isLoopback == true ? Text("Optional") : nil)
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
-                    .disabled(endpoint == nil)
+                    .disabled(endpoint == nil || ChatCompletionsLauncherAI.Endpoint(address) != endpoint)
+                    .onChange(of: endpoint, initial: true) { _, endpoint in
+                        key = ""
+                        keyEndpoint = endpoint
+                        keyOperation {
+                            if let endpoint { key = try settings.loadKey(for: endpoint) }
+                        }
+                    }
+                    .onDisappear {
+                        key = ""
+                        keyEndpoint = nil
+                    }
             }
             if let keyError { note(keyError, color: .yankDanger) }
             if settings.provider == .ownService {
                 note("When you run an AI command, its text is sent to the address you entered.")
             }
         }
-        .onChange(of: endpoint, initial: true) { _, endpoint in
-            key = ""
-            keyOperation {
-                if let endpoint { key = try settings.loadKey(for: endpoint) }
-            }
-        }
-        .onDisappear {
-            key = ""
-            keyError = nil
+    }
+
+    private func saveAddress() {
+        guard address != settings.address else { return }
+        keyOperation {
+            try settings.saveAddress(address)
+            keyRemovalMessage = nil
         }
     }
 

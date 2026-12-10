@@ -21,7 +21,7 @@ enum LauncherSetting: String, CaseIterable {
         .autoClear, .cleanLinks, .awakeLidClosed, .awakeTellPhone,
         .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiSpeechModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
         .aiServiceKind, .aiAgent, .aiFindAgents,
-        .dictateOnHold, .speechModel, .speechLanguage, .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles,
+        .dictateOnHold, .speechProvider, .speechModel, .speechLanguage, .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles,
         .phonesType, .digestOn, .digestTime,
         .addDevice, .removeDevice, .recoveryKey, .syncStatus,
     ]
@@ -178,6 +178,7 @@ enum LauncherSetting: String, CaseIterable {
         case .caret: settings.caretLauncherEnabled
         case .askHistory: settings.askYourHistory
         case .aiHideSecrets: settings.launcherAI.hideSecrets
+        case .speechProvider: settings.launcherAI.speechProvider == nil ? nil : settings.launcherAI.useProviderForSpeech
         case .cleanLinks: settings.cleanLinks
         case .awakeLidClosed: settings.awakeLidClosed
         case .awakeTellPhone: settings.awakeTellPhone
@@ -196,6 +197,9 @@ enum LauncherSetting: String, CaseIterable {
             settings.setAskYourHistory(enabled)
         case .aiHideSecrets:
             settings.launcherAI.hideSecrets = enabled
+        case .speechProvider:
+            guard settings.launcherAI.speechProvider != nil else { return "Set up your speech provider in Commands first." }
+            settings.launcherAI.useProviderForSpeech = enabled
         case .cleanLinks:
             settings.setCleanLinks(enabled)
         case .awakeLidClosed:

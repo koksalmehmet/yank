@@ -518,8 +518,8 @@ final class ClipboardController {
                     saved: savedStore, notices: noticeStore, directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
                     requestHeaders: requestHeaders
                 )
-                dependencies.appStatus.serverSync?.receiveTypedTextLAN = { [weak self] notice in
-                    await self?.typedTextReceiver?.receiveLAN(notice) ?? false
+                dependencies.appStatus.serverSync?.receiveTypedTextLAN = { [weak self] notice, openingAccount in
+                    await self?.typedTextReceiver?.receiveLAN(notice, openedWith: openingAccount) ?? false
                 }
                 launcher.pushAccount = dependencies.appStatus.serverSync
             } catch {

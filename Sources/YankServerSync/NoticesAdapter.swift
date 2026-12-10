@@ -49,7 +49,7 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
             entries[entry.id.syncBytes, default: .init()].receive(try versions(entry), local: localFields)
         }
         try metadata.save(entries)
-        try replace(combined)
+        try replace(combined, opened: items, remote: remote)
         let affected = Set(items.map(\.id))
         let result = try combined.values.filter { affected.contains($0.id.syncBytes) }
             .map { entry throws(SyncError) in try uploadItem(entry) }
@@ -76,7 +76,7 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
         }
         var entries: [Data: SyncMetadata.Entry] = [:]
         for entry in remote { entries[entry.id.syncBytes, default: .init()].settle(try versions(entry)) }
-        try replace(next)
+        try replace(next, opened: items, remote: remote)
         try metadata.save(entries)
     }
 
@@ -162,7 +162,20 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
         }
     }
 
-    private func replace(_ entries: [UUID: NoticeEntry]) throws(SyncError) {
+    private func replace(_ entries: [UUID: NoticeEntry], opened: [SyncIncomingItem], remote: [NoticeEntry]) throws(SyncError) {
+        #if os(macOS)
+        if let store = store as? any OpenedNoticeStore {
+            var openingKeys: [UUID: Data] = [:]
+            for (item, entry) in zip(opened, remote) {
+                guard case .live(let notice) = entry, notice.kind == .typedText, entry == entries[entry.id],
+                      let keyID = item.noticeOpeningKeyID else { continue }
+                openingKeys[entry.id] = keyID
+            }
+            do { try store.replaceOpenedNotices(Array(entries.values), openingKeys: openingKeys) }
+            catch { throw .inputOutput }
+            return
+        }
+        #endif
         guard entries != byID(store.noticesForSync) else { return }
         do { try store.replaceNoticesForSync(Array(entries.values)) }
         catch { throw .inputOutput }
@@ -172,6 +185,13 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
         Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
     }
 }
+
+#if os(macOS)
+@MainActor
+protocol OpenedNoticeStore: NoticeSyncStore {
+    func replaceOpenedNotices(_ entries: [NoticeEntry], openingKeys: [UUID: Data]) throws
+}
+#endif
 
 
 @MainActor

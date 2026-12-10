@@ -61,12 +61,21 @@ struct DictationSnapshot: Codable, Equatable, Sendable {
 
 /// A place dictated words can go besides the field the keyboard is in: a computer the person has paired.
 struct DictationDestination: Codable, Equatable, Identifiable, Sendable {
+    struct LANTag: Codable, Equatable, Sendable {
+        let value: String
+        let validFrom: Date
+        let validUntil: Date
+    }
+
     let id: String
     let name: String
-    /// False for a computer that cannot be sent to now, which the keyboard shows as "Can’t reach it".
-    let reachable: Bool
     /// The system symbol that stands for the computer in the "Type on" list.
     let symbol: String?
+    let lanTags: [LANTag]?
+
+    func isNearby(sightedTags: Set<String>, at now: Date) -> Bool {
+        lanTags?.contains { $0.validFrom <= now && now < $0.validUntil && sightedTags.contains($0.value) } == true
+    }
 }
 
 /// The App Group values the keyboard and the app share for dictation.

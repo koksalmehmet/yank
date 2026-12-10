@@ -282,7 +282,7 @@ final class KeyboardTypingView: UIView {
         if !active { typeOnShown = false }
         dictationBar.isHidden = !active || typeOnShown
         typeOnPanel.isHidden = !typeOnShown
-        typeOnPanel.show(destinations: destinations, selectedID: destinationID)
+        if typeOnShown { typeOnPanel.show(destinations: destinations, selectedID: destinationID, nearbyIDs: nearbyIDs) }
         strip.isHidden = active
         planeStack.isHidden = active
         surface.isHidden = active
@@ -312,9 +312,18 @@ final class KeyboardTypingView: UIView {
 
     private var noticeLabelText: String?
     private var typeOnShown = false
+    private var nearbyIDs: Set<String> = []
     /// What the dictation panel was last told, so the "Type on" list can open and close without a new status.
     private var shown: (status: KeyboardDictationClient.Status, destinations: [DictationDestination],
                         destinationID: String?, destinationName: String?) = (.idle, [], nil, nil)
+
+    func updateNearbyComputers(_ ids: Set<String>) {
+        guard ids != nearbyIDs else { return }
+        nearbyIDs = ids
+        if typeOnShown {
+            typeOnPanel.show(destinations: shown.destinations, selectedID: shown.destinationID, nearbyIDs: nearbyIDs)
+        }
+    }
 
     private func openTypeOn() {
         typeOnShown = true

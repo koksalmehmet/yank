@@ -40,13 +40,19 @@ final class ServerSyncController {
     private static let pairingDigitsFeature = "pairing-2"
     #if os(macOS)
     @ObservationIgnored private var typedTextLANListener: TypedTextLANListener?
-    @ObservationIgnored var receiveTypedTextLAN: ((Notice) async -> Bool)?
-    #else
+    @ObservationIgnored private var typedTextOpeningKeyID: Data?
+    @ObservationIgnored var receiveTypedTextLAN: ((Notice, TypedTextLANAccount) async -> Bool)?
+
+    func isCurrentTypedTextOpeningKey(_ keyID: Data) -> Bool {
+        guard !stopped, !suspended, case .active = accountStatus else { return false }
+        return typedTextOpeningKeyID == keyID
+    }
+    #endif
+
     func typedTextLANAccount() async throws(SyncAccountError) -> TypedTextLANAccount {
         guard case .active = accountStatus, let coordinator = account?.coordinator else { throw .noActiveAccount }
         return try await coordinator.typedTextLANAccount()
     }
-    #endif
 
     private(set) var accountStatus: SyncAccountStatus = .empty
     private(set) var status: SyncEngineStatus = .idle
@@ -655,21 +661,30 @@ final class ServerSyncController {
 
     #if os(macOS)
     private func updateTypingListener(_ coordinator: SyncAccountCoordinator, engineID id: UUID) async {
-        guard let receiveTypedTextLAN else { return }
         do {
             let lanAccount = try await coordinator.typedTextLANAccount()
             guard !stopped, !suspended, !Task.isCancelled, engineID == id,
                   case .active = accountStatus else { return }
-            guard typedTextLANListener?.sharesEpoch(with: lanAccount) != true else { return }
+            let keyID = lanAccount.openingKeyID
+            guard let receiveTypedTextLAN, typedTextLANListener == nil || typedTextOpeningKeyID != keyID else {
+                typedTextOpeningKeyID = keyID
+                return
+            }
             typedTextLANListener?.stop()
             typedTextLANListener = nil
-            typedTextLANListener = try TypedTextLANListener(account: lanAccount, deviceID: coordinator.deviceID,
-                                                            accept: receiveTypedTextLAN)
+            typedTextOpeningKeyID = keyID
+            do {
+                typedTextLANListener = try TypedTextLANListener(account: lanAccount, deviceID: coordinator.deviceID,
+                                                                accept: receiveTypedTextLAN)
+            } catch {
+                Log.app.warning("Could not start local-network typing.")
+            }
         } catch {
             guard engineID == id else { return }
             typedTextLANListener?.stop()
             typedTextLANListener = nil
-            Log.app.warning("Could not start local-network typing.")
+            typedTextOpeningKeyID = nil
+            Log.app.warning("Could not load the account key for local-network typing.")
         }
     }
     #endif
@@ -679,6 +694,7 @@ final class ServerSyncController {
         if !keepsTypingListener {
             typedTextLANListener?.stop()
             typedTextLANListener = nil
+            typedTextOpeningKeyID = nil
         }
         #endif
         engineID = nil
@@ -823,6 +839,7 @@ final class ServerSyncController {
         #if os(macOS)
         typedTextLANListener?.stop()
         typedTextLANListener = nil
+        typedTextOpeningKeyID = nil
         #endif
         Task { [self] in await restartEngine(coordinator) }
         return true

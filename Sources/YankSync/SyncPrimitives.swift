@@ -150,7 +150,7 @@ public struct YankSync: Sendable {
     }
 
     @_spi(SelfTest) public static func readBase64URL(_ text: String) -> Data? {
-        readBase64URL(text, count: text.utf8.count * 3 / 4)
+        readBase64URL(text, count: text.prefix { $0 != "=" }.utf8.count * 3 / 4)
     }
 
     static func base64URLLength(byteCount: Int) -> Int {
@@ -158,12 +158,16 @@ public struct YankSync: Sendable {
     }
 
     @_spi(SelfTest) public static func readBase64URL(_ text: String, count: Int) -> Data? {
-        guard text.utf8.count == base64URLLength(byteCount: count) else { return nil }
-        let base64 = text.replacingOccurrences(of: "-", with: "+")
+        let unpadded = String(text.prefix { $0 != "=" })
+        let length = unpadded.utf8.count
+        guard length == base64URLLength(byteCount: count) else { return nil }
+        let padding = (4 - length % 4) % 4
+        let suffix = String(repeating: "=", count: padding)
+        guard text == unpadded || text == unpadded + suffix else { return nil }
+        let base64 = unpadded.replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
-        let padded = base64 + String(repeating: "=", count: (4 - base64.utf8.count % 4) % 4)
-        guard let bytes = Data(base64Encoded: padded),
-              bytes.count == count, base64URL(bytes) == text else { return nil }
+        guard let bytes = Data(base64Encoded: base64 + suffix),
+              bytes.count == count, base64URL(bytes) == unpadded else { return nil }
         return bytes
     }
 }

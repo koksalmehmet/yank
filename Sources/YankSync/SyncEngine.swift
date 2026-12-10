@@ -626,12 +626,34 @@ public actor SyncEngine {
         try checkCancellation()
         let envelope: SyncRecordEnvelope
         let digest: Data
+        let noticeOpeningKeyID: Data?
         do {
             guard try record.entry.recordID() == id else { throw SyncError.invalidRecord }
             let sealed = try record.sealedRecord()
             if UInt64(sealed.ciphertext.count) > info.maxRecordBytes { throw SyncEngineError.recordTooLarge }
-            envelope = try SyncRecordEnvelope(bytes: sync.openRecord(sealed, accountID: keys.accountID,
-                dataKeys: keys.dataKeys, collection: id.collection, recordID: id.id))
+            let plain: Data
+            #if os(macOS)
+            if id.collection == .notices {
+                do {
+                    plain = try sync.openRecord(sealed, accountID: keys.accountID, dataKey: keys.dataKey,
+                                                collection: id.collection, recordID: id.id)
+                    noticeOpeningKeyID = TypedTextLANAccount(keys: keys, sync: sync).openingKeyID
+                } catch SyncError.authenticationFailed {
+                    plain = try sync.openRecord(sealed, accountID: keys.accountID, dataKeys: keys.retiredDataKeys,
+                                                collection: id.collection, recordID: id.id)
+                    noticeOpeningKeyID = nil
+                }
+            } else {
+                plain = try sync.openRecord(sealed, accountID: keys.accountID, dataKeys: keys.dataKeys,
+                                            collection: id.collection, recordID: id.id)
+                noticeOpeningKeyID = nil
+            }
+            #else
+            plain = try sync.openRecord(sealed, accountID: keys.accountID, dataKeys: keys.dataKeys,
+                                        collection: id.collection, recordID: id.id)
+            noticeOpeningKeyID = nil
+            #endif
+            envelope = try SyncRecordEnvelope(bytes: plain)
             digest = try sync.crypto.sha256(envelope.encoded())
         } catch let error as SyncError { throw .record(error) }
         catch let error as SyncEngineError { throw error }
@@ -659,7 +681,8 @@ public actor SyncEngine {
         }
         let agreement = SyncAgreement(position: record.entry.position, envelopeDigest: digest,
                                       newestChange: newestChange, files: envelope.files)
-        let resolved = SyncIncomingItem(id: id, envelope: envelope, unavailableFiles: unavailable)
+        let resolved = SyncIncomingItem(id: id, envelope: envelope, unavailableFiles: unavailable,
+                                        noticeOpeningKeyID: noticeOpeningKeyID)
         return OpenedItem(id: id, item: resolved, agreement: agreement, fileErrors: fileErrors)
     }
 

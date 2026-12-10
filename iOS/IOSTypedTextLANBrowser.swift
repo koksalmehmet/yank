@@ -12,14 +12,20 @@ struct TypedTextLANSighting: Codable, Sendable {
     let name: String
     let tag: String
     let seenAt: Date
+    let interfaceIndex: Int?
+    let interfaceName: String?
 
     var isRecent: Bool {
         let age = Date().timeIntervalSince(seenAt)
         return (0...Self.lifetime).contains(age)
     }
 
-    var endpoint: NWEndpoint {
-        .service(name: name, type: Self.serviceType, domain: Self.domain, interface: nil)
+    func endpoint(on interface: NWInterface) -> NWEndpoint {
+        .service(name: name, type: Self.serviceType, domain: Self.domain, interface: interface)
+    }
+
+    func matches(_ interface: NWInterface) -> Bool {
+        interface.index == interfaceIndex && interface.name == interfaceName
     }
 }
 
@@ -31,15 +37,23 @@ final class IOSTypedTextLANBrowser {
     private var heartbeat: Task<Void, Never>?
     private var visible: [Service] = []
     private(set) var sightings: [TypedTextLANSighting] = []
+    private let pathMonitor: NWPathMonitor?
 
     private struct Service {
         let name: String
         let tag: String
+        let interface: NWInterface
+    }
+
+    init(recoverInterfaces: Bool = false) {
+        pathMonitor = recoverInterfaces ? NWPathMonitor() : nil
+        pathMonitor?.start(queue: .main)
     }
 
     isolated deinit {
         browser?.cancel()
         heartbeat?.cancel()
+        pathMonitor?.cancel()
     }
 
     func start(publish: (@MainActor @Sendable ([TypedTextLANSighting]) -> Void)? = nil) {
@@ -51,11 +65,12 @@ final class IOSTypedTextLANBrowser {
             MainActor.assumeIsolated {
                 guard let self, let browser, self.browser === browser else { return }
                 self.visible = results.lazy.compactMap { result -> Service? in
-                    guard case .service(let name, _, _, _) = result.endpoint,
+                    guard case .service(let name, _, _, let discoveredInterface) = result.endpoint,
+                          let interface = discoveredInterface ?? result.interfaces.first,
                           case .bonjour(let record) = result.metadata,
                           case .string("1")? = record.getEntry(for: "v"),
                           case .string(let tag)? = record.getEntry(for: "t"), tag.utf8.count == 22 else { return nil }
-                    return Service(name: name, tag: tag)
+                    return Service(name: name, tag: tag, interface: interface)
                 }.prefix(Self.maximumSightings).map { $0 }
                 self.update(publish)
             }
@@ -88,9 +103,19 @@ final class IOSTypedTextLANBrowser {
         visible = []
     }
 
+    func endpoint(for sighting: TypedTextLANSighting) -> NWEndpoint? {
+        let interface = visible.first { service in
+            service.name == sighting.name && service.tag == sighting.tag && sighting.matches(service.interface)
+        }?.interface ?? pathMonitor?.currentPath.availableInterfaces.first(where: sighting.matches)
+        return interface.map { sighting.endpoint(on: $0) }
+    }
+
     private func update(_ publish: (@MainActor @Sendable ([TypedTextLANSighting]) -> Void)?) {
         let now = Date()
-        sightings = visible.map { TypedTextLANSighting(name: $0.name, tag: $0.tag, seenAt: now) }
+        sightings = visible.map {
+            TypedTextLANSighting(name: $0.name, tag: $0.tag, seenAt: now,
+                                 interfaceIndex: $0.interface.index, interfaceName: $0.interface.name)
+        }
         publish?(sightings)
     }
 }

@@ -58,6 +58,7 @@ final class MeetingRecorder {
     private var youHeard: TimeInterval = 0
     private var themHeard: TimeInterval = 0
     @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var transcription: Task<Void, Never>?
     @ObservationIgnored private var clock: Task<Void, Never>?
     @ObservationIgnored private var savedObserver: NSObjectProtocol?
     @ObservationIgnored private var audioWrite: Task<URL, Error>?
@@ -161,8 +162,13 @@ final class MeetingRecorder {
         work = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: Self.windowSeconds) } catch { return }
-                guard let self else { return }
-                await listen(microphone.drain(), system.drain())
+                guard let self, phase == .recording, !Task.isCancelled else { return }
+                let you = microphone.drain()
+                let them = system.drain()
+                let pass = Task { await self.listen(you, them) }
+                transcription = pass
+                await pass.value
+                transcription = nil
             }
         }
         return true
@@ -225,6 +231,7 @@ final class MeetingRecorder {
         defer { phase = .idle }
         clock?.cancel()
         work?.cancel()
+        transcription?.cancel()
         keep(microphone.stop(), microphone: true)
         keep(await system.stop())
         closeTracks()
@@ -252,10 +259,11 @@ final class MeetingRecorder {
     private func endCapture() async -> (you: [Float], them: [SystemAudioCapture.Stretch]) {
         clock?.cancel()
         work?.cancel()
+        let you = microphone.stop()
+        let them = await system.stop()
         await work?.value
         work = nil
-        let you = microphone.stop()
-        return (you, await system.stop())
+        return (you, them)
     }
 
     private func saveRecording(id: UUID) async -> Bool {
