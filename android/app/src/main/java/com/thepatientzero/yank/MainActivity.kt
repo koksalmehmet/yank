@@ -65,7 +65,10 @@ import com.thepatientzero.yank.ui.devices.RecoveryKeyScreen
 import com.thepatientzero.yank.ui.digest.DigestScreen
 import com.thepatientzero.yank.ui.meetings.MeetingsScreen
 import com.thepatientzero.yank.ui.onboarding.FirstRunScreen
+import com.thepatientzero.yank.ui.saved.AskLibraryScreen
+import com.thepatientzero.yank.ui.saved.AskScope
 import com.thepatientzero.yank.ui.saved.NEW_NOTE_ID
+import com.thepatientzero.yank.ui.saved.VoiceRecordScreen
 import com.thepatientzero.yank.ui.saved.SavedItemScreen
 import com.thepatientzero.yank.ui.settings.SettingsScreen
 import com.thepatientzero.yank.ui.speech.SpeechScreen
@@ -100,6 +103,7 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val settings by app.settingsStore.settings.collectAsState()
+            val aiConfig by app.aiProvider.config.collectAsState()
             val clips by app.clipRepository.observeLiveClips().collectAsState(initial = null)
             val snippets by app.clipRepository.observeLiveSnippets().collectAsState(initial = emptyList())
             val quicklinks by app.clipRepository.observeLiveQuicklinks().collectAsState(initial = emptyList())
@@ -245,6 +249,8 @@ class MainActivity : FragmentActivity() {
                                         onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                                         onOpenSaved = { id -> navController.navigate("$ROUTE_SAVED/$id") },
                                         onNewNote = { navController.navigate("$ROUTE_SAVED/$NEW_NOTE_ID") },
+                                        onNewVoice = { navController.navigate(ROUTE_VOICE) },
+                                        onAskLibrary = if (aiConfig.isReady) { { navController.navigate("$ROUTE_ASK/${AskScope.LIBRARY.name}") } } else null,
                                         digestCard = digestCard,
                                         onOpenDigest = { navController.navigate(ROUTE_DIGEST) },
                                         onDismissDigest = { app.digestDismissal.dismissToday() },
@@ -256,6 +262,25 @@ class MainActivity : FragmentActivity() {
                                         id = entry.arguments?.getString(ARG_SAVED_ID).orEmpty(),
                                         saved = app.clipRepository.saved,
                                         syncEngine = app.syncEngine,
+                                        onBack = { navController.popBackStack() },
+                                    )
+                                }
+
+                                composable("$ROUTE_ASK/{$ARG_ASK_SCOPE}") { entry ->
+                                    AskLibraryScreen(
+                                        scope = AskScope.entries.firstOrNull { it.name == entry.arguments?.getString(ARG_ASK_SCOPE) } ?: AskScope.LIBRARY,
+                                        saved = app.clipRepository.saved,
+                                        provider = app.aiProvider,
+                                        onOpenSaved = { id -> navController.navigate("$ROUTE_SAVED/$id") },
+                                        onBack = { navController.popBackStack() },
+                                    )
+                                }
+
+                                composable(ROUTE_VOICE) {
+                                    VoiceRecordScreen(
+                                        onSaved = { id ->
+                                            navController.navigate("$ROUTE_SAVED/$id") { popUpTo(ROUTE_VOICE) { inclusive = true } }
+                                        },
                                         onBack = { navController.popBackStack() },
                                     )
                                 }
@@ -286,6 +311,7 @@ class MainActivity : FragmentActivity() {
                                         settingsStore = app.settingsStore,
                                         builder = app.digest,
                                         onOpenSaved = { id -> navController.navigate("$ROUTE_SAVED/$id") },
+                                        onDismissBack = { id -> app.clipRepository.saved.dismiss(id) },
                                         onBack = { navController.popBackStack() },
                                     )
                                 }
@@ -296,6 +322,7 @@ class MainActivity : FragmentActivity() {
                                         speech = app.speech,
                                         onOpenSaved = { id -> navController.navigate("$ROUTE_SAVED/$id") },
                                         onOpenDictation = { navController.navigate(ROUTE_SPEECH) },
+                                        onAskMeetings = if (aiConfig.isReady) { { navController.navigate("$ROUTE_ASK/${AskScope.MEETINGS.name}") } } else null,
                                         onBack = { navController.popBackStack() },
                                     )
                                 }
@@ -514,6 +541,9 @@ class MainActivity : FragmentActivity() {
         private const val ROUTE_CLIPS = "clips"
         private const val ROUTE_SAVED = "saved"
         private const val ARG_SAVED_ID = "id"
+        private const val ROUTE_VOICE = "voice"
+        private const val ROUTE_ASK = "ask"
+        private const val ARG_ASK_SCOPE = "scope"
         private const val ROUTE_SETTINGS = "settings"
         private const val ROUTE_SPEECH = "speech"
         private const val ROUTE_TYPE_ON = "type_on"

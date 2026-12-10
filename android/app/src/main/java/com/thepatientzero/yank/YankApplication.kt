@@ -19,6 +19,7 @@ import com.thepatientzero.yank.meeting.MeetingRecorder
 import com.thepatientzero.yank.security.AppLockManager
 import com.thepatientzero.yank.speech.SpeechModelStore
 import com.thepatientzero.yank.speech.SpeechRuntime
+import com.thepatientzero.yank.speech.VoiceMemo
 import com.thepatientzero.yank.sync.SyncEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +51,8 @@ class YankApplication : Application() {
         private set
     lateinit var aiProvider: AiProvider
         private set
+    lateinit var voiceMemo: VoiceMemo
+        private set
     lateinit var digest: DigestBuilder
         private set
     lateinit var digestDismissal: DigestDismissal
@@ -71,6 +74,7 @@ class YankApplication : Application() {
         speech = SpeechRuntime(this, settingsStore, SpeechModelStore(this), applicationScope)
         aiProvider = AiProvider(this, syncVault)
         meetings = MeetingRecorder(this, speech, clipRepository.saved, LibraryAi(aiProvider), applicationScope)
+        voiceMemo = VoiceMemo(this, speech, clipRepository.saved, applicationScope)
         digest = DigestBuilder(database, syncVault)
         digestDismissal = DigestDismissal(this)
         learnedWords = LearnedWords(this)

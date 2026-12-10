@@ -116,6 +116,7 @@ fun TypeOnScreen(
             Spacer(modifier = Modifier.width(TOP_BAR_SIDE))
         }
         Column(modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+            SpeechModelSetup(speech.models)
             when {
                 !syncState.connected -> Hint("Turn on sync first. Your computer has to be one of your devices.")
                 computers.isEmpty() -> Hint("No computer is paired yet. Add one under Devices.")

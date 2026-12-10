@@ -3,8 +3,10 @@
 
 package com.thepatientzero.yank.digest
 
+import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.NoticeEntity
 import com.thepatientzero.yank.data.SavedRecord
+import com.thepatientzero.yank.data.SavedRowWords
 import com.thepatientzero.yank.data.SyncSeedVault
 import com.thepatientzero.yank.data.YankDatabase
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +24,8 @@ data class DigestTodo(val meetingId: String, val meetingName: String, val todoId
 /** A thing saved in the last day. */
 data class DigestItem(val id: String, val name: String)
 
+data class DigestBack(val id: String, val name: String, val meta: String)
+
 /** One row of the morning card: what it says, and the time or day beside it. A meeting row has the meeting's [meetingId]. */
 data class DigestRow(val title: String, val meta: String, val meetingId: String? = null)
 
@@ -29,8 +33,14 @@ data class DigestRow(val title: String, val meta: String, val meetingId: String?
  * The morning card. [runs] has one row for each agent run that ended in the last day, "<Agent> finished: <task>" with the time.
  * [meetings] has one row for each meeting with to-dos open for the person, "N open to-dos for you from <meeting>" with the day.
  */
-data class DigestCard(val runs: List<DigestRow>, val meetings: List<DigestRow>, val todos: List<DigestTodo>, val recent: List<DigestItem>) {
-    val isEmpty: Boolean get() = runs.isEmpty() && meetings.isEmpty() && recent.isEmpty()
+data class DigestCard(
+    val runs: List<DigestRow>,
+    val meetings: List<DigestRow>,
+    val todos: List<DigestTodo>,
+    val recent: List<DigestItem>,
+    val back: List<DigestBack>,
+) {
+    val isEmpty: Boolean get() = runs.isEmpty() && meetings.isEmpty() && recent.isEmpty() && back.isEmpty()
 }
 
 /**
@@ -65,7 +75,14 @@ class DigestBuilder(private val database: YankDatabase, private val vault: SyncS
             .sortedByDescending { it.createdAtMs }
             .take(MAX_RECENT)
             .map { DigestItem(it.id, it.name) }
-        DigestCard(runs, meetings, openByMeeting.flatMap { it.third }, recent)
+        val zone = ZoneId.systemDefault()
+        val startOfToday = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+        val copied = database.clipDao().getLiveTextClipsSince(startOfToday).map { Resurfacing.Copied(it.textContent.orEmpty(), ClipRepository.displayTitle(it)) }
+        val back = Resurfacing.pick(items, copied, nowMs, startOfToday).map {
+            val saved = "saved ${SavedRowWords.savedDay(it.createdAtMs)}"
+            DigestBack(it.id, it.name, if (it.reason == ResurfaceReason.RELATED) "Related · $saved" else saved)
+        }
+        DigestCard(runs, meetings, openByMeeting.flatMap { it.third }, recent, back)
     }
 
     /** True for a keep-awake notice that tells how an agent run ended. */

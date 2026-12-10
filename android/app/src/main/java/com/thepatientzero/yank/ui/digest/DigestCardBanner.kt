@@ -39,6 +39,7 @@ fun DigestCardBanner(card: DigestCard, onOpen: () -> Unit, onDismiss: () -> Unit
     val lines = buildList {
         addAll(card.runs)
         addAll(card.meetings)
+        addAll(card.back.map { DigestRow(it.name, it.meta) })
         if (card.recent.isNotEmpty()) add(DigestRow(if (card.recent.size == 1) "1 new save in the last day" else "${card.recent.size} new saves in the last day", ""))
     }.take(MAX_LINES)
     Row(

@@ -77,6 +77,20 @@
         </activity>
 
         <activity
+            android:name=".speech.ReadSelectionActivity"
+            android:exported="true"
+            android:label="@string/read_aloud_with_yank"
+            android:theme="@style/Theme.Yank.Translucent"
+            android:excludeFromRecents="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".capture.CaptureActivity"
             android:exported="false"
             android:excludeFromRecents="true"

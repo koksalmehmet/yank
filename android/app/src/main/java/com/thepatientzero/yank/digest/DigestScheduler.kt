@@ -88,6 +88,7 @@ object DigestNotifier {
         val parts = buildList {
             if (card.runs.isNotEmpty()) add("${card.runs.size} finished overnight")
             if (card.todos.isNotEmpty()) add("${card.todos.size} to do")
+            if (card.back.isNotEmpty()) add("${card.back.size} to revisit")
             if (card.recent.isNotEmpty()) add("${card.recent.size} saved")
         }
         val built = NotificationCompat.Builder(context, CHANNEL_ID)

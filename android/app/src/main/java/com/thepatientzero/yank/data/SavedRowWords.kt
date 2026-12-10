@@ -18,6 +18,8 @@ import java.util.Locale
 object SavedRowWords {
     private const val DAY_SKELETON = "dMMM"
     private const val MS_PER_MINUTE = 60_000L
+    private const val MS_PER_SECOND = 1_000L
+    private const val SECONDS_PER_MINUTE = 60L
     private const val NOT_DOWNLOADED = "Not downloaded"
 
     /** A due day this close after the meeting is shown as a weekday; a later one as a date. */
@@ -31,6 +33,7 @@ object SavedRowWords {
         SavedRecord.KIND_NOTE -> "note"
         SavedRecord.KIND_PAGE -> "saved ${day(record.createdAtMs)}"
         SavedRecord.KIND_MEETING -> meeting(record)
+        SavedRecord.KIND_VOICE -> "voice · ${clock(record.durationMs ?: 0L)}"
         SavedRecord.KIND_FILE -> listOfNotNull(
             record.size?.let { Formatter.formatShortFileSize(context, it) },
             NOT_DOWNLOADED.takeUnless { files.exists(record.id, SavedRecord.FILE_CONTENT) },
@@ -49,6 +52,13 @@ object SavedRowWords {
         val dueDay = Instant.ofEpochMilli(dueMs).atZone(zone).toLocalDate()
         val daysAfter = ChronoUnit.DAYS.between(Instant.ofEpochMilli(meetingMs).atZone(zone).toLocalDate(), dueDay)
         return if (daysAfter in 0..WEEKDAY_WINDOW_DAYS) dueDay.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()) else day(dueMs)
+    }
+
+    fun savedDay(ms: Long): String = day(ms)
+
+    fun clock(durationMs: Long): String {
+        val seconds = durationMs / MS_PER_SECOND
+        return "${seconds / SECONDS_PER_MINUTE}:${(seconds % SECONDS_PER_MINUTE).toString().padStart(2, '0')}"
     }
 
     private fun meeting(record: SavedRecord): String {

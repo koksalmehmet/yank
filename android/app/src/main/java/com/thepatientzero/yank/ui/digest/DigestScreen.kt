@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +50,7 @@ import com.thepatientzero.yank.ui.components.YankSwitch
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
+import kotlinx.coroutines.launch
 import java.util.Calendar
 
 private val TOP_BAR_HEIGHT = 56.dp
@@ -64,11 +67,13 @@ fun DigestScreen(
     settingsStore: SettingsStore,
     builder: DigestBuilder,
     onOpenSaved: (String) -> Unit,
+    onDismissBack: suspend (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val colors = LocalYankColors.current
     var card by remember { mutableStateOf<DigestCard?>(null) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { card = builder.build(System.currentTimeMillis()) }
 
     Column(modifier = Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding()) {
@@ -92,7 +97,7 @@ fun DigestScreen(
             when {
                 current == null -> Unit
                 current.isEmpty -> Text(
-                    text = "Nothing yet today. Agent runs that finish, meeting to-dos and new saves show up here.",
+                    text = "Nothing yet today. Agent runs that finish, meeting to-dos, new saves and older saves worth coming back to show up here.",
                     fontSize = YankType.meta,
                     color = colors.text2,
                     modifier = Modifier.padding(YankSpace.s4),
@@ -108,6 +113,29 @@ fun DigestScreen(
                                     value = row.meta,
                                     divider = index < rows.lastIndex,
                                     onClick = row.meetingId?.let { id -> { onOpenSaved(id) } },
+                                )
+                            }
+                        }
+                    }
+                    if (current.back.isNotEmpty()) {
+                        GroupTitle("Back today")
+                        GroupCard {
+                            current.back.forEachIndexed { index, item ->
+                                GroupRow(
+                                    title = item.name,
+                                    subtitle = item.meta,
+                                    divider = index < current.back.lastIndex,
+                                    onClick = { onOpenSaved(item.id) },
+                                    trailing = {
+                                        IconButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    onDismissBack(item.id)
+                                                    card = builder.build(System.currentTimeMillis())
+                                                }
+                                            },
+                                        ) { Icon(Icons.Outlined.Close, contentDescription = "Do not bring back ${item.name}") }
+                                    },
                                 )
                             }
                         }

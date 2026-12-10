@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -89,6 +90,7 @@ internal fun ClipActionsSheet(
     onOpenImage: () -> Unit,
     onCopy: () -> Unit,
     onSave: () -> Unit,
+    onSaveAsSnippet: () -> Unit,
     onRemoveFromSaved: () -> Unit,
     onEdit: () -> Unit,
     onShareLink: () -> Unit,
@@ -186,8 +188,9 @@ internal fun ClipActionsSheet(
             ActionRow(Icons.Outlined.ContentCopy, "Copy", onCopy)
             if (clip.isPinned) {
                 ActionRow(Icons.Filled.Bookmark, "Remove from Saved", onRemoveFromSaved)
-            } else if (SavedContent.textOf(clip) != null) {
-                ActionRow(Icons.Outlined.BookmarkBorder, "Save…", onSave)
+            } else {
+                ActionRow(Icons.Outlined.BookmarkBorder, "Save", onSave)
+                if (SavedContent.textOf(clip) != null) ActionRow(Icons.Outlined.BookmarkAdd, "Save as snippet…", onSaveAsSnippet)
             }
             if (canShareLink) {
                 ActionRow(Icons.Outlined.IosShare, "Share link", onShareLink)

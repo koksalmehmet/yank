@@ -75,6 +75,7 @@ import com.thepatientzero.yank.data.SavedRowWords
 import com.thepatientzero.yank.speech.MeetingTranscript
 import com.thepatientzero.yank.speech.ReadAloud
 import com.thepatientzero.yank.speech.ReadAloudState
+import com.thepatientzero.yank.speech.VoiceMemoEncoder
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.ui.components.YankButton
 import com.thepatientzero.yank.ui.components.YankField
@@ -99,7 +100,8 @@ private val TOP_BAR_HEIGHT = 56.dp
 private val TOP_BAR_SIDE = 48.dp
 private val FOOTER_ICON = 18.dp
 private const val MIME_TEXT = "text/plain"
-private const val MIME_ANY = "*/*"
+internal const val MIME_ANY = "*/*"
+private const val MIME_PDF = "application/pdf"
 
 /** The type the system knows for the extension of [fileName], or any type when it has none. */
 private fun mimeTypeOfName(fileName: String): String =
@@ -115,6 +117,7 @@ fun SavedItemScreen(
 ) {
     val item by remember(id) { saved.observe(id) }.collectAsState(initial = null)
     val current = item?.takeIf { !it.deleted }
+    LaunchedEffect(current?.id) { current?.let { saved.markOpened(it.id) } }
     when {
         id == NEW_NOTE_ID -> NoteScreen(item = null, saved = saved, onBack = onBack)
         current == null -> ScreenFrame(title = "", onBack = onBack) { CenteredText("This item is gone.") }
@@ -122,6 +125,7 @@ fun SavedItemScreen(
         current.kind == SavedRecord.KIND_PAGE -> PageScreen(current, saved, syncEngine, onBack)
         current.kind == SavedRecord.KIND_FILE -> FileScreen(current, saved, syncEngine, onBack)
         current.kind == SavedRecord.KIND_MEETING -> MeetingScreen(current, saved, syncEngine, onBack)
+        current.kind == SavedRecord.KIND_VOICE -> VoiceScreen(current, saved, syncEngine, onBack)
         else -> ScreenFrame(title = current.name, onBack = onBack) {
             CenteredText("This item was saved by a newer version of Yank.")
         }
@@ -131,7 +135,7 @@ fun SavedItemScreen(
 // Shared pieces
 
 @Composable
-private fun ScreenFrame(
+internal fun ScreenFrame(
     title: String,
     onBack: () -> Unit,
     menu: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
@@ -220,7 +224,7 @@ private enum class ItemDialog { RENAME, GROUP, DELETE }
 
 /** The menu entries and dialogs every kind of item has: rename, group and delete. */
 @Composable
-private fun rememberCommonItemMenu(
+internal fun rememberCommonItemMenu(
     item: SavedItemEntity,
     saved: SavedRepository,
     what: String,
@@ -276,19 +280,19 @@ private fun rememberCommonItemMenu(
     }
 }
 
-private fun copyText(context: Context, text: String) {
+internal fun copyText(context: Context, text: String) {
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     manager.setPrimaryClip(ClipData.newPlainText("Yank", text))
 }
 
-private fun shareText(context: Context, text: String) {
+internal fun shareText(context: Context, text: String) {
     context.startActivity(
         Intent.createChooser(Intent(Intent.ACTION_SEND).setType(MIME_TEXT).putExtra(Intent.EXTRA_TEXT, text), null),
     )
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+internal fun SectionLabel(text: String) {
     Text(
         text = text,
         fontSize = YankType.meta,
@@ -299,7 +303,7 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun ActionRow(vararg actions: Pair<String, () -> Unit>) {
+internal fun ActionRow(vararg actions: Pair<String, () -> Unit>) {
     Row(horizontalArrangement = Arrangement.spacedBy(YankSpace.s2), modifier = Modifier.padding(top = YankSpace.s3)) {
         for ((label, onClick) in actions) {
             YankSecondaryButton(onClick = onClick) {
@@ -309,7 +313,7 @@ private fun ActionRow(vararg actions: Pair<String, () -> Unit>) {
     }
 }
 
-private fun timeLabel(context: Context, ms: Long): String =
+internal fun timeLabel(context: Context, ms: Long): String =
     DateFormat.getMediumDateFormat(context).format(Date(ms)) + " " + DateFormat.getTimeFormat(context).format(Date(ms))
 
 // Notes
@@ -698,7 +702,23 @@ private fun FileScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
         }
     }
 
+    val isPdf = mimeTypeOfName(record?.fileName ?: item.name) == MIME_PDF
+    var pdfUnreadable by remember(item.id) { mutableStateOf(false) }
+
     ScreenFrame(title = item.name, onBack = onBack, menu = menu) {
+        if (isPdf && onPhone && !pdfUnreadable) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                PdfReader(
+                    file = saved.files.fileFor(item.id, SavedRecord.FILE_CONTENT),
+                    onUnreadable = { pdfUnreadable = true },
+                    modifier = Modifier.weight(1f),
+                )
+                Row(modifier = Modifier.navigationBarsPadding().padding(horizontal = YankSpace.s4, vertical = YankSpace.s2)) {
+                    ActionRow("Open in another app" to { send(Intent.ACTION_VIEW) }, "Share" to { send(Intent.ACTION_SEND) })
+                }
+            }
+            return@ScreenFrame
+        }
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = YankSpace.s4),
         ) {
@@ -740,8 +760,6 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
     var showTranscript by remember(item.id) { mutableStateOf(false) }
     var busy by remember(item.id) { mutableStateOf(false) }
     var message by remember(item.id) { mutableStateOf<String?>(null) }
-    val meetings = (context.applicationContext as YankApplication).meetings
-    var audioOnPhone by remember(item.id) { mutableStateOf(meetings.audioOf(item.id) != null) }
     var confirmAudioDelete by remember(item.id) { mutableStateOf(false) }
 
     fun loadTranscript() {
@@ -817,9 +835,10 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
                     ActionRow((if (busy) "Getting it…" else "Show transcript") to { if (!busy) loadTranscript() })
                 }
             }
-            if (audioOnPhone) {
+            if (record?.hasAudio == true) {
                 SectionLabel("Recording")
-                Text("The audio is on this phone only.", fontSize = YankType.meta, color = colors.text2)
+                val lengthMs = ((record.endedAtMs ?: 0L) - (record.startedAtMs ?: 0L)).coerceAtLeast(0L)
+                RecordingPlayer(item, saved, syncEngine, VoiceMemoEncoder.MIME_TYPE, lengthMs)
                 ActionRow("Delete the audio" to { confirmAudioDelete = true })
             }
             message?.let { Text(it, fontSize = YankType.meta, color = colors.bad, modifier = Modifier.padding(top = YankSpace.s3)) }
@@ -830,12 +849,11 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
         AlertDialog(
             onDismissRequest = { confirmAudioDelete = false },
             title = { Text("Delete the audio?") },
-            text = { Text("The transcript stays. The recording cannot be brought back.") },
+            text = { Text("The transcript stays. The recording is removed from your other devices too and cannot be brought back.") },
             confirmButton = {
                 YankSecondaryButton(onClick = {
                     confirmAudioDelete = false
-                    meetings.deleteAudio(item.id)
-                    audioOnPhone = false
+                    scope.launch { saved.removeMeetingAudio(item.id) }
                 }) { Text("Delete") }
             },
             dismissButton = { YankSecondaryButton(onClick = { confirmAudioDelete = false }) { Text("Cancel") } },

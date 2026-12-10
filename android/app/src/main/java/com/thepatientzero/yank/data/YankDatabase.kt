@@ -38,6 +38,9 @@ interface ClipDao {
     @Query("SELECT * FROM clips WHERE deletedAtMs IS NULL")
     suspend fun getAllNonDeletedClips(): List<ClipEntity>
 
+    @Query("SELECT * FROM clips WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND type = 'text' AND timestampMs >= :sinceMs")
+    suspend fun getLiveTextClipsSince(sinceMs: Long): List<ClipEntity>
+
     @Query("SELECT * FROM clips WHERE pendingDeleteAtMs IS NOT NULL AND deletedAtMs IS NULL")
     suspend fun getPendingDeletes(): List<ClipEntity>
 

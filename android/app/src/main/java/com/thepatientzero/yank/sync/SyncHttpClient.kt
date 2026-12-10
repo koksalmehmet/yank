@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -30,6 +31,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -206,6 +208,7 @@ data class ServerInfo(
     val maxWaitSeconds: Int = 30,
     val push: Boolean = false,
     val features: List<String> = emptyList(),
+    val resumableUpload: Boolean = false,
 ) {
     val rotatesKeys: Boolean get() = FEATURE_KEY_ROTATION in features
 }
@@ -244,6 +247,12 @@ data class ChangePage(
 @Serializable
 data class PutRecordResponse(
     val position: Long,
+)
+
+@Serializable
+data class UploadState(
+    val offset: Long,
+    val done: Boolean = false,
 )
 
 @Serializable
@@ -529,6 +538,97 @@ class SyncHttpClient(
                 connection.disconnect()
             }
         }
+    }
+
+    suspend fun uploadFileResumable(
+        serverAddress: String,
+        keys: AccountKeys,
+        fileIdHex: String,
+        sourceFile: File,
+    ) {
+        val length = sourceFile.length()
+        var restarts = 0
+        while (true) {
+            try {
+                var state = startUpload(serverAddress, keys, fileIdHex, length)
+                while (!state.done) {
+                    state = sendUploadPart(serverAddress, keys, fileIdHex, sourceFile, length, state.offset)
+                }
+                return
+            } catch (error: IOException) {
+                val refused = error is SyncHttpException && error.statusCode < STATUS_SERVER_ERROR
+                restarts++
+                if (refused || restarts > MAX_UPLOAD_RESTARTS) throw error
+                Log.w(TAG, "Upload of $fileIdHex stopped, asking the server where to continue: ${error.message}")
+            }
+        }
+    }
+
+    suspend fun abandonUpload(serverAddress: String, keys: AccountKeys, fileIdHex: String) {
+        val response = account(
+            method = "DELETE",
+            serverAddress = serverAddress,
+            path = "/v1/files/$fileIdHex/upload",
+            keys = keys,
+        )
+        if (response.status != 204 && response.status != STATUS_NOT_FOUND) throw parseError(response.status, response.body)
+    }
+
+    private suspend fun startUpload(serverAddress: String, keys: AccountKeys, fileIdHex: String, length: Long): UploadState {
+        val response = sendJson(
+            serverAddress,
+            keys,
+            "POST",
+            "/v1/files/$fileIdHex/upload",
+            """{"length":$length}""".toByteArray(Charsets.UTF_8),
+        )
+        if (response.status == STATUS_PAYLOAD_TOO_LARGE && yankErrorCode(response.body) == FILE_TOO_LARGE_CODE) {
+            throw SyncHttpException(statusCode = STATUS_PAYLOAD_TOO_LARGE, errorCode = SyncEngine.TOO_LARGE_CODE)
+        }
+        ensureOk(response.status, response.body)
+        return decodeJson(UploadState.serializer(), response.body)
+    }
+
+    private suspend fun sendUploadPart(
+        serverAddress: String,
+        keys: AccountKeys,
+        fileIdHex: String,
+        sourceFile: File,
+        length: Long,
+        offset: Long,
+    ): UploadState {
+        val onBoundary = offset == 0L || (offset - 1L) % SEALED_CHUNK_BYTES == 0L
+        if (!onBoundary || offset >= length) throw IOException("The server asked for an upload offset that is not a chunk boundary")
+        val chunksStart = if (offset == 0L) 1L else offset
+        val end = minOf(length, chunksStart + UPLOAD_PART_CHUNKS * SEALED_CHUNK_BYTES)
+        val part = withContext(Dispatchers.IO) {
+            ByteArray((end - offset).toInt()).also { bytes ->
+                RandomAccessFile(sourceFile, "r").use { file ->
+                    file.seek(offset)
+                    file.readFully(bytes)
+                }
+            }
+        }
+        val response = account(
+            method = "PATCH",
+            serverAddress = serverAddress,
+            path = "/v1/files/$fileIdHex/upload",
+            keys = keys,
+            extraHeaders = mapOf(
+                "Content-Type" to "application/octet-stream",
+                UPLOAD_OFFSET_HEADER to offset.toString(),
+            ),
+            body = part,
+            readTimeoutMs = FILE_TRANSFER_TIMEOUT_MS,
+        )
+        if (response.status != STATUS_CONFLICT) ensureOk(response.status, response.body)
+        val state = try {
+            decodeJson(UploadState.serializer(), response.body)
+        } catch (error: SerializationException) {
+            throw parseError(response.status, response.body)
+        }
+        if (!state.done && state.offset <= offset) throw IOException("The server did not take the part of the upload")
+        return state
     }
 
     /**
@@ -1688,6 +1788,13 @@ class SyncHttpClient(
     companion object {
         private const val TAG = "YankSyncHttp"
         private const val STATUS_CONFLICT = 409
+        private const val STATUS_PAYLOAD_TOO_LARGE = 413
+        private const val STATUS_SERVER_ERROR = 500
+        private const val FILE_TOO_LARGE_CODE = "file-too-large"
+        private const val UPLOAD_OFFSET_HEADER = "Yank-Upload-Offset"
+        private const val SEALED_CHUNK_BYTES = (SyncCrypto.FILE_CHUNK_SIZE + SyncCrypto.GCM_TAG_LENGTH).toLong()
+        private const val UPLOAD_PART_CHUNKS = 3L
+        private const val MAX_UPLOAD_RESTARTS = 5
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         private const val DEFAULT_READ_TIMEOUT_MS = 20_000
         private const val REVOKE_TIMEOUT_MS = 5_000

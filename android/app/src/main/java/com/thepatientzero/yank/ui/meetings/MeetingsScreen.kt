@@ -67,6 +67,7 @@ import com.thepatientzero.yank.ui.components.GroupTitle
 import com.thepatientzero.yank.ui.components.YankButton
 import com.thepatientzero.yank.ui.components.YankField
 import com.thepatientzero.yank.ui.components.YankSecondaryButton
+import com.thepatientzero.yank.ui.speech.SpeechModelSetup
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
@@ -88,6 +89,7 @@ fun MeetingsScreen(
     speech: SpeechRuntime,
     onOpenSaved: (String) -> Unit,
     onOpenDictation: () -> Unit,
+    onAskMeetings: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -98,6 +100,8 @@ fun MeetingsScreen(
     var calendarAllowed by remember { mutableStateOf(CalendarNames.hasPermission(context)) }
     var unfinished by remember { mutableStateOf(recorder.unfinished()) }
     var confirmDiscard by remember { mutableStateOf(false) }
+    val modelStates = speech.models.catalog.speechModels.map { speech.models.state(it).collectAsState().value }
+    LaunchedEffect(modelStates) { ready = speech.isReady() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         ready = speech.isReady()
         calendarAllowed = CalendarNames.hasPermission(context)
@@ -141,6 +145,7 @@ fun MeetingsScreen(
                 is MeetingState.Recording -> Unit
                 MeetingState.Idle -> {
                     if (!ready) {
+                        SpeechModelSetup(speech.models)
                         Hint("To record, allow the microphone and get a speech model under Dictation.")
                         YankSecondaryButton(
                             onClick = onOpenDictation,
@@ -169,8 +174,13 @@ fun MeetingsScreen(
                     Row(modifier = Modifier.fillMaxWidth().padding(YankSpace.s4)) {
                         YankButton(onClick = ::startRecording, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("Record a meeting") }
                     }
+                    if (onAskMeetings != null) {
+                        GroupCard {
+                            GroupRow(title = "Ask your meetings", showChevron = true, divider = false, onClick = onAskMeetings)
+                        }
+                    }
                     Hint(
-                        "The audio stays on this phone until you delete it. Only the written transcript is saved and synced. " +
+                        "The recording is saved with the meeting and syncs with it until you delete it. " +
                             "Install the speaker model under Dictation to tell speakers apart.",
                     )
                 }

@@ -54,7 +54,7 @@ data class SpeechModel(
 class SpeechCatalog private constructor(
     val speechModels: List<SpeechModel>,
     val speaker: SpeechModel,
-    private val default: SpeechModel,
+    val default: SpeechModel,
 ) {
     val all: List<SpeechModel> get() = speechModels + speaker
 

@@ -3,6 +3,7 @@
     <string name="app_name">Yank</string>
     <string name="identity_word">Trail</string>
     <string name="save_to_yank">Save to Yank</string>
+    <string name="read_aloud_with_yank">Read aloud with Yank</string>
     <string name="tile_save_clipboard">Save clipboard</string>
     <string name="ime_label">Yank Keyboard</string>
     <string name="ime_subtype_label">Clips</string>

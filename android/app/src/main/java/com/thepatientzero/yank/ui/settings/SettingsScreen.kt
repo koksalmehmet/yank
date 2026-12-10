@@ -425,7 +425,7 @@ fun SettingsScreen(
                             )
                             GroupRow(
                                 title = "Meetings",
-                                subtitle = "Record, write down and save a meeting. The audio stays on this phone.",
+                                subtitle = "Record, write down and save a meeting. The recording is saved with it.",
                                 showChevron = true,
                                 divider = false,
                                 onClick = onOpenMeetings,

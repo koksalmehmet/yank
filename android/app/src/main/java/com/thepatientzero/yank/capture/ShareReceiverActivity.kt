@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.thepatientzero.yank.YankApplication
 import com.thepatientzero.yank.data.LinkCleaner
-import com.thepatientzero.yank.data.PageFetcher
 import com.thepatientzero.yank.data.SaveFileResult
 import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.ui.components.YankButton
@@ -142,7 +141,9 @@ class ShareReceiverActivity : ComponentActivity() {
             val item = saved.savePage(address, title ?: existing?.name ?: address, readableText = null)
                 ?: return ShareOutcome.Failed("Could not save this link.")
             val application = app
-            application.applicationScope.launch { readPageLater(application, address, title) }
+            application.applicationScope.launch {
+                if (saved.readPage(address, title)) application.syncEngine.requestBackgroundSync()
+            }
             return ShareOutcome.Done(item.name, item.id, alreadySaved = existing != null)
         }
         saved.existingNote(text)?.let { return ShareOutcome.Done(it.name, it.id, alreadySaved = true) }
@@ -182,14 +183,6 @@ class ShareReceiverActivity : ComponentActivity() {
         private val WEB_ADDRESS = Regex("^https?://\\S+$", RegexOption.IGNORE_CASE)
         private const val UNDO_FAILED_TITLE = "Could not undo"
     }
-}
-
-/** Reads the page after the sheet is up, so sharing never waits for a slow site, and saves what it found. */
-private suspend fun readPageLater(app: YankApplication, address: String, subject: String?) {
-    val page = PageFetcher.fetch(address) ?: return
-    if (page.text.isBlank()) return
-    app.clipRepository.saved.savePage(address, subject ?: page.title.ifBlank { address }, page.text)
-    app.syncEngine.requestBackgroundSync()
 }
 
 /** What sharing came to: an item in Saved, or the reason there is none. */
