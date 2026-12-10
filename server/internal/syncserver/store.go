@@ -79,6 +79,7 @@ type account struct {
 	failed     bool
 	purging    bool
 	used       int64
+	uploads    map[string]*pendingUpload
 	byKey      []recordEntry
 	byPosition []recordEntry
 	inbox      []inboxEntry
@@ -223,6 +224,9 @@ func loadAccount(store *diskStore, id string) (*account, error) {
 	if err := a.bindUnboundPasskeys(time.Now()); err != nil {
 		return nil, err
 	}
+	if err := a.loadUploads(); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 
@@ -365,7 +369,7 @@ func (s *diskStore) create(id string, authority []byte, now time.Time) (created 
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 
-	for _, name := range []string{"records", "files", "inbox", "tokens", "shares", "grants", "passkeys"} {
+	for _, name := range []string{"records", "files", "inbox", "tokens", "shares", "grants", "passkeys", uploadsDir} {
 		child := filepath.Join(dir, name)
 		if err := os.Mkdir(child, 0700); err != nil {
 			return nil, err
@@ -384,7 +388,7 @@ func (s *diskStore) create(id string, authority []byte, now time.Time) (created 
 	if err := os.Rename(dir, final); err != nil {
 		return nil, err
 	}
-	a := &account{id: id, dir: final, state: state, changed: make(chan struct{})}
+	a := &account{id: id, dir: final, state: state, uploads: make(map[string]*pendingUpload), changed: make(chan struct{})}
 	s.accounts[id] = a
 	if err := syncDirectory(s.root); err != nil {
 		a.failed = true
@@ -404,7 +408,7 @@ func (s *diskStore) purge(now time.Time) error {
 	var failures error
 	for _, a := range accounts {
 		a.mu.Lock()
-		failures = errors.Join(failures, s.expireLocked(a, now))
+		failures = errors.Join(failures, s.expireLocked(a, now), a.expireUploads(now))
 		a.mu.Unlock()
 	}
 	return errors.Join(failures, s.purgeLibraries(now))

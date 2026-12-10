@@ -134,7 +134,7 @@ fields below. Relative file paths resolve from the process working directory.
 | `YANK_SYNC_RELAY_TIMEOUT_SECONDS` | `relayTimeoutSeconds` | 5 seconds, from 1 to 300 |
 | `YANK_SYNC_MAX_RECORD_BYTES` | `maxRecordBytes` | 1048576 bytes (1 MiB) per encrypted record |
 | `YANK_SYNC_MAX_FILE_BYTES` | `maxFileBytes` | 268435456 bytes (256 MiB) per encrypted file |
-| `YANK_SYNC_ACCOUNT_QUOTA_BYTES` | `accountQuotaBytes` | 10737418240 bytes (10 GiB) per account, counting sealed records with their 56-byte headers, sealed files, inbox items with a header of 100 bytes plus the encapsulated key (32 bytes, or 1120 bytes for an X-Wing seal; 130 bytes for v2 headers, 48 bytes for v1 headers), and shares with their 17-byte headers |
+| `YANK_SYNC_ACCOUNT_QUOTA_BYTES` | `accountQuotaBytes` | 10737418240 bytes (10 GiB) per account, counting sealed records with their 56-byte headers, sealed files and pending uploads at their declared length, inbox items with a header of 100 bytes plus the encapsulated key (32 bytes, or 1120 bytes for an X-Wing seal; 130 bytes for v2 headers, 48 bytes for v1 headers), and shares with their 17-byte headers |
 | `YANK_SYNC_MAX_JSON_BYTES` | `maxJSONBytes` | 65536 bytes (64 KiB) per JSON request |
 | `YANK_SYNC_PAIRING_BYTES` | `pairingBytes` | 8388608 bytes (8 MiB) of decoded pairing messages across the server |
 | `YANK_SYNC_PAIRING_IDS` | `pairingIDs` | 1024 outstanding pairing IDs |
