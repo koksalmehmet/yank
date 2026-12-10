@@ -243,6 +243,7 @@ public sealed class YankDatabase : IDisposable
         pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;";
         pragma.ExecuteNonQuery();
         Create();
+        PrunePhoneNotices(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
     public static string AccountScope(string serverOrigin, byte[] accountId) =>
@@ -903,6 +904,62 @@ public sealed class YankDatabase : IDisposable
         }
     }
 
+    public bool? PhoneNoticeWasTyped(string accountId, string id, long now)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT typed FROM phone_notices_acted
+                WHERE account_id=$account AND id=$id AND expires_at > $now
+                """;
+            command.Parameters.AddWithValue("$account", accountId);
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$now", now);
+            return command.ExecuteScalar() is long typed ? typed != 0 : null;
+        }
+    }
+
+    public bool TryClaimPhoneNotice(string accountId, string id, long expires, long now)
+    {
+        lock (_gate)
+        {
+            PrunePhoneNotices(now);
+
+            using var claim = _connection.CreateCommand();
+            claim.CommandText = """
+                INSERT INTO phone_notices_acted (account_id, id, expires_at, typed)
+                SELECT $account, $id, $expires, 0 WHERE $expires > $now
+                ON CONFLICT(account_id, id) DO NOTHING
+                """;
+            claim.Parameters.AddWithValue("$account", accountId);
+            claim.Parameters.AddWithValue("$id", id);
+            claim.Parameters.AddWithValue("$expires", expires);
+            claim.Parameters.AddWithValue("$now", now);
+            return claim.ExecuteNonQuery() == 1;
+        }
+    }
+
+    public void MarkPhoneNoticeTyped(string accountId, string id)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "UPDATE phone_notices_acted SET typed=1 WHERE account_id=$account AND id=$id";
+            command.Parameters.AddWithValue("$account", accountId);
+            command.Parameters.AddWithValue("$id", id);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    private void PrunePhoneNotices(long now)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "DELETE FROM phone_notices_acted WHERE expires_at <= $now";
+        command.Parameters.AddWithValue("$now", now);
+        command.ExecuteNonQuery();
+    }
+
     public void SaveDeviceRecord(string scope, string deviceIdHex, string recordJson)
     {
         lock (_gate)
@@ -1251,6 +1308,13 @@ public sealed class YankDatabase : IDisposable
               pairing_id TEXT NOT NULL,
               expires_at INTEGER NOT NULL,
               PRIMARY KEY (kind, pairing_id)
+            );
+            CREATE TABLE IF NOT EXISTS phone_notices_acted (
+              account_id TEXT NOT NULL,
+              id TEXT NOT NULL,
+              expires_at INTEGER NOT NULL,
+              typed INTEGER NOT NULL,
+              PRIMARY KEY (account_id, id)
             );
             CREATE TABLE IF NOT EXISTS sync_devices (
               scope TEXT NOT NULL,

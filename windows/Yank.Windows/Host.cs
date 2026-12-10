@@ -1456,7 +1456,11 @@ internal sealed partial class Host
                     }
 
                     _syncing = false;
-                    _serverEndedAccount = false;
+                    if (_serverEndedAccount)
+                    {
+                        _serverEndedAccount = false;
+                        UpdateLan();
+                    }
                     Database.DeleteSetting(KeyRetired);
                     _serverDevices = listed ?? _serverDevices;
                     _inboxTokens = tokens ?? _inboxTokens;
@@ -1481,6 +1485,7 @@ internal sealed partial class Host
                         SyncNeedsAttention = false;
                     }
 
+                    ReportVoiceMemoSyncIssues(result.Issues);
                     _deviceNames = null;
                     ForgetDigest();
                     TypePhoneText();
@@ -1541,6 +1546,7 @@ internal sealed partial class Host
     /// </summary>
     private void MarkRetired()
     {
+        StopLan();
         Database.SetSetting(KeyRetired, "1");
         try
         {

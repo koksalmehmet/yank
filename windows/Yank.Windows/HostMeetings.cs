@@ -94,6 +94,12 @@ internal sealed partial class Host
             return;
         }
 
+        if (VoiceMemoRecording)
+        {
+            ShowHud(StopVoiceMemoFirst, undo: false);
+            return;
+        }
+
         if (!SpeechAvailable)
         {
             ShowSettingsOnVoice();
@@ -130,8 +136,8 @@ internal sealed partial class Host
         _meetingStarting = true;
         try
         {
-            var speaker = SpeechReady ? SpeakerModel : null;
-            var speakerPath = speaker is null ? null : SpeechModels.PathOf(speaker.Id);
+            var speakerId = SpeechEngineFound ? SpeakerModel?.Id : null;
+            var speakerPath = speakerId is null ? null : SpeechModels.PathOf(speakerId);
             var started = NowMillis();
             _meetingTitle = await MeetingTitleAsync(started);
             _meetingId = SavedLibrary.NewId();
@@ -139,7 +145,7 @@ internal sealed partial class Host
             try
             {
                 // Reaching the devices and loading the speaker model take seconds, so the window must not wait for them.
-                await Task.Run(() => session.Start(speakerPath is null ? null : speaker!.Id, speakerPath));
+                await Task.Run(() => session.Start(speakerId, speakerPath));
             }
             catch
             {

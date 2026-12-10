@@ -14,6 +14,8 @@ namespace Yank.Core;
 /// </summary>
 public sealed partial class SyncEngine
 {
+    public const string VoiceMemoUploadTooLarge = "This voice memo exceeds your server’s file limit. It stays on this PC.";
+
     private const string PageTextAttachment = "page.txt";
 
     private SavedLibrary? _saved;
@@ -152,11 +154,6 @@ public sealed partial class SyncEngine
                 }
                 else
                 {
-                    if (local.Length > info.MaxFileBytes || SyncCrypto.FileSealedSize(local.Length) > info.MaxFileBytes)
-                    {
-                        throw new InvalidOperationException("This file is larger than your server allows.");
-                    }
-
                     var descriptor = new SyncFileDescriptor(
                         SyncCrypto.Random(SyncCrypto.IdSize),
                         SyncCrypto.Random(SyncCrypto.KeySize),
@@ -165,6 +162,16 @@ public sealed partial class SyncEngine
                         sha);
                     target[name] = descriptor;
                     toUpload.Add((local, descriptor));
+                }
+            }
+
+            foreach (var (file, _) in toUpload)
+            {
+                if (file.Length > info.MaxFileBytes || SyncCrypto.FileSealedSize(file.Length) > info.MaxFileBytes)
+                {
+                    throw new InvalidOperationException(record.Kind == SavedRecord.KindVoice
+                        ? VoiceMemoUploadTooLarge
+                        : "This file is larger than your server allows.");
                 }
             }
 

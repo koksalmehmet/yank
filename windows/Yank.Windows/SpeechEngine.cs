@@ -179,15 +179,12 @@ internal sealed class SpeechEngine : IDisposable
         IReadOnlyList<SpokenSegment> pieces = spoken.Segments.Count == 0 && spoken.Text.Length > 0
             ? new[] { new SpokenSegment(null, 0, durationMs, spoken.Text) }
             : spoken.Segments;
-        lock (_gate)
+        return pieces.Where(static piece => piece.Text.Length > 0).Select(piece =>
         {
-            return pieces.Where(static piece => piece.Text.Length > 0).Select(piece =>
-            {
-                var start = startMs + piece.StartMs;
-                var end = startMs + Math.Max(piece.EndMs, piece.StartMs);
-                return new SpokenSegment(tellSpeakers ? SpeakerAt(start, end) : null, start, end, piece.Text);
-            }).ToArray();
-        }
+            var start = startMs + piece.StartMs;
+            var end = startMs + Math.Max(piece.EndMs, piece.StartMs);
+            return new SpokenSegment(tellSpeakers ? SpeakerAt(start, end) : null, start, end, piece.Text);
+        }).ToArray();
     }
 
     /// <summary>Ends the meeting and returns the final speaker turns, which are more exact than the ones heard live.</summary>
@@ -350,21 +347,24 @@ internal sealed class SpeechEngine : IDisposable
     }
 
     /// <summary>The speaker whose turn overlaps the stretch the most.</summary>
-    private int? SpeakerAt(long start, long end)
+    public int? SpeakerAt(long start, long end)
     {
-        int? best = null;
-        long bestOverlap = 0;
-        foreach (var turn in _meetingTurns)
+        lock (_gate)
         {
-            var overlap = Math.Min(end, turn.EndMs) - Math.Max(start, turn.StartMs);
-            if (overlap > bestOverlap)
+            int? best = null;
+            long bestOverlap = 0;
+            foreach (var turn in _meetingTurns)
             {
-                bestOverlap = overlap;
-                best = turn.Speaker;
+                var overlap = Math.Min(end, turn.EndMs) - Math.Max(start, turn.StartMs);
+                if (overlap > bestOverlap)
+                {
+                    bestOverlap = overlap;
+                    best = turn.Speaker;
+                }
             }
-        }
 
-        return best;
+            return best;
+        }
     }
 
     private void EndStream()
