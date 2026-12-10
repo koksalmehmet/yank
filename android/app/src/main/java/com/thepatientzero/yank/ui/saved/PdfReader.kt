@@ -81,14 +81,14 @@ internal class PdfPages private constructor(
     }
 
     companion object {
-        suspend fun open(file: File): PdfPages? = withContext(Dispatchers.IO) {
+        fun open(file: File): PdfPages? {
             val descriptor = try {
                 ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             } catch (error: IOException) {
                 Log.w(PDF_TAG, "Could not open the file: ${error.message}")
-                return@withContext null
+                return null
             }
-            try {
+            return try {
                 PdfPages(descriptor, PdfRenderer(descriptor))
             } catch (error: IOException) {
                 Log.w(PDF_TAG, "Could not read the PDF: ${error.message}")
@@ -112,7 +112,19 @@ private sealed interface PdfOpening {
 @Composable
 internal fun PdfReader(file: File, onUnreadable: () -> Unit, modifier: Modifier = Modifier) {
     val opening by produceState<PdfOpening>(initialValue = PdfOpening.Loading, file) {
-        value = PdfPages.open(file)?.takeIf { it.pageCount > 0 }?.let { PdfOpening.Ready(it) } ?: PdfOpening.Unreadable
+        var pages: PdfPages? = null
+        try {
+            withContext(Dispatchers.IO) { pages = PdfPages.open(file) }
+            val opened = pages
+            if (opened != null && opened.pageCount > 0) {
+                value = PdfOpening.Ready(opened)
+                pages = null
+            } else {
+                value = PdfOpening.Unreadable
+            }
+        } finally {
+            pages?.close()
+        }
     }
     val current = opening
     DisposableEffect(current) { onDispose { (current as? PdfOpening.Ready)?.pages?.close() } }

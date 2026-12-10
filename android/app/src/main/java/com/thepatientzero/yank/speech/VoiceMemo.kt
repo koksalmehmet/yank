@@ -13,7 +13,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.IOException
 import java.util.Date
 
 class VoiceMemo(
@@ -55,15 +54,18 @@ class VoiceMemo(
 
     suspend fun save(recording: PcmFile): SavedItemEntity {
         val audio = File(directory, "$RECORDING_PREFIX${System.nanoTime()}.${VoiceMemoEncoder.EXTENSION}")
+        var stored = false
         try {
             withContext(Dispatchers.IO) { VoiceMemoEncoder.encode(recording, audio) }
             val item = saved.createVoice(audio, recording.durationMs, VoiceMemoEncoder.MIME_TYPE, nameNow(), transcript = null)
+            stored = true
             scope.launch { transcribe(item.id, recording) }
             return item
-        } catch (error: IOException) {
-            audio.delete()
-            recording.file.delete()
-            throw error
+        } finally {
+            if (!stored) {
+                audio.delete()
+                recording.file.delete()
+            }
         }
     }
 

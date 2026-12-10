@@ -93,6 +93,11 @@ class MeetingRecorder(
             }
             .sortedByDescending { it.startedAtMs }
 
+    private fun removeItemAudioLeftovers() {
+        directory.listFiles { file -> file.name.endsWith(".$EXTENSION") && !file.name.startsWith(PREFIX) }
+            ?.forEach { it.delete() }
+    }
+
     fun discard(recording: UnfinishedRecording) {
         recording.file.delete()
     }
@@ -104,6 +109,7 @@ class MeetingRecorder(
             mutableState.value = MeetingState.Failed(NOT_READY_MESSAGE)
             return
         }
+        removeItemAudioLeftovers()
         val startedAt = System.currentTimeMillis()
         val file = File(directory, "$PREFIX$startedAt.$EXTENSION")
         val mic = MicRecorder()

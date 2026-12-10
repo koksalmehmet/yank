@@ -2501,16 +2501,14 @@ class SyncEngine(
             var writeSent = false
             try {
                 if (prepared.textFileBytes != null) {
-                    val desc = uploadInboxBufferAsFile(config, info, prepared.textFileBytes)
-                    val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(desc.id))
-                    filesMap["text"] = descriptorToJson(desc)
-                    uploadedFileIds.add(fileIdHex)
+                    val desc = uploadInboxBufferAsFile(config, info, prepared.idHex, "text", prepared.textFileBytes)
+                    filesMap["text"] = desc
+                    uploadedFileIds.add(stagedFileIdHex(desc))
                 }
                 if (prepared.imageFileBytes != null) {
-                    val desc = uploadInboxBufferAsFile(config, info, prepared.imageFileBytes)
-                    val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(desc.id))
-                    filesMap["image"] = descriptorToJson(desc)
-                    uploadedFileIds.add(fileIdHex)
+                    val desc = uploadInboxBufferAsFile(config, info, prepared.idHex, "image", prepared.imageFileBytes)
+                    filesMap["image"] = desc
+                    uploadedFileIds.add(stagedFileIdHex(desc))
                 }
 
                 val envelope = JsonObject(
@@ -2543,6 +2541,7 @@ class SyncEngine(
                 ) {
                     is InboxRecordCommit.Created -> {
                         anyCreated = true
+                        forgetStagedInboxUploads(config, prepared.idHex)
                         try {
                             saveImportedInboxClipLocally(
                                 config.accountIdHex,
@@ -2561,6 +2560,7 @@ class SyncEngine(
                         }
                     }
                     is InboxRecordCommit.AlreadyPresent -> {
+                        forgetStagedInboxUploads(config, prepared.idHex)
                         val existing = commit.existing
                         if (existing != null) {
                             try {
@@ -2902,26 +2902,29 @@ class SyncEngine(
     private suspend fun uploadInboxBufferAsFile(
         config: StoredSyncConfig,
         info: ServerInfo,
+        clipIdHex: String,
+        fieldName: String,
         bytes: ByteArray,
-    ): FileDescriptor {
-        val sealedSize = SyncCrypto.sealedFileSize(bytes.size.toLong())
-        if (sealedSize > info.maxFileBytes) {
-            throw SyncHttpException(statusCode = 413, errorCode = "too-large")
-        }
+    ): JsonObject {
         val plainTemp = File(repository.stagingDirectory(), "inbox_plain_${UUID.randomUUID()}.tmp")
-        val sealedTemp = File(repository.stagingDirectory(), "inbox_sealed_${UUID.randomUUID()}.tmp")
         try {
             withContext(Dispatchers.IO) { plainTemp.writeBytes(bytes) }
-            val descriptor = withContext(Dispatchers.IO) {
-                SyncCrypto.sealFileStreaming(plainTemp, sealedTemp)
-            }
-            val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(descriptor.id))
-            uploadSealedFile(config, info, fileIdHex, sealedTemp)
-            return descriptor
+            return ensureFileDescriptorForUpload(config, info, clipIdHex, fieldName, plainTemp, existingDescObj = null)
         } finally {
             plainTemp.delete()
-            sealedTemp.delete()
         }
+    }
+
+    private fun stagedFileIdHex(descriptor: JsonObject): String {
+        val id = parseFileDescriptor(descriptor)?.id ?: throw SyncCryptoException("Invalid file descriptor")
+        return SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(id))
+    }
+
+    private suspend fun forgetStagedInboxUploads(config: StoredSyncConfig, clipIdHex: String) {
+        for (entry in stagedUploadDao.getForClip(config.accountIdHex, clipIdHex)) {
+            stagedSealedFile(entry.fileIdHex).delete()
+        }
+        stagedUploadDao.deleteForClip(config.accountIdHex, clipIdHex)
     }
 
     private sealed class InboxRecordCommit {
@@ -3084,6 +3087,11 @@ class SyncEngine(
     }
 
     private suspend fun cleanupUploadedInboxFiles(config: StoredSyncConfig, fileIds: List<String>) {
+        if (fileIds.isEmpty()) return
+        for (entry in stagedUploadDao.getForAccount(config.accountIdHex).filter { it.fileIdHex in fileIds }) {
+            stagedSealedFile(entry.fileIdHex).delete()
+            stagedUploadDao.deleteField(config.accountIdHex, entry.clipId, entry.fieldName)
+        }
         for (fileIdHex in fileIds) {
             try {
                 http.deleteFile(config.serverAddress, config.accountKeys, fileIdHex)

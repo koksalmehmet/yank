@@ -556,10 +556,12 @@ class SyncHttpClient(
                 }
                 return
             } catch (error: IOException) {
-                val refused = error is SyncHttpException && error.statusCode < STATUS_SERVER_ERROR
+                val refused = error is SyncHttpException && error.statusCode < STATUS_SERVER_ERROR &&
+                    error.statusCode != STATUS_REQUEST_TIMEOUT && error.statusCode != STATUS_TOO_MANY_REQUESTS
                 restarts++
                 if (refused || restarts > MAX_UPLOAD_RESTARTS) throw error
                 Log.w(TAG, "Upload of $fileIdHex stopped, asking the server where to continue: ${error.message}")
+                delay(UPLOAD_RETRY_DELAY_MS * restarts)
             }
         }
     }
@@ -1790,6 +1792,9 @@ class SyncHttpClient(
         private const val STATUS_CONFLICT = 409
         private const val STATUS_PAYLOAD_TOO_LARGE = 413
         private const val STATUS_SERVER_ERROR = 500
+        private const val STATUS_REQUEST_TIMEOUT = 408
+        private const val STATUS_TOO_MANY_REQUESTS = 429
+        private const val UPLOAD_RETRY_DELAY_MS = 1_000L
         private const val FILE_TOO_LARGE_CODE = "file-too-large"
         private const val UPLOAD_OFFSET_HEADER = "Yank-Upload-Offset"
         private const val SEALED_CHUNK_BYTES = (SyncCrypto.FILE_CHUNK_SIZE + SyncCrypto.GCM_TAG_LENGTH).toLong()

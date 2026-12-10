@@ -136,7 +136,7 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         val current = fieldObject(key)
         if (current != null && current[VALUE] == value) return this
         val stamp = maxOf(nowMs, (clockOf(current) ?: 0L) + 1L)
-        return SavedRecord(id, JsonObject(item + (key to field(value, stamp))))
+        return SavedRecord(id, JsonObject(item + (key to field(value, stamp, current))))
     }
 
     fun withName(name: String, nowMs: Long): SavedRecord {
@@ -300,8 +300,8 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         private fun clockOf(element: JsonElement?): Long? =
             ((element as? JsonObject)?.get(CHANGED_AT) as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
 
-        private fun field(value: JsonElement, changedAtMs: Long) =
-            JsonObject(mapOf(VALUE to value, CHANGED_AT to JsonPrimitive(changedAtMs)))
+        private fun field(value: JsonElement, changedAtMs: Long, previous: JsonObject? = null) =
+            JsonObject((previous ?: emptyMap()) + mapOf(VALUE to value, CHANGED_AT to JsonPrimitive(changedAtMs)))
 
         /** The first non-empty line, cut to the name limit. A note with no text is called "Note". */
         fun derivedName(text: String): String {

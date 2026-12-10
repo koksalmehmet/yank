@@ -43,8 +43,9 @@ class LibraryAi(private val provider: AiProvider) {
         )
     }
 
-    suspend fun answer(text: String, question: String): String {
-        val pieces = chunkText(text)
+    suspend fun answer(text: String, question: String): String = answerFromPieces(chunkText(text), question)
+
+    private suspend fun answerFromPieces(pieces: List<String>, question: String): String {
         if (pieces.size <= 1) {
             return ask("Answer this question from the text only. If the text does not say, say so.\nQuestion: $question", pieces.firstOrNull().orEmpty())
         }
@@ -58,8 +59,27 @@ class LibraryAi(private val provider: AiProvider) {
 
     suspend fun answerFromItems(items: List<LibraryText>, question: String): String {
         if (items.isEmpty()) throw AiProviderException("There is nothing saved to answer from.")
-        val text = items.joinToString("\n\n") { "Item: ${it.title}\n${it.text}" }
-        return answer(text, "$question\nName the item the answer comes from.")
+        return answerFromPieces(itemPieces(items), "$question\nName the item the answer comes from.")
+    }
+
+    /** Pieces of about [CHUNK_CHARS] that each start an item's text with its "Item: title" line, so no text loses its title. */
+    private fun itemPieces(items: List<LibraryText>): List<String> {
+        val pieces = mutableListOf<String>()
+        val current = StringBuilder()
+        for (item in items) {
+            val header = "Item: ${item.title}\n"
+            for (part in chunkText(item.text).ifEmpty { listOf("") }) {
+                val block = header + part
+                if (current.isNotEmpty() && current.length + ITEM_SEPARATOR.length + block.length > CHUNK_CHARS) {
+                    pieces += current.toString()
+                    current.clear()
+                }
+                if (current.isNotEmpty()) current.append(ITEM_SEPARATOR)
+                current.append(block)
+            }
+        }
+        if (current.isNotEmpty()) pieces += current.toString()
+        return pieces
     }
 
     /**
@@ -125,6 +145,7 @@ class LibraryAi(private val provider: AiProvider) {
 
     companion object {
         private const val CHUNK_CHARS = 12_000
+        private const val ITEM_SEPARATOR = "\n\n"
         private const val SUMMARY_WORDS = 120
         private const val NONE = "none"
         private const val MAX_DAYS_FROM_MEETING = 366L

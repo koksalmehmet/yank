@@ -199,14 +199,20 @@ internal fun RecordingPlayer(item: SavedItemEntity, saved: SavedRepository, sync
             player = created
             playing = true
         } catch (error: IOException) {
-            Log.w(VOICE_TAG, "Could not play the recording: ${error.message}")
-            created.release()
-            message = "This phone cannot play this recording. Open it in another app."
+            cannotPlay(created, error)
         } catch (error: IllegalStateException) {
-            Log.w(VOICE_TAG, "Could not play the recording: ${error.message}")
-            created.release()
-            message = "This phone cannot play this recording. Open it in another app."
+            cannotPlay(created, error)
+        } catch (error: IllegalArgumentException) {
+            cannotPlay(created, error)
+        } catch (error: SecurityException) {
+            cannotPlay(created, error)
         }
+    }
+
+    private fun cannotPlay(created: MediaPlayer, error: Exception) {
+        Log.w(VOICE_TAG, "Could not play the recording: ${error.message}")
+        created.release()
+        message = "This phone cannot play this recording. Open it in another app."
     }
 
     fun pause() {
@@ -291,6 +297,9 @@ fun VoiceRecordScreen(onSaved: (String) -> Unit, onBack: () -> Unit) {
             } catch (error: IOException) {
                 Log.w(VOICE_TAG, "Could not record or save the voice memo: ${error.message}")
                 stage = Recording.Failed("The recording could not be saved. Is the phone full?")
+            } catch (error: Exception) {
+                Log.w(VOICE_TAG, "Could not record or save the voice memo: ${error.message}", error)
+                stage = Recording.Failed("The recording could not be saved.")
             }
         }
     }
