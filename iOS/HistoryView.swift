@@ -521,7 +521,7 @@ struct HistoryView: View {
 
     private func sendClip(_ text: String, to computer: SyncDeviceRecord, using runtime: IOSAppRuntime) {
         Task {
-            if await runtime.send(text, to: computer) != .failed {
+            if await runtime.send(text, to: computer, discover: true) != .failed {
                 IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
                 showCapsule("Sent to \(computer.name.value)", symbol: "arrow.up.forward.app")
             } else {

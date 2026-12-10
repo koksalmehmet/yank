@@ -53,6 +53,12 @@ final class IOSSpeechProviderSettings {
         if !key.isEmpty {
             guard let base else { throw ConfigurationError.invalidAddress }
             try credentialStore().store(key, service: Self.service, account: base.absoluteString)
+        } else {
+            let previous = Self.endpoint(self.address)
+            if previous?.host != base?.host {
+                if let base { try credentialStore().delete(service: Self.service, account: base.absoluteString) }
+                if let previous { try credentialStore().delete(service: Self.service, account: previous.absoluteString) }
+            }
         }
         self.address = base?.absoluteString ?? ""
         self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)

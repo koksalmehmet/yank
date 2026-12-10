@@ -16,8 +16,9 @@ struct TypedTextLANAccount: Sendable {
         self.sync = sync
     }
 
-    func sharesEpoch(with other: TypedTextLANAccount) -> Bool {
-        accountID == other.accountID && dataKey == other.dataKey
+    var openingKeyID: Data {
+        Data(HMAC<SHA256>.authenticationCode(for: Data("yank-typed-text-opening-key-v1".utf8) + accountID,
+                                             using: SymmetricKey(data: dataKey)))
     }
 
     func key(for device: Data) -> SymmetricKey {

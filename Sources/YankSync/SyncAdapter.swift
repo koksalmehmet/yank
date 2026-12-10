@@ -65,12 +65,15 @@ public struct SyncIncomingItem: Sendable {
     public let json: Data
     public let files: [String: SyncFileContent]
     public let unavailableFiles: Set<String>
+    public let noticeOpeningKeyID: Data?
 
-    public init(id: SyncRecordID, envelope: SyncRecordEnvelope, unavailableFiles: Set<String> = []) {
+    public init(id: SyncRecordID, envelope: SyncRecordEnvelope, unavailableFiles: Set<String> = [],
+                noticeOpeningKeyID: Data? = nil) {
         self.id = id.id
         json = envelope.item
         files = envelope.files.mapValues(SyncFileContent.init)
         self.unavailableFiles = unavailableFiles
+        self.noticeOpeningKeyID = noticeOpeningKeyID
     }
 }
 

@@ -13,15 +13,13 @@ final class KeyboardTypeOnPanel: UIView {
         static let rowHeight: CGFloat = 44
         static let rowSpacing: CGFloat = 12
         static let iconSize: CGFloat = 24
-        static let unreachableAlpha: CGFloat = 0.5
     }
 
     private static let thisPhoneSymbol = "iphone"
     private static let computerSymbol = "desktopcomputer"
 
-    /// A row: icon, name, and on the right a check for the current choice or a short note.
     private final class Row: UIControl {
-        init(symbol: String, title: String, note: String?, isCurrent: Bool, isReachable: Bool) {
+        init(symbol: String, title: String, note: String?, isCurrent: Bool) {
             super.init(frame: .zero)
             let icon = UIImageView(image: UIImage(systemName: symbol))
             icon.tintColor = .yankText
@@ -31,7 +29,7 @@ final class KeyboardTypeOnPanel: UIView {
             name.text = title
             name.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: YankTypeface.body.uiKit(TypeScale.body))
             name.adjustsFontForContentSizeCategory = true
-            name.textColor = isReachable ? .yankText : .yankSecondary
+            name.textColor = .yankText
             name.setContentHuggingPriority(.defaultLow, for: .horizontal)
             var parts: [UIView] = [icon, name]
             if isCurrent {
@@ -39,7 +37,8 @@ final class KeyboardTypeOnPanel: UIView {
                 check.tintColor = .yankText
                 check.setContentHuggingPriority(.required, for: .horizontal)
                 parts.append(check)
-            } else if let note {
+            }
+            if let note {
                 let label = UILabel()
                 label.text = note
                 label.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: YankTypeface.body.uiKit(TypeScale.caption))
@@ -62,11 +61,9 @@ final class KeyboardTypeOnPanel: UIView {
                 stack.bottomAnchor.constraint(equalTo: bottomAnchor),
                 heightAnchor.constraint(greaterThanOrEqualToConstant: Metric.rowHeight)
             ])
-            icon.alpha = isReachable ? 1 : Metric.unreachableAlpha
-            isEnabled = isReachable
             isAccessibilityElement = true
             accessibilityLabel = title
-            accessibilityValue = isCurrent ? "Selected" : note
+            accessibilityValue = note
             accessibilityTraits = isCurrent ? [.button, .selected] : [.button]
         }
 
@@ -130,16 +127,16 @@ final class KeyboardTypeOnPanel: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// Lists this iPhone and `destinations`, with a check on the one with `selectedID` (nil is this iPhone).
-    func show(destinations: [DictationDestination], selectedID: String?) {
+    func show(destinations: [DictationDestination], selectedID: String?, nearbyIDs: Set<String>) {
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let phone = Row(symbol: Self.thisPhoneSymbol, title: "This iPhone", note: nil,
-                        isCurrent: selectedID == nil, isReachable: true)
+                        isCurrent: selectedID == nil)
         phone.addAction(UIAction { [weak self] _ in self?.choose(nil) }, for: .touchUpInside)
         rows.addArrangedSubview(phone)
         for destination in destinations {
             let row = Row(symbol: destination.symbol ?? Self.computerSymbol, title: destination.name,
-                          note: destination.reachable ? nil : "Can’t reach it",
-                          isCurrent: selectedID == destination.id, isReachable: destination.reachable)
+                          note: nearbyIDs.contains(destination.id) ? "Nearby" : nil,
+                          isCurrent: selectedID == destination.id)
             row.addAction(UIAction { [weak self] _ in self?.choose(destination.id) }, for: .touchUpInside)
             rows.addArrangedSubview(row)
         }

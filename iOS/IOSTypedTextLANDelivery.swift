@@ -18,7 +18,9 @@ final class IOSTypedTextLANDelivery {
     private var connected = false
 
     init(endpoint: NWEndpoint, frame: Data, key: SymmetricKey, recordID: Data) {
-        connection = NWConnection(to: endpoint, using: .tcp)
+        let parameters = NWParameters.tcp
+        if case .service(_, _, _, let interface) = endpoint { parameters.requiredInterface = interface }
+        connection = NWConnection(to: endpoint, using: parameters)
         self.frame = frame
         self.key = key
         self.recordID = recordID

@@ -54,9 +54,11 @@ final class IOSDictationSession {
     @ObservationIgnored private var recordingStartedAt: Date?
     @ObservationIgnored private var warmUntil = Date.distantPast
     @ObservationIgnored private var lastHeartbeat: TimeInterval = 0
+    @ObservationIgnored private var lastTypingTagWindow: UInt64?
     @ObservationIgnored private var interruption: NSObjectProtocol?
     /// Sends text to the computer with this id and returns its name, or nil when it could not be sent.
     @ObservationIgnored var sendToComputer: ((String, String) async -> String?)?
+    @ObservationIgnored var typingTagWindowDidChange: (() -> Void)?
 
     init(settings: IOSSettings) {
         self.settings = settings
@@ -256,6 +258,9 @@ final class IOSDictationSession {
 
     private func tick() {
         let now = Date()
+        let typingTagWindow = TypedTextLANWire.window(at: now)
+        if let lastTypingTagWindow, lastTypingTagWindow != typingTagWindow { typingTagWindowDidChange?() }
+        lastTypingTagWindow = typingTagWindow
         do {
             if let command = try bridge.latestCommand(), command.id != lastCommandID {
                 lastCommandID = command.id

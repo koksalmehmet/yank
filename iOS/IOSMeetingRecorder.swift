@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import AVFoundation
+import Foundation
 import Observation
 
 enum IOSMeetingAudio {
@@ -50,59 +51,75 @@ enum IOSMeetingAudio {
         )
         return file
     }
+
+    static func openTranscriptionSpool(_ id: UUID) throws -> (writer: FileHandle, reader: FileHandle) {
+        guard let url = url(for: id, extension: "pcm"), FileManager.default.createFile(atPath: url.path, contents: nil,
+            attributes: [.posixPermissions: 0o600, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        else { throw CocoaError(.fileWriteUnknown) }
+        let writer = try FileHandle(forWritingTo: url)
+        let reader = try FileHandle(forReadingFrom: url)
+        try FileManager.default.removeItem(at: url)
+        return (writer, reader)
+    }
 }
 
-/// Takes the microphone's samples on the audio thread and hands the engine a chunk each time enough has been heard.
 final class IOSMeetingAudioSink: @unchecked Sendable {
-    struct Chunk: Sendable {
-        let startMs: Int64
-        let samples: [Float]
-    }
-
     private static let minimumTailSamples = SpeechEngine.sampleRate / 2
+    private static let maximumPendingBuffers = 64
 
-    private let lock = NSLock()
-    /// Writes the recording file in order, away from the audio thread, so a slow disk cannot drop audio.
     private let writer = DispatchQueue(label: "yank.meeting.audio-writer", qos: .utility)
+    private let pendingBuffers = DispatchSemaphore(value: IOSMeetingAudioSink.maximumPendingBuffers)
     private var file: AVAudioFile?
+    private var spool: FileHandle?
     private let chunkSamples: Int
-    private let continuation: AsyncStream<Chunk>.Continuation
+    private let continuation: AsyncThrowingStream<Int, Error>.Continuation
     private var buffer: [Float] = []
     private var emitted = 0
     private var writeFailed = false
 
-    init(file: AVAudioFile, chunkSeconds: Int, continuation: AsyncStream<Chunk>.Continuation) {
+    init(file: AVAudioFile, spool: FileHandle, chunkSamples: Int,
+         continuation: AsyncThrowingStream<Int, Error>.Continuation) {
         self.file = file
-        chunkSamples = chunkSeconds * SpeechEngine.sampleRate
+        self.spool = spool
+        self.chunkSamples = chunkSamples
         self.continuation = continuation
     }
 
     /// Whether the recording file could not be written, as when the phone is full.
     var didFailToWrite: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return writeFailed
+        writer.sync { writeFailed }
     }
 
     func accept(_ samples: [Float]) {
-        writer.async { [self] in write(samples) }
-        lock.lock()
-        defer { lock.unlock() }
-        buffer.append(contentsOf: samples)
-        while buffer.count >= chunkSamples {
-            emit(Array(buffer.prefix(chunkSamples)))
-            buffer.removeFirst(chunkSamples)
+        pendingBuffers.wait()
+        writer.async { [self] in
+            defer { _ = pendingBuffers.signal() }
+            write(samples)
+            guard spool != nil else { return }
+            buffer.append(contentsOf: samples)
+            while buffer.count >= chunkSamples {
+                emit(Array(buffer.prefix(chunkSamples)))
+                buffer.removeFirst(chunkSamples)
+            }
+        }
+    }
+
+    func stopTranscribing() {
+        writer.sync {
+            buffer = []
+            spool = nil
         }
     }
 
     /// Writes what has been heard so far, closes the file, sends what is left and ends the chunk stream.
     func finish() {
-        writer.sync { file = nil }
-        lock.lock()
-        defer { lock.unlock() }
-        if buffer.count >= Self.minimumTailSamples { emit(buffer) }
-        buffer = []
-        continuation.finish()
+        writer.sync {
+            file = nil
+            if buffer.count >= Self.minimumTailSamples { emit(buffer) }
+            buffer = []
+            spool = nil
+            continuation.finish()
+        }
     }
 
     private func write(_ samples: [Float]) {
@@ -110,7 +127,7 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
         let count = AVAudioFrameCount(samples.count)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count),
               let channel = buffer.floatChannelData?[0] else {
-            markWriteFailed()
+            writeFailed = true
             return
         }
         buffer.frameLength = count
@@ -118,20 +135,20 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
         do {
             try file.write(from: buffer)
         } catch {
-            markWriteFailed()
+            writeFailed = true
         }
     }
 
-    private func markWriteFailed() {
-        lock.lock()
-        writeFailed = true
-        lock.unlock()
-    }
-
     private func emit(_ samples: [Float]) {
-        let start = Int64(emitted) * 1_000 / Int64(SpeechEngine.sampleRate)
-        emitted += samples.count
-        continuation.yield(Chunk(startMs: start, samples: samples))
+        guard let spool else { return }
+        do {
+            try spool.write(contentsOf: samples.withUnsafeBytes { Data($0) })
+            emitted += samples.count
+            continuation.yield(emitted)
+        } catch {
+            self.spool = nil
+            continuation.finish(throwing: error)
+        }
     }
 }
 
@@ -153,6 +170,7 @@ final class IOSMeetingRecorder {
     }
 
     private static let chunkSeconds = 15
+    private static let chunkSamples = chunkSeconds * SpeechEngine.sampleRate
     private static let tapBufferFrames: AVAudioFrameCount = 4_096
     private static let maxTranscriptBytes = 8 * 1_024 * 1_024
     private static let transcriptSlackBytes = 4_096
@@ -250,8 +268,10 @@ final class IOSMeetingRecorder {
 
     private func beginRecording(_ record: SavedRecord, transcriber: IOSSpeechTranscriber) throws {
         let file = try IOSMeetingAudio.create(record.id)
-        let (stream, continuation) = AsyncStream.makeStream(of: IOSMeetingAudioSink.Chunk.self)
-        let sink = IOSMeetingAudioSink(file: file, chunkSeconds: Self.chunkSeconds, continuation: continuation)
+        let spool = try IOSMeetingAudio.openTranscriptionSpool(record.id)
+        let (stream, continuation) = AsyncThrowingStream<Int, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let sink = IOSMeetingAudioSink(file: file, spool: spool.writer, chunkSamples: Self.chunkSamples,
+                                      continuation: continuation)
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers])
         try session.setActive(true)
@@ -267,39 +287,62 @@ final class IOSMeetingRecorder {
         lines = []
         startedAt = record.startedAt
         phase = .recording
-        consumer = Task { [weak self] in
-            var segments: [SpokenSegment] = []
-            var allowsProvider = true
-            var transcribes = true
-            for await chunk in stream {
-                guard transcribes else { continue }
-                do throws(SpeechError) {
-                    let spoken = try await transcriber.transcribe(
-                        chunk.samples, meetingStart: chunk.startMs, allowsProvider: allowsProvider
-                    ) {
-                        allowsProvider = false
-                        self?.transcriptionNotice = IOSSpeechTranscriber.fallbackNotice
-                    }
-                    segments += spoken.segments
-                    self?.show(spoken.segments)
-                } catch {
-                    if Task.isCancelled { break }
-                    if error == .providerFailed {
-                        self?.transcriptionNotice = error.message
-                        self?.message = error.message
-                        transcribes = false
-                        continue
-                    }
-                    if error != .tooShort {
-                        clipStoreLog.error("The speech engine could not write a stretch of a meeting down.")
-                    }
-                }
-            }
-            return segments
+        consumer = Task { [weak self, reader = spool.reader] in
+            defer { sink.stopTranscribing() }
+            return await self?.transcribe(stream, reader: reader, using: transcriber) ?? []
         }
         listeningProblem = nil
         watchAudioSession()
         showActivity(.recording)
+    }
+
+    private func transcribe(_ stream: AsyncThrowingStream<Int, Error>, reader: FileHandle,
+                            using transcriber: IOSSpeechTranscriber) async -> [SpokenSegment] {
+        defer {
+            do { try reader.close() }
+            catch { clipStoreLog.error("Could not close the meeting transcription buffer.") }
+        }
+        var segments: [SpokenSegment] = []
+        var allowsProvider = true
+        var consumed = 0
+        do {
+            for try await available in stream {
+                while consumed < available {
+                    guard !Task.isCancelled else { return segments }
+                    let count = min(Self.chunkSamples, available - consumed)
+                    let byteCount = count * MemoryLayout<Float>.stride
+                    guard let data = try reader.read(upToCount: byteCount), data.count == byteCount else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    var samples = [Float](repeating: 0, count: count)
+                    _ = samples.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+                    let start = Int64(consumed) * 1_000 / Int64(SpeechEngine.sampleRate)
+                    consumed += count
+                    do throws(SpeechError) {
+                        let spoken = try await transcriber.transcribe(samples, meetingStart: start, allowsProvider: allowsProvider) {
+                            allowsProvider = false
+                            transcriptionNotice = IOSSpeechTranscriber.fallbackNotice
+                        }
+                        segments += spoken.segments
+                        show(spoken.segments)
+                    } catch {
+                        if Task.isCancelled { return segments }
+                        if error == .providerFailed {
+                            transcriptionNotice = error.message
+                            message = error.message
+                            return segments
+                        }
+                        if error != .tooShort {
+                            clipStoreLog.error("The speech engine could not write a stretch of a meeting down.")
+                        }
+                    }
+                }
+            }
+        } catch {
+            clipStoreLog.error("Could not buffer meeting audio for transcription.")
+            transcriptionNotice = "Yank couldn’t transcribe part of the recording."
+        }
+        return segments
     }
 
     /// Takes the microphone's tap off and stops the engine, whether or not they were fully started.

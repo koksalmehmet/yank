@@ -16,7 +16,7 @@ final class IOSAppRuntime {
     let library: IOSLauncherLibraryStore
     let saved: IOSSavedStore
     let notices: IOSNoticeStore
-    let typingLAN = IOSTypedTextLANBrowser()
+    let typingLAN = IOSTypedTextLANBrowser(recoverInterfaces: true)
     let dictation: IOSDictationSession
     let meeting: IOSMeetingRecorder
     let calls = IOSCallWatcher()
@@ -127,6 +127,9 @@ final class IOSAppRuntime {
         dictation.sendToComputer = { [weak self] text, computer in
             await self?.sendInBackground(text, toComputerID: computer)
         }
+        dictation.typingTagWindowDidChange = { [weak self] in
+            Task { await self?.publishDictationDestinations() }
+        }
         YankControlActionBridge.shared.registerSaveClipboardHandler { [weak self] in
             guard let self else { return .deniedOrFailed }
             return await self.saveClipboardExplicitly()
@@ -150,7 +153,6 @@ final class IOSAppRuntime {
                 await importSharedSaves()
                 refreshDigest()
             }
-            publishDictationDestinations()
             serverWakeTask?.cancel()
             if didSettleSettings { push.retryPendingRevocations() }
             startServerSync()
@@ -205,6 +207,8 @@ final class IOSAppRuntime {
             await self.prepareServerSyncFiles()
             guard !Task.isCancelled, self.isForeground, self.settings.syncRoute == .yourServer else { return }
             await serverSync.resume()
+            guard !Task.isCancelled, self.isForeground else { return }
+            await self.publishDictationDestinations()
         }
     }
 
@@ -229,6 +233,7 @@ final class IOSAppRuntime {
             sentClip = nil
         }
         settings.setSyncRoute(route)
+        if route != .yourServer { await publishDictationDestinations() }
         if route == .off { syncController.stop() }
         if route == .yourServer {
             syncController.stop(markUnavailable: false)

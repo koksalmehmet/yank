@@ -60,7 +60,7 @@ final class LauncherAISettings {
     /// Where the agents were found, or `nil` before the first search or when none is installed.
     var agentLocation: AgentCLILocation?
 
-    var address: String {
+    private(set) var address: String {
         didSet {
             defaults.set(address, forKey: Self.addressKey)
             if ChatCompletionsLauncherAI.Endpoint(oldValue) != endpoint { useProviderForSpeech = false }
@@ -96,6 +96,16 @@ final class LauncherAISettings {
     }
 
     var endpoint: ChatCompletionsLauncherAI.Endpoint? { .init(address) }
+
+    func saveAddress(_ address: String) throws {
+        let previous = endpoint
+        let next = ChatCompletionsLauncherAI.Endpoint(address)
+        if previous?.base.host != next?.base.host {
+            if let next { try saveKey("", for: next) }
+            if let previous { try saveKey("", for: previous) }
+        }
+        self.address = address
+    }
 
     func loadKey(for endpoint: ChatCompletionsLauncherAI.Endpoint) throws -> String {
         do {
@@ -154,10 +164,10 @@ final class LauncherAISettings {
     var hasCloudProvider: Bool { (try? makeCloudProvider()) != nil }
 
     var speechProvider: SpeechProvider? {
-        guard serviceKind == .endpoint, let configured = try? makeEndpointProvider() else { return nil }
+        guard serviceKind == .endpoint, let endpoint, let key = try? endpointKey(for: endpoint) else { return nil }
         let model = speechModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return SpeechProvider(base: configured.endpoint.base, isLoopback: configured.endpoint.isLoopback,
-                              key: configured.key, model: model.isEmpty ? SpeechProvider.defaultModel : model)
+        return SpeechProvider(base: endpoint.base, isLoopback: endpoint.isLoopback,
+                              key: key.isEmpty ? nil : key, model: model.isEmpty ? SpeechProvider.defaultModel : model)
     }
 
     var requestAgents: [AgentCLI] {
@@ -192,8 +202,13 @@ final class LauncherAISettings {
         guard let endpoint else { throw LauncherAIError("Enter a valid base address in Settings.") }
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else { throw LauncherAIError("Enter a model name in Settings.") }
+        let key = try endpointKey(for: endpoint)
+        return ChatCompletionsLauncherAI(endpoint: endpoint, model: model, key: key.isEmpty ? nil : key)
+    }
+
+    private func endpointKey(for endpoint: ChatCompletionsLauncherAI.Endpoint) throws -> String {
         let key = try loadKey(for: endpoint)
         guard !key.isEmpty || endpoint.isLoopback else { throw LauncherAIError("Enter an API key in Settings.") }
-        return ChatCompletionsLauncherAI(endpoint: endpoint, model: model, key: key.isEmpty ? nil : key)
+        return key
     }
 }

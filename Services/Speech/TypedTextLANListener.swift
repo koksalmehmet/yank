@@ -10,6 +10,7 @@ final class TypedTextLANListener {
     private static let serviceType = "_yank._tcp"
     private static let maximumConnections = 4
     private static let maximumFramesPerSource = 30
+    private static let maximumSources = 256
     private static let rateWindow: Duration = .seconds(60)
     private static let receiveTimeout: Duration = .seconds(2)
     private static let headerBytes = MemoryLayout<UInt32>.size
@@ -18,14 +19,14 @@ final class TypedTextLANListener {
     private let account: TypedTextLANAccount
     private let key: SymmetricKey
     private let name: String
-    private let accept: (Notice) async -> Bool
+    private let accept: (Notice, TypedTextLANAccount) async -> Bool
     private let clock = ContinuousClock()
     private var windowTask: Task<Void, Never>?
     private var connections: [UUID: NWConnection] = [:]
     private var timers: [UUID: Task<Void, Never>] = [:]
     private var frames: [Data: [ContinuousClock.Instant]] = [:]
 
-    init(account: TypedTextLANAccount, deviceID: Data, accept: @escaping (Notice) async -> Bool) throws {
+    init(account: TypedTextLANAccount, deviceID: Data, accept: @escaping (Notice, TypedTextLANAccount) async -> Bool) throws {
         self.account = account
         self.accept = accept
         key = account.key(for: deviceID)
@@ -105,6 +106,7 @@ final class TypedTextLANListener {
         let now = clock.now
         let cutoff = now.advanced(by: .zero - Self.rateWindow)
         frames = frames.mapValues { $0.filter { $0 > cutoff } }.filter { !$0.value.isEmpty }
+        guard frames[address] != nil || frames.count < Self.maximumSources else { return false }
         guard frames[address, default: []].count < Self.maximumFramesPerSource else { return false }
         frames[address, default: []].append(now)
         return true
@@ -139,7 +141,7 @@ final class TypedTextLANListener {
         }
         Task { [weak self] in
             guard let self else { return }
-            guard connections[id] != nil, await accept(notice), let connection = connections[id] else {
+            guard connections[id] != nil, await accept(notice, account), let connection = connections[id] else {
                 close(id)
                 return
             }
@@ -148,10 +150,6 @@ final class TypedTextLANListener {
                 MainActor.assumeIsolated { self?.close(id) }
             })
         }
-    }
-
-    func sharesEpoch(with current: TypedTextLANAccount) -> Bool {
-        account.sharesEpoch(with: current)
     }
 
     func stop() {

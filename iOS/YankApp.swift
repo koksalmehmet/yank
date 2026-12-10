@@ -1271,7 +1271,7 @@ private struct YankMainView: View {
     private func readyDictation() {
         showDictationReady = true
         Task {
-            runtime.publishDictationDestinations()
+            await runtime.publishDictationDestinations()
             await runtime.dictation.warmUp()
         }
     }

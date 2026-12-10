@@ -121,6 +121,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
         keyboardIsVisible = false
         typingLAN.stop()
+        typingView?.updateNearbyComputers([])
         dictation.pause()
         typingView?.stopDeleteRepeat()
         stopDeleteRepeat()
@@ -357,12 +358,18 @@ final class KeyboardViewController: UIInputViewController {
 
     private func applyMode() {
         if keyboardIsVisible, !isShowingList, !isAppLocked, hasFullAccess, !dictation.destinations.isEmpty {
-            typingLAN.start { sightings in
+            typingLAN.start { [weak self] sightings in
                 do { try KeyboardDictationBridge().setLANSightings(sightings) }
                 catch { Self.log.error("Could not share local-network typing destinations.") }
+                guard let self else { return }
+                let tags = Set(sightings.filter(\.isRecent).map(\.tag))
+                let now = Date()
+                let nearby = dictation.destinations.filter { $0.isNearby(sightedTags: tags, at: now) }
+                typingView?.updateNearbyComputers(Set(nearby.map(\.id)))
             }
         } else {
             typingLAN.stop()
+            typingView?.updateNearbyComputers([])
         }
         typingView?.isHidden = isShowingList
         identityBar.isHidden = !isShowingList || isAppLocked

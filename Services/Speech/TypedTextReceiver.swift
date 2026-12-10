@@ -55,7 +55,9 @@ final class TypedTextReceiver {
                   guard case let .live(notice) = entry, notice.kind == .typedText, notice.to == device else { return nil }
                   return notice
               }).first {
-            _ = await receive(notice, allowsManualPaste: true)
+            if let keyID = store.openingKeyID(for: notice) {
+                _ = await receive(notice, allowsManualPaste: true, openingKeyID: keyID)
+            }
             do {
                 try store.delete(id: notice.id, now: .now)
             } catch {
@@ -65,19 +67,21 @@ final class TypedTextReceiver {
         }
     }
 
-    func receiveLAN(_ notice: Notice) async -> Bool {
-        await receive(notice, allowsManualPaste: false)
+    func receiveLAN(_ notice: Notice, openedWith openingAccount: TypedTextLANAccount) async -> Bool {
+        await receive(notice, allowsManualPaste: false, openingKeyID: openingAccount.openingKeyID)
     }
 
-    private func receive(_ notice: Notice, allowsManualPaste: Bool) async -> Bool {
+    private func receive(_ notice: Notice, allowsManualPaste: Bool, openingKeyID: Data) async -> Bool {
         let now = Date()
-        guard let account = account(), let device = account.deviceIDHex,
+        guard settings.syncRoute == .yourServer, let account = account(), case .active = account.accountStatus,
+              let device = account.deviceIDHex,
               let accountID = account.accountIDHex, notice.kind == .typedText, notice.to == device,
+              account.isCurrentTypedTextOpeningKey(openingKeyID),
               !notice.isExpired(at: now) else { return false }
         handled = handled.filter { $0.value > now }
         let key = accountID + "/" + notice.id.uuidString
         if handled[key] != nil { return true }
-        if let existing = pending[notice.id] {
+        while let existing = pending[notice.id] {
             if await existing.value { return handled[key] != nil }
             if !allowsManualPaste { return false }
         }
@@ -85,8 +89,16 @@ final class TypedTextReceiver {
         let previous = pasteTail?.task
         let task = Task { @MainActor in
             _ = await previous?.value
+            defer {
+                pending.removeValue(forKey: notice.id)
+                if pasteTail?.id == notice.id { pasteTail = nil }
+            }
+            guard let current = try? await account.typedTextLANAccount(), current.openingKeyID == openingKeyID
+            else { return false }
             let accepted = await paste(text, allowsManualPaste: allowsManualPaste) { [weak self] in
-                guard let self, let account = self.account(), account.accountIDHex == accountID,
+                guard let self, self.settings.syncRoute == .yourServer, self.account() === account,
+                      case .active = account.accountStatus, account.accountIDHex == accountID,
+                      account.isCurrentTypedTextOpeningKey(openingKeyID),
                       account.deviceIDHex == device else { return false }
                 return self.settings.phonesMayType && !notice.isExpired(at: .now) && !IsSecureEventInputEnabled()
                     && AppLockController.shared.isPasteAuthorized(nil)
@@ -95,8 +107,6 @@ final class TypedTextReceiver {
                 handled[key] = notice.expires
                 UserDefaults.standard.set(handled, forKey: Self.handledKey)
             }
-            pending.removeValue(forKey: notice.id)
-            if pasteTail?.id == notice.id { pasteTail = nil }
             return accepted
         }
         pending[notice.id] = task
@@ -129,7 +139,13 @@ final class TypedTextReceiver {
         guard validate() else { return false }
         axPermission.refresh()
         guard axPermission.isTrusted else {
-            if allowsManualPaste { PasteController.pasteText(text, axPermission: axPermission) }
+            if allowsManualPaste, validate() {
+                if PasteController.copyTextToClipboard(text) != nil {
+                    PasteController.showAccessibilityHUD(axPermission, previousApp: nil)
+                } else {
+                    Log.paste.error("Could not copy text a phone typed here.")
+                }
+            }
             return false
         }
         let pasteboard = NSPasteboard.general
