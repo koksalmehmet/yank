@@ -171,13 +171,14 @@ public sealed class SavedLibrary
     /// </summary>
     public SavedRecord SaveFile(string sourcePath, string mimeType, string origin, bool kept)
     {
-        var id = NewId();
-        SavedFile stored;
-        using (var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        {
-            stored = Files.Add(id, SavedRecord.FileContent, source);
-        }
+        using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return SaveContent(source, Path.GetFileName(sourcePath), mimeType, origin, kept);
+    }
 
+    public SavedRecord SaveContent(Stream source, string name, string mimeType, string origin, bool kept)
+    {
+        var id = NewId();
+        var stored = Files.Add(id, SavedRecord.FileContent, source);
         var existing = All().FirstOrDefault(record => record.Kind == SavedRecord.KindFile && string.Equals(record.Sha256, stored.Sha256, StringComparison.Ordinal));
         if (existing is not null)
         {
@@ -192,7 +193,6 @@ public sealed class SavedLibrary
             return promoted;
         }
 
-        var name = Path.GetFileName(sourcePath);
         var record = SavedRecord.File(id, name.Length > 0 ? name : DefaultFileName, mimeType, stored.Length, stored.Sha256, origin, kept, NowMillis(), deviceOrigin: _deviceOrigin, deviceName: DeviceName);
         Put(record);
         return record;
@@ -206,6 +206,11 @@ public sealed class SavedLibrary
         Change(id, record => record.WithKeyword(string.IsNullOrWhiteSpace(keyword) ? null : keyword.Trim(), NowMillis()));
 
     public SavedRecord? SetReadIndex(string id, int index) => Change(id, record => record.WithReadIndex(index, NowMillis()));
+
+    public SavedRecord? MarkOpened(string id) =>
+        Find(id) is { IsDeleted: false, OpenedAt: null } ? Change(id, record => record.WithOpened(NowMillis())) : null;
+
+    public SavedRecord? Dismiss(string id) => Change(id, record => record.WithDismissed(NowMillis()));
 
     /// <summary>Marks a file clip as kept, so "Keep clips for" no longer removes it.</summary>
     public SavedRecord? Keep(string id) => Change(id, record => record.WithKept(true, NowMillis()));

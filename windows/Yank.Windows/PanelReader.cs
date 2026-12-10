@@ -1,12 +1,19 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Data.Pdf;
 using Windows.Foundation;
+using Windows.Storage;
+using Windows.Storage.Streams;
 using Windows.System;
 
 namespace Yank.Windows;
@@ -91,7 +98,7 @@ internal static partial class ReaderText
     private static partial Regex LineBreak();
 }
 
-/// <summary>Reads a saved page or a meeting's notes inside the panel, and opens again where the person stopped.</summary>
+/// <summary>Reads a saved page, a meeting's notes, a voice memo's transcript or a PDF inside the panel, and opens again where the person stopped.</summary>
 internal sealed class PanelReader
 {
     private const double ParagraphSpacing = 12;
@@ -112,6 +119,11 @@ internal sealed class PanelReader
     private const string TodoOpenGlyph = "\uE739";
     private const string TodoDoneGlyph = "\uE73A";
     private const string TitleNoteSeparator = " · ";
+    private const double PdfPageWidth = 600;
+    private const uint PdfRenderScale = 2;
+    private const uint PdfPagesPerBatch = 4;
+    private const double PdfLoadAheadPixels = 1600;
+    private const string PdfFailed = "Yank cannot show this PDF here. Close the reader and choose Open in PDF app.";
 
     private readonly Border _root;
     private readonly Grid _header;
@@ -133,6 +145,10 @@ internal sealed class PanelReader
     private int[] _sentenceCounts = [];
     private int _startParagraph;
     private bool _showsTranscript;
+    private PdfDocument? _pdf;
+    private uint _pdfNextPage;
+    private bool _pdfRendering;
+    private int _pdfRun;
 
     public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress, Action<ReaderContent> readAloud, Action back, Action<string> suggestGroup, Action<string> copy)
     {
@@ -141,6 +157,13 @@ internal sealed class PanelReader
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
         AutomationProperties.SetHeadingLevel(_title, AutomationHeadingLevel.Level1);
         _scroll = new ScrollViewer { Content = _paragraphs, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, Space.Lg, 0) };
+        _scroll.ViewChanged += (_, _) =>
+        {
+            if (_pdf is not null && NearEnd())
+            {
+                _ = RenderPdfPagesAsync(_pdfRun);
+            }
+        };
         AutomationProperties.SetName(_summarise, "Summarise");
         AutomationProperties.SetName(_transcript, ShowTranscriptLabel);
         AutomationProperties.SetName(_copyNotes, "Copy notes");
@@ -298,6 +321,13 @@ internal sealed class PanelReader
         }
 
         _paragraphs.Children.Clear();
+        if (content.PdfPath is { } pdfPath)
+        {
+            _scroll.ChangeView(null, 0, null, true);
+            _ = LoadPdfAsync(pdfPath, ++_pdfRun);
+            return;
+        }
+
         foreach (var paragraph in content.Paragraphs)
         {
             _paragraphs.Children.Add(ReadingText(paragraph));
@@ -333,6 +363,82 @@ internal sealed class PanelReader
         TextWrapping = TextWrapping.Wrap,
         IsTextSelectionEnabled = true,
     };
+
+    private async Task LoadPdfAsync(string path, int run)
+    {
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(path);
+            var document = await PdfDocument.LoadFromFileAsync(file);
+            if (run != _pdfRun)
+            {
+                return;
+            }
+
+            _pdf = document;
+            _pdfNextPage = 0;
+            _meta.Text = (_content?.Meta ?? "") + TitleNoteSeparator + document.PageCount.ToString(CultureInfo.InvariantCulture) + (document.PageCount == 1 ? " page" : " pages");
+            _meta.Visibility = Visibility.Visible;
+            await RenderPdfPagesAsync(run);
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            Log.Write("Pdf", ex);
+            if (run == _pdfRun)
+            {
+                var message = Widgets.Text(PdfFailed, TypeScale.Body, secondary: true);
+                message.TextWrapping = TextWrapping.Wrap;
+                _paragraphs.Children.Add(message);
+            }
+        }
+    }
+
+    private async Task RenderPdfPagesAsync(int run)
+    {
+        if (_pdfRendering || _pdf is not { } document)
+        {
+            return;
+        }
+
+        _pdfRendering = true;
+        try
+        {
+            for (var drawn = 0; drawn < PdfPagesPerBatch && _pdfNextPage < document.PageCount; drawn++)
+            {
+                var number = _pdfNextPage++;
+                using var page = document.GetPage(number);
+                using var stream = new InMemoryRandomAccessStream();
+                await page.RenderToStreamAsync(stream, new PdfPageRenderOptions { DestinationWidth = (uint)(PdfPageWidth * PdfRenderScale) });
+                if (run != _pdfRun)
+                {
+                    return;
+                }
+
+                stream.Seek(0);
+                var bitmap = new BitmapImage();
+                await bitmap.SetSourceAsync(stream);
+                var image = new Image { Source = bitmap, Width = PdfPageWidth, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
+                AutomationProperties.SetName(image, "Page " + (number + 1).ToString(CultureInfo.InvariantCulture) + " of " + document.PageCount.ToString(CultureInfo.InvariantCulture));
+                _paragraphs.Children.Add(image);
+            }
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException)
+        {
+            Log.Write("Pdf", ex);
+            _pdfNextPage = document.PageCount;
+        }
+        finally
+        {
+            _pdfRendering = false;
+        }
+
+        if (run == _pdfRun && _pdfNextPage < document.PageCount && NearEnd())
+        {
+            await RenderPdfPagesAsync(run);
+        }
+    }
+
+    private bool NearEnd() => _scroll.VerticalOffset + _scroll.ViewportHeight + PdfLoadAheadPixels >= _scroll.ExtentHeight;
 
     /// <summary>Draws a meeting: its notes in sections, or its transcript.</summary>
     private void ShowMeeting()
@@ -417,6 +523,9 @@ internal sealed class PanelReader
         _header.Visibility = Visibility.Collapsed;
         _paragraphs.LayoutUpdated -= ScrollToStart;
         _paragraphs.Children.Clear();
+        _pdfRun++;
+        _pdf = null;
+        _pdfNextPage = 0;
         _content = null;
         return (content.Id, index);
     }

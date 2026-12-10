@@ -146,6 +146,7 @@ internal sealed class RowView : Grid
         RowIcon.Image => "",
         RowIcon.Globe => "",
         RowIcon.Command => "",
+        RowIcon.Voice => "",
         _ => "",
     };
 

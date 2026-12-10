@@ -47,7 +47,7 @@ public sealed class OidcRequiredException : SyncException
     }
 }
 
-public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes, long MaxFileBytes, int MaxWaitSeconds, bool Push, IReadOnlyList<string> Features)
+public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes, long MaxFileBytes, int MaxWaitSeconds, bool Push, IReadOnlyList<string> Features, bool ResumableUpload = false)
 {
     private const string KeyRotationFeature = "key-rotation";
     private const string PairingTwoFeature = "pairing-2";
@@ -199,7 +199,7 @@ public sealed partial class SyncClient : IDisposable
             throw new SyncException((int)response.StatusCode, "bad-request", "This server does not speak the version Yank uses.");
         }
 
-        return new ServerInfo(info.Versions, info.MaxRecordBytes, info.MaxFileBytes, info.MaxWaitSeconds, info.Push, info.Features ?? []);
+        return new ServerInfo(info.Versions, info.MaxRecordBytes, info.MaxFileBytes, info.MaxWaitSeconds, info.Push, info.Features ?? [], info.ResumableUpload);
     }
 
     public async Task<ServerDeviceList> ListDevices(CancellationToken cancellationToken)
@@ -514,19 +514,6 @@ public sealed partial class SyncClient : IDisposable
         return messages;
     }
 
-    public async Task PutFile(string idHex, byte[] stored, CancellationToken cancellationToken)
-    {
-        var content = new ByteArrayContent(stored);
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        using var response = await Send(HttpMethod.Put, "/v1/files/" + idHex, content, true, cancellationToken).ConfigureAwait(false);
-        if (response.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK)
-        {
-            return;
-        }
-
-        await Throw(response, cancellationToken).ConfigureAwait(false);
-    }
-
     /// <summary>Uploads a sealed file from a stream, in one request. A failed upload starts again.</summary>
     public async Task PutFileStream(string idHex, Func<Stream> openSealed, long sealedLength, CancellationToken cancellationToken)
     {
@@ -537,6 +524,132 @@ public sealed partial class SyncClient : IDisposable
         }
 
         await Throw(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task UploadFile(string idHex, byte[] sealedFile, bool resumable, CancellationToken cancellationToken) =>
+        UploadFile(idHex, offset => new MemoryStream(sealedFile, writable: false) { Position = offset }, sealedFile.Length, resumable, cancellationToken);
+
+    public async Task UploadFile(string idHex, Func<long, Stream> openSealedFrom, long sealedLength, bool resumable, CancellationToken cancellationToken)
+    {
+        if (!resumable)
+        {
+            await PutFileStream(idHex, () => openSealedFrom(0), sealedLength, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var progress = await StartUpload(idHex, sealedLength, cancellationToken).ConfigureAwait(false);
+        var failures = 0;
+        while (!progress.Done)
+        {
+            var before = progress.Offset;
+            try
+            {
+                progress = await SendPieces(idHex, before, openSealedFrom, sealedLength, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsInterrupted(ex, cancellationToken) && failures + 1 < MaxUploadFailures)
+            {
+                failures++;
+                await Task.Delay(UploadRetryDelay * failures, cancellationToken).ConfigureAwait(false);
+                progress = await StartUpload(idHex, sealedLength, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            if (progress.Offset > before)
+            {
+                failures = 0;
+            }
+            else if (++failures >= MaxUploadFailures)
+            {
+                throw new SyncException((int)HttpStatusCode.Conflict, "conflict", "Your server would not take the next part of the file.");
+            }
+        }
+    }
+
+    private const string UploadOffsetHeader = "Yank-Upload-Offset";
+    private const int MaxPieceChunks = 3;
+    private const int MaxUploadFailures = 5;
+    private static readonly TimeSpan UploadRetryDelay = TimeSpan.FromSeconds(2);
+
+    private readonly record struct UploadProgress(long Offset, bool Done);
+
+    private static string UploadPath(string idHex) => "/v1/files/" + idHex + "/upload";
+
+    private static bool IsInterrupted(Exception exception, CancellationToken cancellationToken) =>
+        exception is HttpRequestException
+        || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        || exception is SyncException { Status: >= 500 or (int)HttpStatusCode.NotFound };
+
+    private async Task<UploadProgress> StartUpload(string idHex, long sealedLength, CancellationToken cancellationToken)
+    {
+        var json = "{\"length\":" + sealedLength.ToString(CultureInfo.InvariantCulture) + "}";
+        using var response = await Send(HttpMethod.Post, UploadPath(idHex), Json(json), true, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Conflict)
+        {
+            throw new SyncException((int)HttpStatusCode.Conflict, "exists", "Your server already holds a different file with this id.");
+        }
+
+        var body = await Expect(response, HttpStatusCode.OK, cancellationToken).ConfigureAwait(false);
+        var progress = JsonSerializer.Deserialize<UploadDto>(body, JsonOptions) ?? throw new SyncException(200, "bad-request", "The upload answer was empty.");
+        return CheckedProgress(progress, sealedLength);
+    }
+
+    private async Task<UploadProgress> SendPieces(string idHex, long offset, Func<long, Stream> openSealedFrom, long sealedLength, CancellationToken cancellationToken)
+    {
+        if (offset != 0 && (offset <= 1 || (offset - 1) % SyncCrypto.SealedChunkSize != 0))
+        {
+            throw new SyncException((int)HttpStatusCode.Conflict, "conflict", "Your server is part-way through the file at a place that cannot be continued.");
+        }
+
+        await using var body = openSealedFrom(offset);
+        var progress = new UploadProgress(offset, false);
+        while (!progress.Done)
+        {
+            var piece = new byte[PieceLength(progress.Offset, sealedLength)];
+            await body.ReadExactlyAsync(piece, cancellationToken).ConfigureAwait(false);
+            var next = await PatchUpload(idHex, progress.Offset, piece, sealedLength, cancellationToken).ConfigureAwait(false);
+            var expected = progress.Offset + piece.Length;
+            progress = next;
+            if (!next.Done && next.Offset != expected)
+            {
+                return next;
+            }
+        }
+
+        return progress;
+    }
+
+    private static int PieceLength(long offset, long sealedLength)
+    {
+        var whole = (offset == 0 ? 1L : 0L) + (long)MaxPieceChunks * SyncCrypto.SealedChunkSize;
+        return (int)Math.Min(whole, sealedLength - offset);
+    }
+
+    private async Task<UploadProgress> PatchUpload(string idHex, long offset, byte[] piece, long sealedLength, CancellationToken cancellationToken)
+    {
+        var content = new ByteArrayContent(piece);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        using var response = await Send(
+            HttpMethod.Patch,
+            UploadPath(idHex),
+            content,
+            true,
+            cancellationToken,
+            request => request.Headers.TryAddWithoutValidation(UploadOffsetHeader, offset.ToString(CultureInfo.InvariantCulture)),
+            files: true).ConfigureAwait(false);
+        var status = response.StatusCode == HttpStatusCode.Created ? HttpStatusCode.Created : response.StatusCode == HttpStatusCode.Conflict ? HttpStatusCode.Conflict : HttpStatusCode.OK;
+        var body = await Expect(response, status, cancellationToken).ConfigureAwait(false);
+        var progress = JsonSerializer.Deserialize<UploadDto>(body, JsonOptions) ?? throw new SyncException((int)status, "bad-request", "The upload answer was empty.");
+        return CheckedProgress(progress, sealedLength);
+    }
+
+    private static UploadProgress CheckedProgress(UploadDto progress, long sealedLength)
+    {
+        if (progress.Offset < 0 || progress.Offset > sealedLength)
+        {
+            throw new SyncException(200, "bad-request", "The server named a place outside the file.");
+        }
+
+        return new UploadProgress(progress.Offset, progress.Done || progress.Offset == sealedLength);
     }
 
     /// <summary>
@@ -1637,6 +1750,13 @@ public sealed partial class SyncClient : IDisposable
         public long MaxFileBytes { get; set; }
         public int MaxWaitSeconds { get; set; }
         public bool Push { get; set; }
+        public bool ResumableUpload { get; set; }
+    }
+
+    private sealed class UploadDto
+    {
+        public long Offset { get; set; }
+        public bool Done { get; set; }
     }
 
     private sealed class IdDto

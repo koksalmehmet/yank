@@ -105,7 +105,7 @@ internal sealed class AgentCardWindow
         Present(content);
     }
 
-    /// <summary>Shows the morning digest: what the agents finished overnight, the meeting to-dos still open, and what was saved yesterday.</summary>
+    /// <summary>Shows the morning digest: what the agents finished overnight, the meeting to-dos still open, and the saved items that come back today.</summary>
     public void ShowDigest(DigestCard digest)
     {
         var content = Shell();
@@ -115,7 +115,7 @@ internal sealed class AgentCardWindow
         var sections = new StackPanel { Spacing = Space.Lg };
         AddDigestSection(sections, "Agents", digest.Runs.Select(static run => run.Title + " · " + PanelSearch.DigestTime(run.At)).ToArray());
         AddDigestSection(sections, "To do", digest.Meetings.SelectMany(static meeting => meeting.Todos.Select(todo => todo + " · " + meeting.Name)).ToArray());
-        AddDigestSection(sections, "Saved yesterday", digest.Recent);
+        AddDigestSection(sections, "Saved", digest.Resurfaced.Select(static saved => saved.Name + " · " + PanelSearch.ResurfaceWords(saved.Reason)).ToArray());
         content.Children.Add(new ScrollViewer { Content = sections, MaxHeight = CardHeight - 140 });
         Present(content);
     }

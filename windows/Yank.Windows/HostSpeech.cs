@@ -157,6 +157,7 @@ internal sealed partial class Host
         try
         {
             await SpeechModels.DownloadAsync(entry, progress, cancellationToken);
+            ShowHud("The speech model is ready.", undo: false);
         }
         catch (OperationCanceledException)
         {

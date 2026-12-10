@@ -39,7 +39,7 @@ internal sealed class PanelWindow
     private readonly TextBox _sheetName = new();
     private readonly TextBox _sheetKeyword = new();
     private readonly TextBox _sheetGroup = new();
-    private readonly TextBlock _sheetTitle = Widgets.Text("Save clip", TypeScale.Body, strong: true);
+    private readonly TextBlock _sheetTitle = Widgets.Text("Rename", TypeScale.Body, strong: true);
     private readonly PanelReader _reader;
     private readonly TextBlock _sheetHelp;
     private readonly TextBlock _sheetError;
@@ -138,7 +138,7 @@ internal sealed class PanelWindow
         {
             if (_open)
             {
-                _ = ReadAsync(entry);
+                _ = ReadAsync(entry, explicitRead: true);
             }
         };
 
@@ -287,12 +287,9 @@ internal sealed class PanelWindow
     public void BeginSave(Entry entry)
     {
         _saving = entry;
-        var saved = entry.Kind == EntryKind.Saved;
-        _sheetTitle.Text = saved ? "Rename" : "Save clip";
         _sheetName.Text = entry.Title;
-        _sheetKeyword.Text = saved ? entry.Keyword.TrimStart(';') : "";
-        _sheetGroup.Text = saved ? _host.GroupOf(entry) : "";
-        _sheetGroup.Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
+        _sheetKeyword.Text = entry.Keyword.TrimStart(';');
+        _sheetGroup.Text = _host.GroupOf(entry);
         _sheetError.Visibility = Visibility.Collapsed;
         UpdateSheetHelp();
         _actions.Hide();
@@ -421,7 +418,7 @@ internal sealed class PanelWindow
         if (key == VirtualKey.S && KeyState.Control() && _results.Current is Entry saved && _host.CanSave(saved))
         {
             args.Handled = true;
-            BeginSave(saved);
+            _host.SaveClipNow(saved);
             return;
         }
 
@@ -487,17 +484,17 @@ internal sealed class PanelWindow
 
         if (entry.Kind == EntryKind.Saved && !reveal)
         {
-            _ = ReadAsync(entry);
+            _ = ReadAsync(entry, explicitRead: false);
             return;
         }
 
         _host.Activate(entry, reveal, plain);
     }
 
-    /// <summary>Opens a saved page or meeting in the reader, and anything else the way Enter opens it.</summary>
-    private async Task ReadAsync(Entry entry)
+    /// <summary>Opens a saved page, meeting or PDF in the reader, and anything else the way Enter opens it.</summary>
+    private async Task ReadAsync(Entry entry, bool explicitRead)
     {
-        var content = await _host.ReaderFor(entry);
+        var content = await _host.ReaderFor(entry, explicitRead);
         if (!_open || _sheet.Visibility == Visibility.Visible)
         {
             return;
@@ -598,9 +595,7 @@ internal sealed class PanelWindow
             return;
         }
 
-        var error = _saving.Kind == EntryKind.Saved
-            ? _host.EditSaved(_saving, _sheetName.Text, _sheetKeyword.Text, _sheetGroup.Text)
-            : _host.SaveClip(_saving, _sheetName.Text, _sheetKeyword.Text);
+        var error = _host.EditSaved(_saving, _sheetName.Text, _sheetKeyword.Text, _sheetGroup.Text);
         if (error is not null)
         {
             _sheetError.Text = error;
@@ -636,7 +631,6 @@ internal sealed class PanelWindow
         _sheetGroup.FontFamily = Theme.Sans;
         _sheetGroup.FontSize = TypeScale.Body;
         Widgets.Boxed(_sheetGroup);
-        _sheetGroup.Visibility = Visibility.Collapsed;
         AutomationProperties.SetName(_sheetGroup, "Group");
         _sheetKeyword.TextChanged += (_, _) =>
         {

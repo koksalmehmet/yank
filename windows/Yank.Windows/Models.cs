@@ -31,6 +31,7 @@ internal enum RowIcon
     Swatch,
     Globe,
     Command,
+    Voice,
 }
 
 internal sealed class Entry

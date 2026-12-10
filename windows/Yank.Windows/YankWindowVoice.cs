@@ -31,6 +31,14 @@ internal sealed partial class YankWindow
             rows.Add(Row("Speech engine", Widgets.Text("Not found", TypeScale.Body, secondary: true)));
         }
 
+        if (FirstUseModel() is { } firstUse)
+        {
+            var intro = Widgets.Text("Dictation works offline. It needs " + firstUse.Name + ", one download of " + SizeLabel(firstUse.Bytes) + ".", TypeScale.Body, secondary: true);
+            intro.TextWrapping = TextWrapping.Wrap;
+            intro.Margin = new Thickness(Space.Xxl, Space.Lg, Space.Xxl, Space.Lg);
+            rows.Add(Ruled(intro));
+        }
+
         rows.Add(ModelRow());
         rows.Add(ModelActionRow());
         if (_host.SpeechError.Length > 0)
@@ -82,6 +90,9 @@ internal sealed partial class YankWindow
         return Row("Speech model", box);
     }
 
+    private SpeechModelEntry? FirstUseModel() =>
+        _host.SpeechEngineFound && _host.SpeechModel is { } model && !_host.SpeechModels.IsInstalled(model) ? model : null;
+
     /// <summary>Download, stop or remove, for the chosen model.</summary>
     private UIElement ModelActionRow()
     {
@@ -119,7 +130,7 @@ internal sealed partial class YankWindow
             return Row(title, control);
         }
 
-        var download = Widgets.Quiet(_host.SpeechModels.PartialBytes(model) > 0 ? "Carry on" : "Download");
+        var download = Widgets.Quiet((_host.SpeechModels.PartialBytes(model) > 0 ? "Carry on" : "Download") + " · " + SizeLabel(model.Bytes));
         AutomationProperties.SetName(download, "Download " + model.Name);
         download.IsEnabled = _host.SpeechDownloadId.Length == 0;
         download.Click += (_, _) => _host.DownloadSpeechModel(model);

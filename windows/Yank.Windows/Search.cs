@@ -260,8 +260,31 @@ internal static class PanelSearch
             rows.Add(DigestRow("todos:" + meeting.Name + ":" + meeting.When.ToString(CultureInfo.InvariantCulture), count.ToString(CultureInfo.InvariantCulture) + " " + noun + " for you from " + name, DigestDay(meeting.When)));
         }
 
+        rows.AddRange(digest.Resurfaced.Select(static saved => new Entry
+        {
+            Id = "saved:" + saved.Id,
+            Kind = EntryKind.Saved,
+            Group = ResultGroup.Snippets,
+            Title = saved.Name,
+            Detail = ResurfaceWords(saved.Reason),
+            Icon = saved.Kind switch
+            {
+                SavedRecord.KindPage => RowIcon.Link,
+                SavedRecord.KindFile => RowIcon.File,
+                SavedRecord.KindVoice => RowIcon.Voice,
+                _ => RowIcon.Text,
+            },
+            Payload = saved.Id,
+        }));
         return rows;
     }
+
+    internal static string ResurfaceWords(ResurfaceReason reason) => reason switch
+    {
+        ResurfaceReason.Related => "Related to what you copied",
+        ResurfaceReason.Day => "Saved yesterday",
+        _ => "Saved last week",
+    };
 
     internal static string DigestTime(long milliseconds) =>
         DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString("t", CultureInfo.CurrentCulture);
@@ -424,11 +447,12 @@ internal static class PanelSearch
             {
                 SavedRecord.KindPage => RowIcon.Link,
                 SavedRecord.KindFile => RowIcon.File,
+                SavedRecord.KindVoice => RowIcon.Voice,
                 _ => RowIcon.Text,
             },
             Keyword = item.Keyword is { Length: > 0 } keyword ? ";" + keyword : "",
             Payload = item.Id,
-            Keywords = [item.Keyword ?? "", item.Group ?? "", item.Address ?? "", item.FileName ?? "", TextLimits.Cut(item.NoteText, SearchableNoteCharacters)],
+            Keywords = [item.Keyword ?? "", item.Group ?? "", item.Address ?? "", item.FileName ?? "", TextLimits.Cut(item.NoteText, SearchableNoteCharacters), TextLimits.Cut(item.Transcript ?? "", SearchableNoteCharacters)],
             Usage = usage?.Weight ?? 0,
             LastUsed = usage?.LastUsed ?? item.NewestChange,
         };

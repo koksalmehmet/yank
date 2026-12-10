@@ -24,7 +24,7 @@ public sealed class SealedFileStream : Stream
 
     /// <param name="source">The file's bytes. The stream closes it.</param>
     /// <param name="plainLength">The exact length of the source.</param>
-    public SealedFileStream(Stream source, long plainLength, byte[] fileId, byte[] fileKey)
+    public SealedFileStream(Stream source, long plainLength, byte[] fileId, byte[] fileKey, long startChunk = 0)
     {
         if (fileId.Length != SyncCrypto.IdSize || fileKey.Length != SyncCrypto.KeySize)
         {
@@ -36,8 +36,26 @@ public sealed class SealedFileStream : Stream
         _fileKey = fileKey;
         _aad = SyncCrypto.Frame(SyncCrypto.Label("file-chunk"), fileId);
         _chunkCount = SyncCrypto.FileChunkCount(plainLength);
-        _ready = [SyncCrypto.Version];
+        if (startChunk < 0 || startChunk >= _chunkCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(startChunk), "The chunk to start with is not in the file.");
+        }
+
+        _chunkIndex = startChunk;
+        _consumed = startChunk * SyncCrypto.FileChunkSize;
+        if (startChunk > 0)
+        {
+            source.Seek(_consumed, SeekOrigin.Begin);
+            _ready = [];
+        }
+        else
+        {
+            _ready = [SyncCrypto.Version];
+        }
     }
+
+    public static SealedFileStream At(Stream source, long plainLength, byte[] fileId, byte[] fileKey, long sealedOffset) =>
+        new(source, plainLength, fileId, fileKey, sealedOffset == 0 ? 0 : (sealedOffset - 1) / SyncCrypto.SealedChunkSize);
 
     /// <summary>The length of the sealed file, which the upload names before it starts.</summary>
     public long SealedLength => SyncCrypto.FileSealedSize(_plainLength);

@@ -17,10 +17,10 @@ internal sealed record MeetingNotes(string Summary, IReadOnlyList<string> Decisi
 }
 
 /// <summary>
-/// What the panel's reader shows: a saved page, or the notes of a meeting. <paramref name="Meta"/> goes under a page's title and after a
-/// meeting's name; <paramref name="Trailing"/> is the group and length at the right of the title row.
+/// What the panel's reader shows: a saved page, the notes of a meeting, a voice memo's transcript or a PDF. <paramref name="Meta"/> goes under a page's title and after a
+/// meeting's name; <paramref name="Trailing"/> is the group and length at the right of the title row. <paramref name="PdfPath"/> is a PDF on this PC, drawn page by page.
 /// </summary>
-internal sealed record ReaderContent(string Id, string Title, string Meta, IReadOnlyList<string> Paragraphs, int StartIndex, string? Address, bool CanSummarise, bool CanReadAloud, string Trailing = "", MeetingNotes? Notes = null);
+internal sealed record ReaderContent(string Id, string Title, string Meta, IReadOnlyList<string> Paragraphs, int StartIndex, string? Address, bool CanSummarise, bool CanReadAloud, string Trailing = "", MeetingNotes? Notes = null, string? PdfPath = null);
 
 /// <summary>The saved library as the panel uses it: notes, pages, meetings and files.</summary>
 internal sealed partial class Host
@@ -56,6 +56,15 @@ internal sealed partial class Host
     private NoteWindow? _note;
 
     public SavedLibrary SavedItems => _savedItems ??= new SavedLibrary(Database, DeviceNames.Normalize(null));
+
+    private void NoteOpened(string id)
+    {
+        if (SavedItems.MarkOpened(id) is not null)
+        {
+            ForgetDigest();
+            ScheduleSync();
+        }
+    }
 
     private IReadOnlyList<SavedRecord> SavedSnapshot() => Lock.IsLocked ? [] : SavedItems.All();
 
@@ -122,12 +131,16 @@ internal sealed partial class Host
             SavedRecord.KindNote => record.NoteText,
             SavedRecord.KindPage => record.HasText && SavedItems.Files.ReadText(id, SavedRecord.FileText) is { } text ? TextLimits.Cut(text, MaxPreviewCharacters) : "",
             SavedRecord.KindMeeting => record.Summary,
+            SavedRecord.KindVoice => record.Transcript ?? "",
             _ => "",
         };
     }
 
-    /// <summary>The content for the reader when the entry is a page or a meeting, fetched from the account when it is not here yet.</summary>
-    public async Task<ReaderContent?> ReaderFor(Entry entry)
+    /// <summary>
+    /// The content for the reader when the entry is a page, a meeting or a PDF, fetched from the account when it is not here yet. A voice memo
+    /// shows its transcript only when the person asked to read it: pressing Enter on a memo plays it.
+    /// </summary>
+    public async Task<ReaderContent?> ReaderFor(Entry entry, bool explicitRead)
     {
         if (Lock.IsLocked || entry.Kind != EntryKind.Saved || SavedItems.Find(entry.Payload) is not { IsDeleted: false } record)
         {
@@ -142,6 +155,7 @@ internal sealed partial class Host
                 case SavedRecord.KindPage:
                 {
                     Database.NoteUse(entry.Id, NowSeconds());
+                    NoteOpened(record.Id);
                     var text = record.HasText ? await ReadSavedTextAsync(record, SavedRecord.FileText).ConfigureAwait(true) : "";
                     var paragraphs = ReaderText.Paragraphs(text);
                     if (paragraphs.Count == 0)
@@ -155,6 +169,7 @@ internal sealed partial class Host
                 case SavedRecord.KindMeeting:
                 {
                     Database.NoteUse(entry.Id, NowSeconds());
+                    NoteOpened(record.Id);
                     var notes = new MeetingNotes(
                         record.Summary,
                         record.Decisions,
@@ -164,6 +179,32 @@ internal sealed partial class Host
                     var trailing = string.Join(" · ", new[] { record.Group, SavedWords.MeetingMinutes(record) is int minutes ? minutes.ToString(CultureInfo.InvariantCulture) + " min" : null }.OfType<string>());
                     return new ReaderContent(record.Id, record.DisplayName, MeetingMeta(record), [], 0, null, CanAskAgent, CanReadAloud: false, trailing, notes);
                 }
+
+                case SavedRecord.KindVoice when explicitRead && ReaderText.Paragraphs(record.Transcript ?? "") is { Count: > 0 } spoken:
+                    NoteOpened(record.Id);
+                    return new ReaderContent(record.Id, record.DisplayName, VoiceMeta(record), spoken, 0, null, CanSummarise: false, CanReadAloud: false, Trailing: record.Group ?? "");
+
+                case SavedRecord.KindFile when IsPdf(record):
+                {
+                    NoteOpened(record.Id);
+                    var content = await SavedContentAsync(record, SavedRecord.FileContent).ConfigureAwait(true);
+                    if (content is null)
+                    {
+                        ShowHud("This file is not on this PC yet.", undo: false);
+                        return null;
+                    }
+
+                    var folder = Path.Combine(Paths.OpenedDirectory, record.Id);
+                    Directory.CreateDirectory(folder);
+                    var copy = Path.Combine(folder, PdfCopyName);
+                    if (!File.Exists(copy) || new FileInfo(copy).Length != content.Length)
+                    {
+                        File.Copy(content.Path, copy, overwrite: true);
+                    }
+
+                    return new ReaderContent(record.Id, record.DisplayName, PdfMeta(record), [], 0, null, CanSummarise: false, CanReadAloud: false, Trailing: record.Group ?? "", PdfPath: copy);
+                }
+
                 default:
                     return null;
             }
@@ -264,6 +305,19 @@ internal sealed partial class Host
         }
     }
 
+    private const string PdfCopyName = "document.pdf";
+    private const string PdfExtension = ".pdf";
+
+    private static bool IsPdf(SavedRecord record) =>
+        string.Equals(Path.GetExtension(record.FileName ?? record.DisplayName), PdfExtension, StringComparison.OrdinalIgnoreCase);
+
+    private static string PdfMeta(SavedRecord record) =>
+        "saved " + DateTimeOffset.FromUnixTimeMilliseconds(record.CreatedAt).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture)
+        + (record.Size is long size ? " · " + FileSizes.Format(size) : "");
+
+    private static string VoiceMeta(SavedRecord record) =>
+        SavedWords.Detail(record, null) + " · saved " + DateTimeOffset.FromUnixTimeMilliseconds(record.CreatedAt).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture);
+
     private static string MeetingMeta(SavedRecord record) =>
         record.StartedAt is long started
             ? DateTimeOffset.FromUnixTimeMilliseconds(started).LocalDateTime.ToString("ddd d MMM", CultureInfo.CurrentCulture)
@@ -296,7 +350,7 @@ internal sealed partial class Host
 
     public void SetReadIndex(string id, int index)
     {
-        if (SavedItems.SetReadIndex(id, index) is not null)
+        if (SavedItems.Find(id) is { Kind: SavedRecord.KindPage } && SavedItems.SetReadIndex(id, index) is not null)
         {
             ScheduleSync();
         }
@@ -309,8 +363,16 @@ internal sealed partial class Host
             return;
         }
 
+        NoteOpened(record.Id);
         switch (record.Kind)
         {
+            case SavedRecord.KindVoice when reveal:
+                HidePanels();
+                _ = OpenSavedFileAsync(record, reveal);
+                break;
+            case SavedRecord.KindVoice:
+                ToggleVoice(record);
+                break;
             case SavedRecord.KindNote:
                 HidePanels();
                 (_note ??= new NoteWindow(this)).Show(record.Id, record.NoteText, record.DisplayName);
@@ -326,13 +388,25 @@ internal sealed partial class Host
         }
     }
 
+    private void OpenSavedFile(Entry entry, SavedRecord record)
+    {
+        if (IsPdf(record))
+        {
+            ReadRequested?.Invoke(entry);
+        }
+        else
+        {
+            OpenSaved(record.Id, reveal: false);
+        }
+    }
+
     private static bool IsWebAddress(string? address) => address is not null && SavedText.IsWebAddress(address);
 
     private async Task OpenSavedFileAsync(SavedRecord record, bool reveal)
     {
         try
         {
-            var name = SafeFileName(record.FileName ?? record.DisplayName);
+            var name = SafeFileName(record.FileName ?? record.DisplayName + (record.Kind == SavedRecord.KindVoice ? AudioExtensionOf(record.Mime) : ""));
             if (SavedItems.Files.Find(record.Id, SavedRecord.FileContent) is null)
             {
                 ShowHud("Getting " + ShortTitle(name) + "…", undo: false);
@@ -492,8 +566,23 @@ internal sealed partial class Host
             case SavedRecord.KindMeeting:
                 actions.Add(new RowAction { Title = "Read", Accelerator = "Enter", Run = () => ReadRequested?.Invoke(entry) });
                 break;
+            case SavedRecord.KindVoice:
+                actions.Add(new RowAction { Title = IsPlayingVoice(record.Id) ? "Stop" : "Play", Accelerator = "Enter", Run = () => ToggleVoice(record) });
+                if (!string.IsNullOrWhiteSpace(record.Transcript))
+                {
+                    actions.Add(new RowAction { Title = "Read transcript", Run = () => ReadRequested?.Invoke(entry) });
+                    actions.Add(new RowAction { Title = "Copy transcript", Run = () => CopyAndSay(record.Transcript!) });
+                }
+
+                actions.Add(new RowAction { Title = "Show in File Explorer", Accelerator = "Ctrl+Enter", Run = () => OpenSaved(record.Id, reveal: true) });
+                break;
             case SavedRecord.KindFile:
-                actions.Add(new RowAction { Title = "Open", Accelerator = "Enter", Run = () => OpenSaved(record.Id, reveal: false) });
+                actions.Add(new RowAction { Title = IsPdf(record) ? "Read" : "Open", Accelerator = "Enter", Run = () => OpenSavedFile(entry, record) });
+                if (IsPdf(record))
+                {
+                    actions.Add(new RowAction { Title = "Open in PDF app", Run = () => OpenSaved(record.Id, reveal: false) });
+                }
+
                 if (record.IsFileClip)
                 {
                     actions.Add(new RowAction { Title = "Save", Run = () => KeepFile(record.Id) });
@@ -505,7 +594,7 @@ internal sealed partial class Host
 
         if (CanAskAgent)
         {
-            if (record.Kind is SavedRecord.KindNote or SavedRecord.KindPage or SavedRecord.KindMeeting)
+            if (record.Kind is SavedRecord.KindNote or SavedRecord.KindPage or SavedRecord.KindMeeting or SavedRecord.KindVoice)
             {
                 actions.Add(new RowAction { Title = "Summarise", Run = () => SummariseSaved(record.Id) });
             }

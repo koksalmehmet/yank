@@ -192,6 +192,10 @@ internal sealed partial class Host
                 AfterLocalChange();
             });
             AfterLocalChange();
+            if (ChosenAgent is not null)
+            {
+                SummariseSaved(record.Id);
+            }
         }
         catch (Exception ex) when (ex is SpeechException or IOException or InvalidOperationException)
         {

@@ -23,6 +23,8 @@ public static class SyncCrypto
     public const int KeySize = 32;
     public const int RecordOkmSize = 44;
     public const int FileChunkSize = 1 << 20;
+
+    public const int SealedChunkSize = FileChunkSize + GcmTagSize;
     public const int PairingWindowSeconds = 600;
     public const int PairingCommitmentBytes = 13;
     public const byte HpkeModeBase = 0x00;

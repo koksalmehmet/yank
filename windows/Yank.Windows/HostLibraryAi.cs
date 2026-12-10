@@ -60,6 +60,7 @@ internal sealed partial class Host
                 SavedRecord.KindNote => record.NoteText,
                 SavedRecord.KindPage when record.HasText => await ReadSavedTextAsync(record, SavedRecord.FileText).ConfigureAwait(true),
                 SavedRecord.KindMeeting => string.Join("\n\n", await TranscriptLinesAsync(record).ConfigureAwait(true)),
+                SavedRecord.KindVoice => record.Transcript ?? "",
                 _ => "",
             };
             if (record.Kind == SavedRecord.KindMeeting && text.Trim().Length > 0)
@@ -144,7 +145,7 @@ internal sealed partial class Host
             var terms = question.Split([' ', '\t', '\n', ',', '.', '?', '!', ';', ':'], StringSplitOptions.RemoveEmptyEntries)
                 .Where(static term => term.Length >= MinTermCharacters).Select(static term => term.ToLowerInvariant()).Distinct().ToArray();
             var ranked = new List<(SavedRecord Record, int Score)>();
-            foreach (var record in SavedItems.All().Where(static item => !item.IsDeleted && item.Kind is SavedRecord.KindNote or SavedRecord.KindPage or SavedRecord.KindMeeting))
+            foreach (var record in SavedItems.All().Where(static item => !item.IsDeleted && item.Kind is SavedRecord.KindNote or SavedRecord.KindPage or SavedRecord.KindMeeting or SavedRecord.KindVoice))
             {
                 var score = LibraryScore(terms, record.DisplayName, NameWeight) + LibraryScore(terms, await LocalTextAsync(record).ConfigureAwait(true), 1);
                 if (score > 0)
@@ -207,6 +208,8 @@ internal sealed partial class Host
                 return record.NoteText;
             case SavedRecord.KindMeeting:
                 return record.Summary;
+            case SavedRecord.KindVoice:
+                return record.Transcript ?? "";
             case SavedRecord.KindPage when record.HasText && SavedItems.Files.Find(record.Id, SavedRecord.FileText) is { } file:
             {
                 using var reader = new StreamReader(file.Path);
@@ -227,6 +230,7 @@ internal sealed partial class Host
             SavedRecord.KindNote => record.NoteText,
             SavedRecord.KindPage when record.HasText => await ReadSavedTextAsync(record, SavedRecord.FileText).ConfigureAwait(true),
             SavedRecord.KindMeeting => string.Join("\n\n", MeetingParagraphs(record).Concat(await TranscriptLinesAsync(record).ConfigureAwait(true))),
+            SavedRecord.KindVoice => record.Transcript ?? "",
             _ => "",
         };
 

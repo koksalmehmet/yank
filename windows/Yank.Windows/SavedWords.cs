@@ -23,8 +23,15 @@ internal static class SavedWords
         SavedRecord.KindPage => PageDetail(record, pageMinutes),
         SavedRecord.KindMeeting => MeetingDetail(record),
         SavedRecord.KindFile => record.Size is long size ? FileSizes.Format(size) : "",
+        SavedRecord.KindVoice => VoiceDetail(record),
         _ => "",
     };
+
+    private static string VoiceDetail(SavedRecord record)
+    {
+        var length = TimeSpan.FromMilliseconds(record.DurationMs);
+        return "voice memo" + Separator + ((int)length.TotalMinutes).ToString(CultureInfo.InvariantCulture) + ":" + length.Seconds.ToString("00", CultureInfo.InvariantCulture);
+    }
 
     /// <summary>The words beside a to-do of <paramref name="meeting"/>: who owns it and the day it is due, such as "You · Fri", or "You · 19 Dec" when the day is not within a week after the meeting. Empty when it has neither.</summary>
     public static string Detail(SavedTodo todo, SavedRecord meeting)

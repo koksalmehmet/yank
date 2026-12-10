@@ -126,7 +126,20 @@ internal sealed partial class Host
     {
         var now = NowMillis();
         var notices = _engine?.LiveNotices(now) ?? Array.Empty<Notice>();
-        return DigestBuilder.Build(notices, SavedItems.All(), now);
+        var today = DateTimeOffset.FromUnixTimeMilliseconds(now).ToLocalTime().Date;
+        var copiedToday = Database.ListLiveClips()
+            .Where(clip => clip.Kind is "text" or "link" && DateTimeOffset.FromUnixTimeMilliseconds(Timestamps.ToMilliseconds(clip.Changed)).ToLocalTime().Date == today)
+            .Select(static clip => clip.Body)
+            .ToArray();
+        return DigestBuilder.Build(notices, SavedItems.All(), copiedToday, now);
+    }
+
+    private void DismissResurfaced(string id)
+    {
+        if (SavedItems.Dismiss(id) is not null)
+        {
+            AfterLocalChange();
+        }
     }
 
     private void ShowDigestCard(DigestCard card)

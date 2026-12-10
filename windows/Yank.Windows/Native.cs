@@ -145,6 +145,38 @@ internal static class Native
     [DllImport("kernel32.dll")]
     public static extern bool CloseHandle(nint handle);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessIoCounters(nint process, out IoCounters counters);
+
+    public static ulong? ProcessIoBytes(int processId)
+    {
+        var process = OpenProcess(ProcessQueryLimited, false, (uint)processId);
+        if (process == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            return GetProcessIoCounters(process, out var counters) ? counters.ReadTransferCount + counters.WriteTransferCount + counters.OtherTransferCount : null;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
+
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(nint hwnd);
 
