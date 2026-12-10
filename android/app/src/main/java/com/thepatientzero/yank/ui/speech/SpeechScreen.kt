@@ -132,7 +132,7 @@ fun SpeechScreen(
                 GroupRow(
                     title = "Allow the microphone",
                     value = if (micAllowed) "Allowed" else "Not allowed",
-                    subtitle = if (micAllowed) null else "The keyboard and Type on computer need it. Audio stays on this phone.",
+                    subtitle = if (micAllowed) null else "The keyboard and Type on computer need it. Audio stays on this phone, unless you use your provider for speech.",
                     showChevron = !micAllowed,
                     divider = false,
                     onClick = if (micAllowed) null else { { micLauncher.launch(Manifest.permission.RECORD_AUDIO) } },

@@ -200,6 +200,7 @@ fun MeetingsScreen(
                 }
                 is MeetingState.Saved -> {
                     Hint("Saved. You find it under Saved, with its transcript.")
+                    current.note?.let { Hint(it) }
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = YankSpace.s4)) {
                         YankButton(onClick = { recorder.acknowledge(); onOpenSaved(current.itemId) }) { Text("Open it") }
                         Spacer(modifier = Modifier.width(YankSpace.s2))

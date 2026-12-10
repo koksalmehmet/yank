@@ -96,6 +96,7 @@ data class YankSettings(
     val speechModel: String? = null,
     val speechLanguage: String = SPEECH_LANGUAGE_AUTO,
     val digest: DigestSetting = DigestSetting.DEFAULT,
+    val useProviderForSpeech: Boolean = false,
 ) {
     /** The styles that apply to apps of this phone. */
     val ownAppStyles: List<AppStyle> get() = appStyles.filter { it.platform == SyncedSettingFields.PLATFORM }
@@ -127,6 +128,7 @@ class SettingsStore(context: Context) {
         appLockTimeout = AppLockTimeout.fromSeconds(
             prefs.getInt(KEY_APP_LOCK_TIMEOUT_SECONDS, AppLockTimeout.DEFAULT.seconds),
         ),
+        useProviderForSpeech = prefs.getBoolean(KEY_USE_PROVIDER_FOR_SPEECH, false),
     ).withSyncedFields()
 
     private fun YankSettings.withSyncedFields(): YankSettings = copy(
@@ -241,6 +243,11 @@ class SettingsStore(context: Context) {
         _settings.value = _settings.value.copy(appLockTimeout = timeout)
     }
 
+    fun setUseProviderForSpeech(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_PROVIDER_FOR_SPEECH, enabled).apply()
+        _settings.value = _settings.value.copy(useProviderForSpeech = enabled)
+    }
+
     companion object {
         private const val PREFS_NAME = "yank_settings"
         private const val KEY_RETENTION_DAYS = "retention_days"
@@ -253,5 +260,6 @@ class SettingsStore(context: Context) {
         private const val KEY_TILE_ADDED = "tile_added"
         private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
         private const val KEY_APP_LOCK_TIMEOUT_SECONDS = "app_lock_timeout_seconds"
+        private const val KEY_USE_PROVIDER_FOR_SPEECH = "use_provider_for_speech"
     }
 }

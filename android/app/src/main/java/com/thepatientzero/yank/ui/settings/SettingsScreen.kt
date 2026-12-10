@@ -427,9 +427,22 @@ fun SettingsScreen(
                                 title = "Meetings",
                                 subtitle = "Record, write down and save a meeting. The recording is saved with it.",
                                 showChevron = true,
-                                divider = false,
+                                divider = !providerConfig.canTranscribe,
                                 onClick = onOpenMeetings,
                             )
+                            providerConfig.endpoint?.let { endpoint ->
+                                GroupRow(
+                                    title = "Use my provider for speech",
+                                    subtitle = "Dictation, meetings and voice memos go to ${endpoint.host}.",
+                                    divider = false,
+                                    trailing = {
+                                        YankSwitch(
+                                            checked = settings.useProviderForSpeech,
+                                            onCheckedChange = { settingsStore.setUseProviderForSpeech(it) },
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
 

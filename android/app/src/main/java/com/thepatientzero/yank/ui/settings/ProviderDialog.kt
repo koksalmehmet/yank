@@ -26,13 +26,14 @@ import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
 
-/** The person's own service for summaries and answers: its address, the model to ask, and the API key. */
+/** The person's own service for summaries, answers and speech: its address, the models to ask, and the API key. */
 @Composable
 fun ProviderDialog(provider: AiProvider, onDismiss: () -> Unit) {
     val colors = LocalYankColors.current
     val config by provider.config.collectAsState()
     var address by remember { mutableStateOf(config.address) }
     var model by remember { mutableStateOf(config.model) }
+    var speechModel by remember { mutableStateOf(config.speechModel) }
     var key by remember { mutableStateOf(provider.key) }
     var problem by remember { mutableStateOf<String?>(null) }
 
@@ -49,11 +50,17 @@ fun ProviderDialog(provider: AiProvider, onDismiss: () -> Unit) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 )
                 Text(
-                    text = "A page, or a meeting you ask about, goes to this address and nowhere else.",
+                    text = "A page, a meeting you ask about, or speech you turn on for it goes to this address and nowhere else.",
                     fontSize = YankType.meta,
                     color = colors.text2,
                 )
                 YankField(label = "Model", value = model, onValueChange = { model = it; problem = null })
+                YankField(
+                    label = "Speech model",
+                    value = speechModel,
+                    onValueChange = { speechModel = it; problem = null },
+                    placeholder = AiProvider.DEFAULT_SPEECH_MODEL,
+                )
                 YankField(
                     label = "API key",
                     value = key,
@@ -67,7 +74,7 @@ fun ProviderDialog(provider: AiProvider, onDismiss: () -> Unit) {
         confirmButton = {
             YankSecondaryButton(onClick = {
                 try {
-                    provider.save(address, model, key)
+                    provider.save(address, model, speechModel, key)
                     onDismiss()
                 } catch (error: AiProviderException) {
                     problem = error.message

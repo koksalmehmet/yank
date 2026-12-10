@@ -100,7 +100,7 @@ internal fun VoiceScreen(item: SavedItemEntity, saved: SavedRepository, syncEngi
                 SelectionContainer { Text(transcript, fontSize = YankType.body) }
             } else {
                 Text(
-                    "No text yet. It is written down on this phone when a speech model is installed, under Dictation.",
+                    "No text yet. It is written down when a speech model is installed, under Dictation, or when your provider is on for speech.",
                     fontSize = YankType.meta,
                     color = colors.text2,
                     modifier = Modifier.padding(top = YankSpace.s4),

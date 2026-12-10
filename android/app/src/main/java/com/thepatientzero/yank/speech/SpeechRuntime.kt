@@ -4,6 +4,8 @@
 package com.thepatientzero.yank.speech
 
 import android.content.Context
+import com.thepatientzero.yank.data.AiProvider
+import com.thepatientzero.yank.data.AiProviderException
 import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.WritingStyle
 import com.thepatientzero.yank.data.YankSettings
@@ -16,6 +18,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** Why speech could not be turned into text. */
@@ -25,21 +28,24 @@ sealed interface SpeechFailure {
     data object OutOfMemory : SpeechFailure
     data object Unusable : SpeechFailure
     data object NothingHeard : SpeechFailure
+    data class ProviderFailed(val message: String) : SpeechFailure
 }
 
 /** The result of turning speech into text. */
 sealed interface SpeechResult {
-    data class Text(val text: String, val heard: Heard) : SpeechResult
+    data class Text(val text: String, val heard: Heard, val fellBack: Boolean = false) : SpeechResult
     data class Failed(val reason: SpeechFailure) : SpeechResult
 }
 
 /**
  * Holds the chosen speech model in memory while it is in use and lets it go a little after, since a model takes memory
- * and a second or two to open. Everything runs on this phone; the audio never leaves it.
+ * and a second or two to open. The audio stays on this phone, unless the person turned on their own provider for speech: then
+ * it goes there, and this phone writes it down itself only when that fails and a model is installed.
  */
 class SpeechRuntime(
     context: Context,
     private val settingsStore: SettingsStore,
+    private val provider: AiProvider,
     val models: SpeechModelStore,
     private val scope: CoroutineScope,
 ) {
@@ -50,6 +56,10 @@ class SpeechRuntime(
     private var diarizer: SpeechEngine.Diarizer? = null
     private var releaseJob: Job? = null
     private val jobs = AtomicLong(0L)
+    private val fallbackSaid = AtomicBoolean(false)
+
+    @Volatile
+    private var lastProviderProblem = ""
 
     /** Numbers a piece of work, so [abandon] can stop it. */
     fun newJob(): Long = jobs.incrementAndGet()
@@ -63,41 +73,97 @@ class SpeechRuntime(
         return (listOf(wanted) + models.catalog.speechModels).firstOrNull { models.isInstalled(it) }
     }
 
-    /** Whether dictation can run now: the engine is here, a model is installed, and the microphone is allowed. */
-    fun isReady(): Boolean = SpeechEngine.isAvailable && chosenModel() != null && hasMicrophonePermission(appContext)
+    private fun providerOn(settings: YankSettings): Boolean = settings.useProviderForSpeech && provider.config.value.canTranscribe
+
+    private fun localModel(settings: YankSettings): SpeechModel? = chosenModel(settings)?.takeIf { SpeechEngine.isAvailable }
+
+    private fun missingLocal(): SpeechFailure = if (SpeechEngine.isAvailable) SpeechFailure.NoModel else SpeechFailure.NotOnThisDevice
+
+    fun canTranscribe(): Boolean {
+        val settings = settingsStore.settings.value
+        return providerOn(settings) || localModel(settings) != null
+    }
+
+    /** Whether dictation can run now: speech can become text, and the microphone is allowed. */
+    fun isReady(): Boolean = canTranscribe() && hasMicrophonePermission(appContext)
+
+    fun fallbackNotice(): String? =
+        if (fallbackSaid.compareAndSet(false, true)) "$lastProviderProblem This phone wrote it down instead." else null
 
     /** Turns [samples] into cleaned text. [packageName] picks the writing style the person set for that app. */
     suspend fun dictate(samples: FloatArray, count: Int, job: Long, packageName: String?): SpeechResult {
         val settings = settingsStore.settings.value
-        val model = chosenModel(settings)
-        return when {
-            !SpeechEngine.isAvailable -> SpeechResult.Failed(SpeechFailure.NotOnThisDevice)
-            model == null -> SpeechResult.Failed(SpeechFailure.NoModel)
-            else -> when (val heard = transcribe(model, samples, count, job, settings)) {
-                is Outcome.Failed -> SpeechResult.Failed(heard.reason)
-                is Outcome.Done -> {
-                    val style = settings.ownAppStyles.firstOrNull { it.app == packageName }?.style
-                    val language = settings.speechLanguage
-                    // "Detect it" is English only for a model that hears nothing else; a multilingual one may have heard German.
-                    val english = language.startsWith("en") || (language == YankSettings.SPEECH_LANGUAGE_AUTO && model.languages.isEmpty())
-                    val text = SpokenCleanup.clean(heard.heard.text, settings.replacements, style ?: WritingStyle.FORMAL, english)
-                    if (text.isEmpty()) SpeechResult.Failed(SpeechFailure.NothingHeard) else SpeechResult.Text(text, heard.heard)
-                }
+        return when (val heard = transcribe(samples, count, job, settings)) {
+            is Outcome.Failed -> SpeechResult.Failed(heard.reason)
+            is Outcome.Done -> {
+                val style = settings.ownAppStyles.firstOrNull { it.app == packageName }?.style
+                val language = settings.speechLanguage
+                // "Detect it" is English only for a model that hears nothing else; a multilingual one may have heard German.
+                val onDevice = heard.model
+                val english = language.startsWith("en") ||
+                    (onDevice != null && language == YankSettings.SPEECH_LANGUAGE_AUTO && onDevice.languages.isEmpty())
+                val text = SpokenCleanup.clean(heard.heard.text, settings.replacements, style ?: WritingStyle.FORMAL, english)
+                if (text.isEmpty()) SpeechResult.Failed(SpeechFailure.NothingHeard) else SpeechResult.Text(text, heard.heard, heard.fellBack)
             }
         }
     }
 
     private sealed interface Outcome {
-        data class Done(val heard: Heard) : Outcome
+        data class Done(val heard: Heard, val model: SpeechModel?, val fellBack: Boolean) : Outcome
         data class Failed(val reason: SpeechFailure) : Outcome
     }
 
-    private suspend fun transcribe(
+    private sealed interface Remote {
+        data class Text(val heard: Heard) : Remote
+        data class Failed(val message: String) : Remote
+    }
+
+    private suspend fun transcribe(samples: FloatArray, count: Int, job: Long, settings: YankSettings): Outcome {
+        var fellBack = false
+        if (providerOn(settings)) {
+            when (val remote = transcribeWithProvider(samples, count, settings)) {
+                is Remote.Text -> {
+                    fallbackSaid.set(false)
+                    return Outcome.Done(remote.heard, null, fellBack = false)
+                }
+                is Remote.Failed -> {
+                    if (localModel(settings) == null) return Outcome.Failed(SpeechFailure.ProviderFailed(remote.message))
+                    lastProviderProblem = remote.message
+                    fellBack = true
+                }
+            }
+        }
+        val model = localModel(settings) ?: return Outcome.Failed(missingLocal())
+        return transcribeOnDevice(model, samples, count, job, settings, fellBack)
+    }
+
+    private suspend fun transcribeWithProvider(samples: FloatArray, count: Int, settings: YankSettings): Remote {
+        val wav = withContext(Dispatchers.Default) { WavFile.encode(samples, count) }
+        val language = settings.speechLanguage.takeIf { it != YankSettings.SPEECH_LANGUAGE_AUTO }
+        return try {
+            val text = provider.transcribe(wav, language, settings.vocabulary.map { it.term })
+            Remote.Text(Heard(text, wordsOf(text, count)))
+        } catch (error: AiProviderException) {
+            Remote.Failed(error.message.orEmpty())
+        }
+    }
+
+    private fun wordsOf(text: String, count: Int): List<HeardWord> {
+        val words = text.split(WHITESPACE).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        val durationMs = count.toLong() * MS_PER_SECOND / SPEECH_SAMPLE_RATE
+        return words.mapIndexed { index, word ->
+            HeardWord(durationMs * index / words.size, durationMs * (index + 1) / words.size, word)
+        }
+    }
+
+    private suspend fun transcribeOnDevice(
         model: SpeechModel,
         samples: FloatArray,
         count: Int,
         job: Long,
         settings: YankSettings,
+        fellBack: Boolean,
     ): Outcome = lock.withLock {
         withContext(Dispatchers.Default) {
             val open = when (val opened = openTranscriber(model)) {
@@ -108,7 +174,7 @@ class SpeechRuntime(
             val terms = settings.vocabulary.map { EngineTerm(it.term, it.soundsLike) }
             val heard = transcribeInPieces(open, samples, count, language, terms, job)
             scheduleRelease()
-            if (heard == null) Outcome.Failed(SpeechFailure.Unusable) else Outcome.Done(heard)
+            if (heard == null) Outcome.Failed(SpeechFailure.Unusable) else Outcome.Done(heard, model, fellBack)
         }
     }
 
@@ -209,30 +275,33 @@ class SpeechRuntime(
         pieceSeconds: Int = PcmFile.PIECE_SECONDS,
     ): PieceResult {
         val settings = settingsStore.settings.value
-        val model = chosenModel(settings) ?: return PieceResult.Failed(SpeechFailure.NoModel)
-        if (!SpeechEngine.isAvailable) return PieceResult.Failed(SpeechFailure.NotOnThisDevice)
+        if (!providerOn(settings) && localModel(settings) == null) return PieceResult.Failed(missingLocal())
         val chunk = withContext(Dispatchers.IO) { recording.read(start, pieceSeconds * SPEECH_SAMPLE_RATE) }
         if (chunk.isEmpty()) return PieceResult.Done(emptyList(), 0)
         val isLast = ended && start + chunk.size >= recording.sampleCount
         val used = if (isLast) chunk.size else PcmFile.quietCut(chunk)
-        return when (val result = transcribe(model, chunk, used, job, settings)) {
+        return when (val result = transcribe(chunk, used, job, settings)) {
             is Outcome.Failed ->
                 // A model can refuse a last piece that is too short to hold a frame; it counts as silence, not as a failure.
-                if (isLast && used < MIN_TAIL_SAMPLES && result.reason == SpeechFailure.Unusable) {
+                if (isLast && used < MIN_TAIL_SAMPLES && (result.reason == SpeechFailure.Unusable || result.reason is SpeechFailure.ProviderFailed)) {
                     PieceResult.Done(emptyList(), used)
                 } else {
                     PieceResult.Failed(result.reason)
                 }
             is Outcome.Done -> {
                 val offsetMs = start * MS_PER_SECOND / SPEECH_SAMPLE_RATE
-                PieceResult.Done(result.heard.words.map { it.copy(startMs = it.startMs + offsetMs, endMs = it.endMs + offsetMs) }, used)
+                PieceResult.Done(
+                    result.heard.words.map { it.copy(startMs = it.startMs + offsetMs, endMs = it.endMs + offsetMs) },
+                    used,
+                    result.fellBack,
+                )
             }
         }
     }
 
     /** What [transcribePiece] made: the words, and how many samples the piece covered. */
     sealed interface PieceResult {
-        data class Done(val words: List<HeardWord>, val samples: Int) : PieceResult
+        data class Done(val words: List<HeardWord>, val samples: Int, val fellBack: Boolean = false) : PieceResult
         data class Failed(val reason: SpeechFailure) : PieceResult
     }
 
@@ -243,6 +312,7 @@ class SpeechRuntime(
     suspend fun transcribeRecording(recording: PcmFile, job: Long, from: Long = 0L, onProgress: (Float) -> Unit): LongResult {
         val total = recording.sampleCount
         val words = mutableListOf<HeardWord>()
+        var fellBack = false
         var start = from
         while (start < total) {
             when (val piece = transcribePiece(recording, start, ended = true, job = job)) {
@@ -250,16 +320,17 @@ class SpeechRuntime(
                 is PieceResult.Done -> {
                     if (piece.samples == 0) break
                     words += piece.words
+                    if (piece.fellBack) fellBack = true
                     start += piece.samples
                 }
             }
             onProgress(start.toFloat() / total)
         }
-        return LongResult.Done(words)
+        return LongResult.Done(words, fellBack)
     }
 
     sealed interface LongResult {
-        data class Done(val words: List<HeardWord>) : LongResult
+        data class Done(val words: List<HeardWord>, val fellBack: Boolean = false) : LongResult
         data class Failed(val reason: SpeechFailure) : LongResult
     }
 
@@ -284,6 +355,7 @@ class SpeechRuntime(
         const val KEEP_LOADED_MS = 90_000L
         const val MS_PER_SECOND = 1000L
         const val ENGLISH = "en"
+        val WHITESPACE = Regex("\\s+")
         /** A last piece shorter than half a second. */
         const val MIN_TAIL_SAMPLES = SPEECH_SAMPLE_RATE / 2
     }

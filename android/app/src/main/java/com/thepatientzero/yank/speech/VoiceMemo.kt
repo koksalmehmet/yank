@@ -71,7 +71,7 @@ class VoiceMemo(
 
     private suspend fun transcribe(id: String, recording: PcmFile) {
         try {
-            if (!SpeechEngine.isAvailable || speech.chosenModel() == null) return
+            if (!speech.canTranscribe()) return
             val job = speech.newJob()
             when (val result = speech.transcribeRecording(recording, job) {}) {
                 is SpeechRuntime.LongResult.Done -> {
