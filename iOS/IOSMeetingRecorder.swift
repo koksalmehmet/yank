@@ -7,19 +7,19 @@ import Observation
 enum IOSMeetingAudio {
     private static let folderName = "MeetingAudio"
 
-    static func url(for id: UUID, extension suffix: String = "wav") -> URL? {
+    static func url(for id: UUID, extension suffix: String = "m4a") -> URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent(folderName, isDirectory: true).appendingPathComponent(id.uuidString)
             .appendingPathExtension(suffix)
     }
 
     static func exists(_ id: UUID) -> Bool {
-        [url(for: id), url(for: id, extension: "pcm")].compactMap { $0 }
+        urls(for: id)
             .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     static func delete(_ id: UUID) {
-        for file in [url(for: id), url(for: id, extension: "pcm")].compactMap({ $0 }) {
+        for file in urls(for: id) {
             guard FileManager.default.fileExists(atPath: file.path) else { continue }
             do {
                 try FileManager.default.removeItem(at: file)
@@ -29,8 +29,12 @@ enum IOSMeetingAudio {
         }
     }
 
+    private static func urls(for id: UUID) -> [URL] {
+        [url(for: id), url(for: id, extension: "wav"), url(for: id, extension: "pcm")].compactMap { $0 }
+    }
+
     /// Creates the file for a new recording in a folder the backup leaves out.
-    static func create(_ id: UUID) throws -> FileHandle {
+    static func create(_ id: UUID) throws -> AVAudioFile {
         guard let url = url(for: id) else { throw CocoaError(.fileWriteNoPermission) }
         let folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
@@ -39,40 +43,36 @@ enum IOSMeetingAudio {
         var attributes = URLResourceValues()
         attributes.isExcludedFromBackup = true
         try excluded.setResourceValues(attributes)
-        guard FileManager.default.createFile(
-            atPath: url.path, contents: nil,
-            attributes: [.posixPermissions: 0o600, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
-        ) else { throw CocoaError(.fileWriteUnknown) }
-        let handle = try FileHandle(forWritingTo: url)
-        try handle.write(contentsOf: SavedRecording.waveHeader(dataBytes: 0, sampleRate: UInt32(SpeechEngine.sampleRate)))
-        return handle
+        let file = try SavedRecording.openAAC(at: url, sampleRate: Double(SpeechEngine.sampleRate), channels: 1)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: url.path
+        )
+        return file
     }
 }
 
-/// Takes the microphone's samples on the audio thread, keeps them in the recording file as 16-bit audio, and
-/// hands the engine a chunk each time enough has been heard.
+/// Takes the microphone's samples on the audio thread and hands the engine a chunk each time enough has been heard.
 final class IOSMeetingAudioSink: @unchecked Sendable {
     struct Chunk: Sendable {
         let startMs: Int64
         let samples: [Float]
     }
 
-    private static let int16Scale: Float = 32_767
     private static let minimumTailSamples = SpeechEngine.sampleRate / 2
 
     private let lock = NSLock()
     /// Writes the recording file in order, away from the audio thread, so a slow disk cannot drop audio.
     private let writer = DispatchQueue(label: "yank.meeting.audio-writer", qos: .utility)
-    private let handle: FileHandle
+    private var file: AVAudioFile?
     private let chunkSamples: Int
     private let continuation: AsyncStream<Chunk>.Continuation
     private var buffer: [Float] = []
     private var emitted = 0
     private var writeFailed = false
-    private var dataBytes: UInt32 = 0
 
-    init(handle: FileHandle, chunkSeconds: Int, continuation: AsyncStream<Chunk>.Continuation) {
-        self.handle = handle
+    init(file: AVAudioFile, chunkSeconds: Int, continuation: AsyncStream<Chunk>.Continuation) {
+        self.file = file
         chunkSamples = chunkSeconds * SpeechEngine.sampleRate
         self.continuation = continuation
     }
@@ -97,16 +97,7 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
 
     /// Writes what has been heard so far, closes the file, sends what is left and ends the chunk stream.
     func finish() {
-        writer.sync {
-            do {
-                try handle.seek(toOffset: 0)
-                try handle.write(contentsOf: SavedRecording.waveHeader(dataBytes: dataBytes,
-                                                                      sampleRate: UInt32(SpeechEngine.sampleRate)))
-                try handle.close()
-            } catch {
-                markWriteFailed()
-            }
-        }
+        writer.sync { file = nil }
         lock.lock()
         defer { lock.unlock() }
         if buffer.count >= Self.minimumTailSamples { emit(buffer) }
@@ -115,15 +106,17 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
     }
 
     private func write(_ samples: [Float]) {
-        let count = samples.count * SavedRecording.bytesPerSample
-        guard count <= Int(SavedRecording.maximumWavePayload - dataBytes) else {
+        guard let file, !samples.isEmpty else { return }
+        let count = AVAudioFrameCount(samples.count)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count),
+              let channel = buffer.floatChannelData?[0] else {
             markWriteFailed()
             return
         }
-        let pcm = samples.map { Int16(max(-1, min(1, $0)) * Self.int16Scale) }
+        buffer.frameLength = count
+        for (index, sample) in samples.enumerated() { channel[index] = max(-1, min(1, sample)) }
         do {
-            try handle.write(contentsOf: pcm.withUnsafeBytes { Data($0) })
-            dataBytes += UInt32(count)
+            try file.write(from: buffer)
         } catch {
             markWriteFailed()
         }
@@ -213,7 +206,12 @@ final class IOSMeetingRecorder {
             return false
         }
         let speakerModel = models.first(where: \.separatesSpeakers)?.id
-        dictation.shutDown()
+        if IOSMicrophoneOwner.current == .dictation { dictation.shutDown() }
+        guard IOSMicrophoneOwner.current == nil else {
+            message = "The microphone is already in use."
+            return false
+        }
+        IOSMicrophoneOwner.current = .meeting
         var created: UUID?
         do {
             try saved.loadIfNeeded()
@@ -250,9 +248,9 @@ final class IOSMeetingRecorder {
     }
 
     private func beginRecording(_ record: SavedRecord, transcriber: String, fields: SyncedSettingFields) throws {
-        let handle = try IOSMeetingAudio.create(record.id)
+        let file = try IOSMeetingAudio.create(record.id)
         let (stream, continuation) = AsyncStream.makeStream(of: IOSMeetingAudioSink.Chunk.self)
-        let sink = IOSMeetingAudioSink(handle: handle, chunkSeconds: Self.chunkSeconds, continuation: continuation)
+        let sink = IOSMeetingAudioSink(file: file, chunkSeconds: Self.chunkSeconds, continuation: continuation)
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers])
         try session.setActive(true)
@@ -391,7 +389,7 @@ final class IOSMeetingRecorder {
             }
         }
         await write(segments: segments, id: id, ended: ended, hasSpeakers: hasSpeakerModel, recorded: recorded)
-        if writeFailed { message = "The phone ran out of space, so part of the recording is missing." }
+        if writeFailed { message = "Yank couldn’t write part of the recording." }
         recordID = nil
         finishedID = id
         phase = .idle
@@ -400,6 +398,7 @@ final class IOSMeetingRecorder {
     /// Stops recording and throws the meeting away.
     func discard() async {
         guard phase == .recording, let id = recordID, let sink, let consumer else { return }
+        phase = .writing
         listeningProblem = nil
         stopListening()
         sink.finish()
@@ -427,6 +426,7 @@ final class IOSMeetingRecorder {
         } catch {
             clipStoreLog.error("Could not release the audio session after a meeting.")
         }
+        IOSMicrophoneOwner.current = nil
     }
 
     /// Gives every segment the speaker whose final turn overlaps it the most.

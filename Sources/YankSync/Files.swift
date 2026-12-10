@@ -106,6 +106,74 @@ extension YankSync {
         length == 0 ? 1 : (length - 1) / UInt64(fileChunkSize) + 1
     }
 
+    static func sealedFileSize(length: UInt64) -> UInt64? {
+        let overhead = 1 + fileChunkCount(length) * UInt64(Wire.tagSize)
+        let (size, overflow) = length.addingReportingOverflow(overhead)
+        return overflow ? nil : size
+    }
+
+    func makeFileDescriptor(length: UInt64, sha256: Data) throws(SyncError) -> SyncFileDescriptor {
+        try SyncFileDescriptor(id: crypto.randomBytes(count: Wire.idSize), key: crypto.randomBytes(count: Wire.keySize),
+                               length: length, chunks: Self.fileChunkCount(length), sha256: sha256)
+    }
+
+    func fileChunkHashes(from input: FileHandle, descriptor: SyncFileDescriptor) throws(SyncError) -> Data {
+        var hashes = Data()
+        var hash = try crypto.makeSHA256()
+        for index in 0..<descriptor.chunks {
+            if Task.isCancelled { throw .cancelled }
+            let size = descriptor.chunkLength(index)
+            let chunk = try readFile(input, count: size)
+            guard chunk.count == size else { throw .fileLengthMismatch }
+            try hash.update(chunk)
+            hashes.append(try crypto.sha256(chunk))
+        }
+        guard try readFile(input, count: 1).isEmpty else { throw .fileLengthMismatch }
+        guard try hash.finalize() == descriptor.sha256 else { throw .fileHashMismatch }
+        return hashes
+    }
+
+    func sealFileBatch(from input: FileHandle, descriptor: SyncFileDescriptor, hashes: Data,
+                       startingAt start: UInt64, maxChunks: UInt64) throws(SyncError) -> Data {
+        guard start < descriptor.chunks, UInt64(hashes.count) == descriptor.chunks * UInt64(Wire.keySize) else {
+            throw .invalidChunk
+        }
+        do { try input.seek(toOffset: start * UInt64(Self.fileChunkSize)) }
+        catch { throw .inputOutput }
+        return try sealFileBatch(descriptor: descriptor, startingAt: start, maxChunks: maxChunks) { index, size throws(SyncError) in
+            let chunk = try readFile(input, count: size)
+            guard chunk.count == size else { throw .fileLengthMismatch }
+            let hashStart = Int(index) * Wire.keySize
+            guard try crypto.sha256(chunk) == hashes.subdata(in: hashStart..<(hashStart + Wire.keySize)) else {
+                throw .fileHashMismatch
+            }
+            return chunk
+        }
+    }
+
+    func sealFileBatch(bytes: Data, descriptor: SyncFileDescriptor, startingAt start: UInt64,
+                       maxChunks: UInt64) throws(SyncError) -> Data {
+        guard UInt64(bytes.count) == descriptor.length else { throw .fileLengthMismatch }
+        return try sealFileBatch(descriptor: descriptor, startingAt: start, maxChunks: maxChunks) { index, size in
+            let offset = bytes.startIndex + Int(index) * Self.fileChunkSize
+            return bytes.subdata(in: offset..<(offset + size))
+        }
+    }
+
+    private func sealFileBatch(descriptor: SyncFileDescriptor, startingAt start: UInt64, maxChunks: UInt64,
+                               read: (UInt64, Int) throws(SyncError) -> Data) throws(SyncError) -> Data {
+        guard start < descriptor.chunks, maxChunks > 0 else { throw .invalidChunk }
+        var bytes = start == 0 ? Data([Wire.version]) : Data()
+        let end = start + min(maxChunks, descriptor.chunks - start)
+        for index in start..<end {
+            if Task.isCancelled { throw .cancelled }
+            let chunk = try read(index, descriptor.chunkLength(index))
+            try bytes.append(sealFileChunk(chunk, fileID: descriptor.id, fileKey: descriptor.key, index: index,
+                                           final: index == descriptor.chunks - 1))
+        }
+        return bytes
+    }
+
     @_spi(SelfTest) public func fileNonce(index: UInt64, final: Bool) -> Data {
         Data(count: 3) + Wire.integer(index) + Data([final ? 1 : 0])
     }
@@ -117,7 +185,7 @@ extension YankSync {
 
     @_spi(SelfTest) public func sealFile(from input: FileHandle, to output: FileHandle, fileID: Data,
                   fileKey: Data) throws(SyncError) -> SyncFileDescriptor {
-        try sealFile(to: output, fileID: fileID, fileKey: fileKey) { count in
+        try sealFile(to: output, fileID: fileID, fileKey: fileKey) { count throws(SyncError) in
             try readFile(input, count: count)
         }
     }

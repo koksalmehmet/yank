@@ -202,14 +202,14 @@ extension SyncEngine {
             if let text = clip.textFile {
                 guard !text.isEmpty else { return .failed(recordID, .record(.invalidPayload)) }
                 let length = UInt64(text.count)
-                guard let sealed = sealedInboxBytes(length), sealed <= info.maxFileBytes, length <= info.maxFileBytes else {
+                guard let sealed = YankSync.sealedFileSize(length: length), sealed <= info.maxFileBytes else {
                     return .failed(recordID, .fileTooLarge)
                 }
             }
             if let image = clip.imageFile {
                 guard !image.isEmpty else { return .failed(recordID, .record(.invalidPayload)) }
                 let length = UInt64(image.count)
-                guard let sealed = sealedInboxBytes(length), sealed <= info.maxFileBytes, length <= info.maxFileBytes else {
+                guard let sealed = YankSync.sealedFileSize(length: length), sealed <= info.maxFileBytes else {
                     return .failed(recordID, .fileTooLarge)
                 }
             }
@@ -331,16 +331,20 @@ extension SyncEngine {
     fileprivate func uploadInboxText(_ bytes: Data, name: String, folder: URL,
                                      info: SyncServerInfo) async throws(SyncEngineError) -> SyncFileDescriptor {
         let first = try stageInboxText(bytes, name: name, folder: folder, info: info)
-        if try await putInboxFile(first.descriptor, from: first.url, info: info) { return first.descriptor }
+        if try await putInboxFile(first.descriptor, from: first.url, bytes: bytes, info: info) { return first.descriptor }
         let second = try stageInboxText(bytes, name: name + "-retry", folder: folder, info: info)
-        if try await putInboxFile(second.descriptor, from: second.url, info: info) { return second.descriptor }
+        if try await putInboxFile(second.descriptor, from: second.url, bytes: bytes, info: info) { return second.descriptor }
         throw .http(.exists)
     }
 
-    fileprivate func putInboxFile(_ descriptor: SyncFileDescriptor, from url: URL,
+    fileprivate func putInboxFile(_ descriptor: SyncFileDescriptor, from url: URL, bytes: Data,
                                  info: SyncServerInfo) async throws(SyncEngineError) -> Bool {
         do {
-            try await client.uploadFile(keys, id: descriptor.id, from: url, info: info)
+            if info.resumableUpload == true {
+                try await client.uploadFile(keys, descriptor: descriptor, bytes: bytes, info: info)
+            } else {
+                try await client.putFile(keys, id: descriptor.id, from: url)
+            }
             return true
         } catch {
             if case .exists = error { return false }
@@ -351,7 +355,7 @@ extension SyncEngine {
     fileprivate func stageInboxText(_ bytes: Data, name: String, folder: URL,
                                     info: SyncServerInfo) throws(SyncEngineError) -> (descriptor: SyncFileDescriptor, url: URL) {
         let length = UInt64(bytes.count)
-        guard let sealed = sealedInboxBytes(length), sealed <= info.maxFileBytes, length <= info.maxFileBytes else {
+        guard let sealed = YankSync.sealedFileSize(length: length), sealed <= info.maxFileBytes else {
             throw .fileTooLarge
         }
         try checkCancellation()
@@ -360,26 +364,22 @@ extension SyncEngine {
         do {
             if info.resumableUpload == true {
                 try SyncDisk.createDirectory(folder)
-                if FileManager.default.fileExists(atPath: metadata.path),
-                   FileManager.default.fileExists(atPath: sealedURL.path) {
+                let hash = try sync.crypto.sha256(bytes)
+                if FileManager.default.fileExists(atPath: metadata.path) {
                     let descriptor = try JSONDecoder().decode(SyncFileDescriptor.self, from: Data(contentsOf: metadata))
-                    if descriptor.length == length, descriptor.sha256 == (try sync.crypto.sha256(bytes)) {
+                    if descriptor.length == length, descriptor.sha256 == hash {
                         return (descriptor, sealedURL)
                     }
-                    try FileManager.default.removeItem(at: metadata)
                 }
-                if FileManager.default.fileExists(atPath: sealedURL.path) {
-                    try FileManager.default.removeItem(at: sealedURL)
-                }
+                let descriptor = try sync.makeFileDescriptor(length: length, sha256: hash)
+                try SyncDisk.write(JSONEncoder().encode(descriptor), to: metadata)
+                return (descriptor, sealedURL)
             }
             try SyncDisk.emptyFile(sealedURL)
             let output = try FileHandle(forWritingTo: sealedURL)
             let descriptor = try sync.sealFile(bytes: bytes, to: output)
             try output.synchronize()
             try output.close()
-            if info.resumableUpload == true {
-                try SyncDisk.write(JSONEncoder().encode(descriptor), to: metadata)
-            }
             try checkCancellation()
             return (descriptor, sealedURL)
         } catch let error as SyncEngineError {
@@ -397,16 +397,6 @@ extension SyncEngine {
         let envelope = try SyncRecordEnvelope(item: item, files: files).encoded()
         return try sync.sealRecord(envelope, accountID: keys.accountID, dataKey: keys.dataKey,
                                    collection: collection, recordID: id)
-    }
-
-    fileprivate func sealedInboxBytes(_ length: UInt64) -> UInt64? {
-        let chunks = YankSync.fileChunkCount(length)
-        let (tags, tagsOverflow) = chunks.multipliedReportingOverflow(by: UInt64(Wire.tagSize))
-        guard !tagsOverflow else { return nil }
-        let (body, bodyOverflow) = length.addingReportingOverflow(tags)
-        guard !bodyOverflow else { return nil }
-        let (total, overflow) = body.addingReportingOverflow(1)
-        return overflow ? nil : total
     }
 
     fileprivate func removeInboxItem(_ id: String) async throws(SyncEngineError) {

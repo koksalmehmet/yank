@@ -242,6 +242,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             },
             onRowFrame: { [weak self] id, frame in self?.rowFrames[id] = frame },
             onActionsChange: { [weak self] in self?.updateActionsPanel() },
+            onFileDropFailure: { [weak self] message in self?.showFeedback(.init(message: message)) },
             onTranslated: { [weak self] in self?.showFeedback(.init(message: "Translated")) },
             onReplaceTone: { [weak self] in self?.replaceToneSelection() },
             onCopyTone: { [weak self] in self?.copyToneSelection() },

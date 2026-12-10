@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import SwiftUI
+import UIKit
 
 /// The Saved tab: text and links, notes, saved pages, meetings and files, in the groups the person made. Tap
 /// copies the text, opens the link, or opens the note, page, meeting or file.
@@ -25,11 +26,19 @@ struct SavedListView: View {
     @State private var deletion: Deletion?
     @State private var loadFailed = false
     @State private var digest: IOSDailyDigest?
+    @State private var timeChange = 0
     @State private var showsVoiceMemo = false
     @State private var asksSaved = false
     @AppStorage("yank.digestHiddenDay") private var digestHiddenDay = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct DigestSchedule: Equatable {
+        let setting: DigestSetting
+        let phase: ScenePhase
+        let timeChange: Int
+    }
 
     private enum Presented: Identifiable {
         case note(UUID)
@@ -171,7 +180,12 @@ struct SavedListView: View {
         .task(id: saved.savedForSync) { refreshDigest() }
         .onChange(of: notices.noticesForSync) { refreshDigest() }
         .onChange(of: history.items.first?.id) { refreshDigest() }
-        .onChange(of: settings.syncedFields.digest) { refreshDigest() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            timeChange &+= 1
+        }
+        .task(id: DigestSchedule(setting: settings.syncedFields.digest, phase: scenePhase, timeChange: timeChange)) {
+            await refreshDigestOnSchedule()
+        }
         .task(id: deletion?.id) {
             guard let deleted = deletion?.id else { return }
             do {
@@ -200,9 +214,33 @@ struct SavedListView: View {
         Int(Calendar.current.startOfDay(for: .now).timeIntervalSince1970)
     }
 
+    private static func digestTime(_ setting: DigestSetting, on date: Date, calendar: Calendar) -> Date? {
+        let minutesPerHour = 60
+        return calendar.date(bySettingHour: setting.minutes / minutesPerHour, minute: setting.minutes % minutesPerHour,
+                             second: 0, of: date)
+    }
+
+    private func refreshDigestOnSchedule() async {
+        while !Task.isCancelled {
+            let now = Date()
+            refreshDigest(now: now)
+            let setting = settings.syncedFields.digest
+            guard setting.enabled, scenePhase == .active else { return }
+            let calendar = Calendar.current
+            guard let day = calendar.dateInterval(of: .day, for: now) else { return }
+            let due = Self.digestTime(setting, on: day.start, calendar: calendar) ?? day.end
+            let boundary = due > now ? min(due, day.end) : day.end
+            do { try await Task.sleep(for: .seconds(boundary.timeIntervalSince(now))) }
+            catch { return }
+        }
+    }
+
     /// The morning card, built from what is saved now. It shows here as well as in the notification.
-    private func refreshDigest() {
-        guard settings.syncedFields.digest.enabled else {
+    private func refreshDigest(now: Date = .now) {
+        let setting = settings.syncedFields.digest
+        let calendar = Calendar.current
+        guard setting.enabled, let due = Self.digestTime(setting, on: calendar.startOfDay(for: now), calendar: calendar),
+              due <= now else {
             digest = nil
             return
         }
@@ -210,12 +248,6 @@ struct SavedListView: View {
             try notices.loadIfNeeded()
         } catch {
             clipStoreLog.error("Could not read what the daily card is built from.")
-            digest = nil
-            return
-        }
-        let now = Date()
-        let time = Calendar.current.dateComponents([.hour, .minute], from: now)
-        guard (time.hour ?? 0) * 60 + (time.minute ?? 0) >= settings.syncedFields.digest.minutes else {
             digest = nil
             return
         }

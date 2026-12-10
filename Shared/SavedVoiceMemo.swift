@@ -70,16 +70,23 @@ struct SavedVoiceMemo: View {
         busy = true
         defer { busy = false }
         failure = nil
+        #if os(iOS)
+        guard microphoneIsFree() else { return }
+        #endif
         guard await AVAudioApplication.requestRecordPermission() else {
             failure = "Allow Yank to use the microphone in Settings."
             return
         }
+        #if os(iOS)
+        guard microphoneIsFree() else { return }
+        IOSMicrophoneOwner.current = .voiceMemo
+        ownsAudioSession = true
+        #endif
         do {
             #if os(iOS)
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord)
             try session.setActive(true)
-            ownsAudioSession = true
             #endif
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -145,8 +152,21 @@ struct SavedVoiceMemo: View {
         } catch {
             speechLog.error("Could not release the audio session after a voice memo.")
         }
+        IOSMicrophoneOwner.current = nil
         #endif
     }
+
+    #if os(iOS)
+    private func microphoneIsFree() -> Bool {
+        switch IOSMicrophoneOwner.current {
+        case .dictation: failure = "Turn off dictation before recording a voice memo."
+        case .meeting: failure = "Stop the meeting recording before recording a voice memo."
+        case .voiceMemo: failure = "A voice memo is already recording."
+        case nil: return true
+        }
+        return false
+    }
+    #endif
 
     private func removeTemporaryFiles() {
         guard let folder else { return }

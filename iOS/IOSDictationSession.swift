@@ -7,6 +7,13 @@
 import AVFoundation
 import Observation
 
+@MainActor
+enum IOSMicrophoneOwner: Equatable {
+    case dictation, meeting, voiceMemo
+
+    static var current: Self?
+}
+
 /// Dictation in the app, kept warm so the keyboard can start it without opening the app each time. The
 /// microphone stays on, and the Live Activity says so, until the person stops it or the warm time runs out.
 /// What is said never leaves the phone to be written down; the words go to the keyboard, or as a notice to a
@@ -72,6 +79,11 @@ final class IOSDictationSession {
             message = SpeechError.noModel.message
             return false
         }
+        guard IOSMicrophoneOwner.current == nil else {
+            message = "The microphone is already in use."
+            return false
+        }
+        IOSMicrophoneOwner.current = .dictation
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers])
@@ -140,6 +152,7 @@ final class IOSDictationSession {
         } catch {
             clipStoreLog.error("Could not release the audio session after dictation.")
         }
+        IOSMicrophoneOwner.current = nil
     }
 
     // MARK: Recording

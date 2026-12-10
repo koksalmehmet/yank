@@ -385,21 +385,29 @@ public struct SyncServerClient: Sendable {
         try SyncHTTPStatus.reject(response, expecting: [200, 201])
     }
 
-    func uploadFile(_ account: AccountKeys, id: Data, from file: URL,
+    func uploadFile(_ account: AccountKeys, descriptor: SyncFileDescriptor, from plaintext: URL, hashes: Data,
                     info: SyncServerInfo) async throws(SyncHTTPError) {
-        guard info.resumableUpload == true else {
-            try await putFile(account, id: id, from: file)
-            return
+        let input: FileHandle
+        do { input = try FileHandle(forReadingFrom: plaintext) }
+        catch { throw .fileIO }
+        try await uploadFile(account, descriptor: descriptor, info: info) { start, count throws(SyncError) in
+            try sync.sealFileBatch(from: input, descriptor: descriptor, hashes: hashes, startingAt: start, maxChunks: count)
         }
-        let length: UInt64
-        do {
-            let input = try FileHandle(forReadingFrom: file)
-            length = try input.seekToEnd()
-            try input.close()
-        } catch { throw .fileIO }
-        guard length <= info.maxFileBytes else { throw .tooLarge }
+    }
 
-        let path = try filePath(id) + "/upload"
+    func uploadFile(_ account: AccountKeys, descriptor: SyncFileDescriptor, bytes: Data,
+                    info: SyncServerInfo) async throws(SyncHTTPError) {
+        try await uploadFile(account, descriptor: descriptor, info: info) { start, count throws(SyncError) in
+            try sync.sealFileBatch(bytes: bytes, descriptor: descriptor, startingAt: start, maxChunks: count)
+        }
+    }
+
+    private func uploadFile(_ account: AccountKeys, descriptor: SyncFileDescriptor, info: SyncServerInfo,
+                            sealBatch: (UInt64, UInt64) throws(SyncError) -> Data) async throws(SyncHTTPError) {
+        guard let length = YankSync.sealedFileSize(length: descriptor.length), length <= info.maxFileBytes else {
+            throw .tooLarge
+        }
+        let path = try filePath(descriptor.id) + "/upload"
         let registration = try encode(UploadLength(length: length))
         func resume() async throws(SyncHTTPError) -> UploadProgress {
             let response = try await sendRaw("POST", path, account: account,
@@ -415,17 +423,13 @@ public struct SyncServerClient: Sendable {
         var retries = 0
         while !progress.done {
             guard !Task.isCancelled else { throw .cancelled }
-            let batch = UploadProgress.batchBytes + (progress.offset == 0 ? UploadProgress.versionBytes : 0)
-            let end = progress.offset + min(length - progress.offset, batch)
             let bytes: Data
-            do {
-                let input = try FileHandle(forReadingFrom: file)
-                try input.seek(toOffset: progress.offset)
-                let count = Int(end - progress.offset)
-                guard let data = try input.read(upToCount: count), data.count == count else { throw SyncHTTPError.fileIO }
-                try input.close()
-                bytes = data
+            do throws(SyncError) {
+                bytes = try sealBatch(progress.chunk, UploadProgress.batchChunks)
+            } catch .cancelled {
+                throw .cancelled
             } catch { throw .fileIO }
+            let end = progress.offset + UInt64(bytes.count)
 
             do throws(SyncHTTPError) {
                 let response = try await sendRaw("PATCH", path, account: account,
@@ -464,11 +468,13 @@ public struct SyncServerClient: Sendable {
         static let versionBytes: UInt64 = 1
         static let sealedChunkBytes = UInt64(YankSync.fileChunkSize + Wire.tagSize)
         static let maxPatchBytes: UInt64 = 4 << 20
-        static let batchBytes = (maxPatchBytes - versionBytes) / sealedChunkBytes * sealedChunkBytes
+        static let batchChunks = (maxPatchBytes - versionBytes) / sealedChunkBytes
         static let retryLimit = 2
 
         let offset: UInt64
         let done: Bool
+
+        var chunk: UInt64 { offset == 0 ? 0 : (offset - Self.versionBytes) / Self.sealedChunkBytes }
 
         func validate(length: UInt64) throws(SyncHTTPError) {
             guard offset <= length, done == (offset == length),
