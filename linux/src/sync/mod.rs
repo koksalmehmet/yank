@@ -30,7 +30,7 @@ use crate::sync::crypto::{
     FileSealer, ID_SIZE,
     InboxPlaintext, InboxSave, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer, PushNotice,
     PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
-    create_pairing_response, decode_recovery_key, derive_account_keys, device_ref, encode_recovery_key,
+    create_pairing_response, decode_recovery_key, derive_account_keys, describe_file, device_ref, encode_recovery_key,
     inbox_attachment_id, is_pairing2, open_file, open_inbox_item, open_pairing_request_for_offer,
     open_pairing_response, open_record_for_account, open_recovery_blob, pairing_code_capability,
     recovery_keys, seal_file, seal_push_notice, seal_record, seal_share, sealed_file_size, sha256,
@@ -1303,7 +1303,8 @@ impl SyncSession {
         }
         let (stored, desc) = seal_file(plain)?;
         let file_id_hex = descriptor_file_id_hex(&desc)?;
-        self.client
+        if let Err(err) = self
+            .client
             .upload_file(
                 &self.keys,
                 &file_id_hex,
@@ -1311,9 +1312,23 @@ impl SyncSession {
                 sealed_len,
                 self.server_info.resumable_upload,
             )
-            .await?;
+            .await
+        {
+            self.drop_pending_upload(&file_id_hex).await;
+            return Err(err.into());
+        }
         newly_uploaded.push(file_id_hex);
         Ok(desc)
+    }
+
+    /// Asks the server to forget an upload that was left half done and will not be carried on.
+    async fn drop_pending_upload(&self, file_id_hex: &str) {
+        if !self.server_info.resumable_upload {
+            return;
+        }
+        if let Err(err) = self.client.delete_upload(&self.keys, file_id_hex).await {
+            eprintln!("yank: could not drop an unfinished sync upload: {err}");
+        }
     }
 
     async fn cleanup_uploaded_files(&self, file_ids: &[String]) {
@@ -1863,7 +1878,8 @@ impl SyncSession {
         }
         let (stored, desc) = seal_file(plain)?;
         let file_id_hex = descriptor_file_id_hex(&desc)?;
-        self.client
+        if let Err(err) = self
+            .client
             .upload_file(
                 &self.keys,
                 &file_id_hex,
@@ -1871,7 +1887,11 @@ impl SyncSession {
                 sealed_len,
                 self.server_info.resumable_upload,
             )
-            .await?;
+            .await
+        {
+            self.drop_pending_upload(&file_id_hex).await;
+            return Err(err.into());
+        }
         Ok((file_id_hex, desc))
     }
 
@@ -2418,9 +2438,10 @@ impl SyncSession {
         tokio::fs::rename(&partial, &target).await.map_err(file_io)
     }
 
-    /// Seals the file at `source` and sends it. The sealed bytes pass through a private file beside it, so a
-    /// large file is never held whole in memory. When the send breaks off on a server that takes resumable
-    /// uploads, the sealed file stays with a note of its id and key, and the next try carries on from there.
+    /// Sends the file at `source`. A server that takes resumable uploads gets it sealed a few chunks at a time as
+    /// they go, and when the send breaks off the id and key stay in a note, so that the next try, even after a
+    /// restart, seals again from the chunk the server stopped at. An older server gets it whole, sealed into a
+    /// private file beside the source so that a large file is never held whole in memory.
     async fn upload_saved_file(&self, source: &Path, length: u64) -> Result<FileDescriptor, SyncError> {
         let Some(sealed_len) = sealed_file_size(length) else {
             return Err(SyncError::FileTooLarge);
@@ -2428,41 +2449,60 @@ impl SyncSession {
         if sealed_len > self.server_info.max_file_bytes {
             return Err(SyncError::FileTooLarge);
         }
-        let sealed_path = source.with_extension(SEALED_EXTENSION);
+        if !self.server_info.resumable_upload {
+            let sealed_path = source.with_extension(SEALED_EXTENSION);
+            let from = source.to_path_buf();
+            let to = sealed_path.clone();
+            let descriptor = tokio::task::spawn_blocking(move || seal_to_file(&from, &to, length))
+                .await
+                .map_err(|err| SyncError::FileIo(err.to_string()))??;
+            let sent = self
+                .client
+                .upload_file(
+                    &self.keys,
+                    &descriptor_file_id_hex(&descriptor)?,
+                    SealedSource::Disk(&sealed_path),
+                    sealed_len,
+                    false,
+                )
+                .await;
+            discard(&sealed_path).await;
+            sent?;
+            return Ok(descriptor);
+        }
         let pending_path = source.with_extension(PENDING_EXTENSION);
-        let resumable = self.server_info.resumable_upload;
-        let kept = if resumable {
-            pending_upload(source, &sealed_path, &pending_path, length, sealed_len).await
-        } else {
-            None
-        };
-        let descriptor = match kept {
+        let descriptor = match pending_upload(source, &pending_path, length).await {
             Some(descriptor) => descriptor,
             None => {
                 let from = source.to_path_buf();
-                let to = sealed_path.clone();
-                let sealed = tokio::task::spawn_blocking(move || seal_to_file(&from, &to, length))
+                let described = tokio::task::spawn_blocking(move || describe_source(&from, length))
                     .await
                     .map_err(|err| SyncError::FileIo(err.to_string()))??;
-                if resumable {
-                    write_pending(&pending_path, &sealed).await?;
-                }
-                sealed
+                write_pending(&pending_path, &described).await?;
+                described
             }
         };
+        let file_id_hex = descriptor_file_id_hex(&descriptor)?;
         let sent = self
             .client
             .upload_file(
                 &self.keys,
-                &descriptor_file_id_hex(&descriptor)?,
-                SealedSource::Disk(&sealed_path),
+                &file_id_hex,
+                SealedSource::Resealed {
+                    source,
+                    descriptor: &descriptor,
+                },
                 sealed_len,
-                resumable,
+                true,
             )
             .await;
-        if !matches!(&sent, Err(err) if resumable && may_resume(err)) {
-            discard(&sealed_path).await;
-            discard(&pending_path).await;
+        match &sent {
+            Ok(()) => discard(&pending_path).await,
+            Err(err) if !may_resume(err) => {
+                self.drop_pending_upload(&file_id_hex).await;
+                discard(&pending_path).await;
+            }
+            Err(_) => {}
         }
         sent?;
         Ok(descriptor)
@@ -3395,14 +3435,8 @@ fn may_resume(err: &SyncApiError) -> bool {
     }
 }
 
-/// The descriptor of an upload that broke off, when its sealed file is still whole and belongs to `source`.
-async fn pending_upload(
-    source: &Path,
-    sealed_path: &Path,
-    pending_path: &Path,
-    length: u64,
-    sealed_len: u64,
-) -> Option<FileDescriptor> {
+/// The descriptor of an upload that broke off, when its note is whole and belongs to `source`.
+async fn pending_upload(source: &Path, pending_path: &Path, length: u64) -> Option<FileDescriptor> {
     let note = match tokio::fs::read(pending_path).await {
         Ok(note) => note,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
@@ -3420,17 +3454,13 @@ async fn pending_upload(
     };
     let plain_hash = URL_SAFE_NO_PAD.decode(&descriptor.sha256).ok().map(hex::encode);
     let source_name = source.file_name().and_then(|name| name.to_str());
-    let sealed_whole = tokio::fs::metadata(sealed_path)
-        .await
-        .is_ok_and(|meta| meta.len() == sealed_len);
     (descriptor.length as u64 == length
-        && sealed_whole
         && descriptor_file_id_hex(&descriptor).is_ok()
         && plain_hash.as_deref() == source_name)
         .then_some(descriptor)
 }
 
-/// Writes the id and key of a sealed file next to it, so that an upload that breaks off can carry on.
+/// Writes the id and key of a file being sent next to it, so that an upload that breaks off can carry on.
 async fn write_pending(path: &Path, descriptor: &FileDescriptor) -> Result<(), SyncError> {
     let note = serde_json::to_vec(descriptor).map_err(|err| SyncError::Serialization(err.to_string()))?;
     let path = path.to_path_buf();
@@ -3494,6 +3524,27 @@ fn open_partial(path: &Path, opener: &mut FileOpener, chunks: usize) -> Result<s
     }
     file.seek(SeekFrom::End(0)).map_err(file_io)?;
     Ok(file)
+}
+
+/// Reads the file at `from` once for its hash and gives it a new id and key.
+fn describe_source(from: &Path, length: u64) -> Result<FileDescriptor, SyncError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut input = std::fs::File::open(from).map_err(file_io)?;
+    if input.metadata().map_err(file_io)?.len() != length {
+        return Err(SyncError::FileIo("the file changed while it was being sent".to_string()));
+    }
+    let size = usize::try_from(length).map_err(|_| SyncError::FileTooLarge)?;
+    let mut hasher = Sha256::new();
+    let mut piece = vec![0u8; FILE_READ_PIECE];
+    let mut left = size;
+    while left > 0 {
+        let take = left.min(FILE_READ_PIECE);
+        input.read_exact(&mut piece[..take]).map_err(file_io)?;
+        hasher.update(&piece[..take]);
+        left -= take;
+    }
+    Ok(describe_file(size, &hasher.finalize().into()))
 }
 
 /// Seals the file at `from` into `to`, four chunks at a time.

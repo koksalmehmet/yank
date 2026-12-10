@@ -3,7 +3,7 @@
 
 use crate::sync::crypto::{
     AccountKeys, CryptoError, DEVICE_LABEL_MAX_BYTES, DeviceSigningKey, FILE_CHUNK_SIZE, ID_SIZE, KEY_SIZE, TAG_SIZE,
-    authority_proof, dpop_proof, normalize_server_address,
+    FileDescriptor, authority_proof, dpop_proof, normalize_server_address, seal_chunks_from,
 };
 use crate::sync::models::{
     ApproveDeviceBody, ChangePage, InboxPage, InboxTokenList, IssuedInboxToken, RecordIndexPage, RecoveryBody, RecoveryFetchBody,
@@ -68,6 +68,13 @@ pub enum SyncApiError {
 }
 
 impl SyncApiError {
+    fn is_retryable_upload_part(&self) -> bool {
+        matches!(
+            self,
+            Self::Http(_) | Self::Unreachable | Self::Status { status: 408 | 429 | 500..=599, .. }
+        )
+    }
+
     pub fn is_record_write_refused(&self) -> bool {
         match self {
             Self::OidcRequired | Self::AccountGone => true,
@@ -690,6 +697,9 @@ impl SyncClient {
             return match sealed {
                 SealedSource::Memory(bytes) => self.put_file(keys, file_id_hex, bytes.to_vec()).await,
                 SealedSource::Disk(path) => self.put_file_from(keys, file_id_hex, path, length).await,
+                SealedSource::Resealed { .. } => Err(SyncApiError::Decode(
+                    "a file is sent whole from a sealed file or from memory".to_string(),
+                )),
             };
         }
         let route = format!("/v1/files/{file_id_hex}/upload");
@@ -707,7 +717,7 @@ impl SyncClient {
                 }
                 Err(err) => {
                     failures += 1;
-                    if failures >= UPLOAD_FAILURES_BEFORE_GIVING_UP {
+                    if !err.is_retryable_upload_part() || failures >= UPLOAD_FAILURES_BEFORE_GIVING_UP {
                         return Err(err);
                     }
                     state = self.begin_upload(keys, &route, length).await?;
@@ -796,6 +806,23 @@ impl SyncClient {
                 Method::DELETE,
                 keys,
                 &format!("/v1/files/{file_id_hex}"),
+                None,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        if raw.status == 404 && !is_html_response(&raw) {
+            return Ok(());
+        }
+        ensure_success(&raw)
+    }
+
+    pub async fn delete_upload(&self, keys: &AccountKeys, file_id_hex: &str) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(
+                Method::DELETE,
+                keys,
+                &format!("/v1/files/{file_id_hex}/upload"),
                 None,
                 Vec::new(),
                 None,
@@ -1711,6 +1738,9 @@ impl SyncClient {
                     .header(reqwest::header::CONTENT_LENGTH, length)
                     .body(reqwest::Body::wrap_stream(file_pieces(source.take(length))));
             }
+            Some(FileBody::Resealed { source, descriptor, offset, length }) => {
+                request = request.body(reseal_part(source, descriptor, offset, length).await?);
+            }
             None => {}
         }
         Ok(request.send().await?)
@@ -1722,6 +1752,8 @@ impl SyncClient {
 pub enum SealedSource<'a> {
     Memory(&'a [u8]),
     Disk(&'a Path),
+    /// The file's own bytes at `source`, sealed under the id and key of `descriptor` as each part is sent.
+    Resealed { source: &'a Path, descriptor: &'a FileDescriptor },
 }
 
 impl<'a> SealedSource<'a> {
@@ -1741,15 +1773,43 @@ impl<'a> SealedSource<'a> {
                 start: offset,
                 length,
             }),
+            Self::Resealed { source, descriptor } => Ok(FileBody::Resealed {
+                source,
+                descriptor,
+                offset,
+                length,
+            }),
         }
     }
 }
 
-/// What a file request sends: bytes held in memory, or a stretch of a file.
+/// What a file request sends: bytes held in memory, a stretch of a file, or a stretch of a sealed file that is
+/// sealed from the file's own bytes as it goes.
 #[derive(Clone, Copy)]
 enum FileBody<'a> {
     Bytes(&'a [u8]),
     Range { path: &'a Path, start: u64, length: u64 },
+    Resealed { source: &'a Path, descriptor: &'a FileDescriptor, offset: u64, length: u64 },
+}
+
+/// The sealed bytes from `offset` for `length` bytes: the file's own bytes are read from the position of the chunk
+/// that `offset` falls on and sealed again under the original id and key.
+async fn reseal_part(source: &Path, descriptor: &FileDescriptor, offset: u64, length: u64) -> Result<Vec<u8>, SyncApiError> {
+    let unreadable = |err: std::io::Error| SyncApiError::Decode(format!("could not read the file to send: {err}"));
+    let first_chunk = offset.saturating_sub(SEALED_HEADER_BYTES) / SEALED_CHUNK_BYTES;
+    let header = if offset == 0 { SEALED_HEADER_BYTES } else { 0 };
+    let sealed_chunks = (length - header).div_ceil(SEALED_CHUNK_BYTES);
+    let plain_length = length - header - sealed_chunks * TAG_SIZE as u64;
+    let plain_length = usize::try_from(plain_length).map_err(|_| SyncApiError::Decode("the file is too large".to_string()))?;
+    let mut input = tokio::fs::File::open(source).await.map_err(unreadable)?;
+    input
+        .seek(SeekFrom::Start(first_chunk * FILE_CHUNK_SIZE as u64))
+        .await
+        .map_err(unreadable)?;
+    let mut plain = vec![0u8; plain_length];
+    input.read_exact(&mut plain).await.map_err(unreadable)?;
+    let first_chunk = usize::try_from(first_chunk).map_err(|_| SyncApiError::Decode("the file is too large".to_string()))?;
+    seal_chunks_from(descriptor, first_chunk, &plain).map_err(|err| SyncApiError::Decode(err.to_string()))
 }
 
 /// How much of a sealed file the server holds, and whether it has taken the whole file.

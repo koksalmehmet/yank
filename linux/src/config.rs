@@ -112,6 +112,13 @@ pub enum SyncMode {
     SelfHosted,
 }
 
+/// The step of coming back that the digest last showed for one saved item, and the day it showed it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResurfacedShown {
+    pub stage: u8,
+    pub day: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -166,6 +173,9 @@ pub struct Settings {
     pub typing_restore_token: String,
     /// The day, as year-month-day, the digest last came, so that it comes once a day. Never synced.
     pub last_digest_day: String,
+    /// The latest "come back to this" step the daily digest showed for each saved item, by its id, and the day.
+    /// Never synced.
+    pub resurfaced_shown: std::collections::BTreeMap<String, ResurfacedShown>,
     /// Set when an existing settings file cannot be read. A later save must not replace it.
     #[serde(skip, default)]
     persist_blocked: bool,
@@ -220,6 +230,7 @@ impl Default for Settings {
             phones_may_type: false,
             typing_restore_token: String::new(),
             last_digest_day: String::new(),
+            resurfaced_shown: std::collections::BTreeMap::new(),
             persist_blocked: false,
         }
     }

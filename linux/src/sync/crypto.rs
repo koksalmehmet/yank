@@ -1454,6 +1454,56 @@ impl FileOpener {
     }
 }
 
+/// A new id and key for a file of `length` bytes that hash to `sha256`. Its chunks are sealed later, a few at a time,
+/// with `seal_chunks_from`.
+pub fn describe_file(length: usize, sha256: &[u8; KEY_SIZE]) -> FileDescriptor {
+    FileDescriptor {
+        id: URL_SAFE_NO_PAD.encode(random_bytes::<ID_SIZE>()),
+        key: URL_SAFE_NO_PAD.encode(random_bytes::<KEY_SIZE>()),
+        length,
+        chunks: file_chunk_count(length),
+        sha256: URL_SAFE_NO_PAD.encode(sha256),
+    }
+}
+
+/// The sealed bytes of the chunks that start at chunk `first_chunk` of the file `descriptor` describes. `plain` is
+/// the file's own bytes from that chunk's position, whole chunks except at the end of the file. The sealed chunk
+/// zero starts with the version byte.
+pub fn seal_chunks_from(descriptor: &FileDescriptor, first_chunk: usize, plain: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    if descriptor.chunks != file_chunk_count(descriptor.length) {
+        return Err(CryptoError::InvalidLength);
+    }
+    let file_id: [u8; ID_SIZE] = slice_to_array(
+        &URL_SAFE_NO_PAD
+            .decode(&descriptor.id)
+            .map_err(|_| CryptoError::InvalidLength)?,
+    )?;
+    let file_key: [u8; KEY_SIZE] = slice_to_array(
+        &URL_SAFE_NO_PAD
+            .decode(&descriptor.key)
+            .map_err(|_| CryptoError::InvalidLength)?,
+    )?;
+    let aad = file_chunk_aad(&file_id);
+    let slices: Vec<&[u8]> = if plain.is_empty() { vec![plain] } else { plain.chunks(FILE_CHUNK_SIZE).collect() };
+    if first_chunk + slices.len() > descriptor.chunks {
+        return Err(CryptoError::InvalidLength);
+    }
+    let mut sealed = Vec::with_capacity(1 + plain.len() + slices.len() * TAG_SIZE);
+    if first_chunk == 0 {
+        sealed.push(PROTOCOL_VERSION);
+    }
+    for (position, slice) in slices.into_iter().enumerate() {
+        let index = first_chunk + position;
+        let is_final = index + 1 == descriptor.chunks;
+        if !is_final && slice.len() != FILE_CHUNK_SIZE {
+            return Err(CryptoError::InvalidLength);
+        }
+        let nonce = file_chunk_nonce(index as u64, is_final);
+        sealed.extend_from_slice(&aes_gcm_seal(&file_key, &nonce, slice, &aad)?);
+    }
+    Ok(sealed)
+}
+
 pub fn seal_file(plain: &[u8]) -> Result<(Vec<u8>, FileDescriptor), CryptoError> {
     let mut sealer = FileSealer::new(plain.len());
     let stored = sealer.seal(plain)?;
