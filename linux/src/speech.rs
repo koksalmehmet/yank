@@ -488,13 +488,13 @@ pub fn take_fallback_notice() -> bool {
 }
 
 pub fn transcribe_preferring_provider(request: &Request, pcm: &[f32]) -> Result<Heard, String> {
-    let Some(provider) = request.provider else {
+    let Some(provider) = request.provider.filter(|_| provider::is_enabled()) else {
         return transcribe(request, pcm).map(|text| Heard { text, fell_back: false });
     };
-    if pcm.len() < MIN_SAMPLES {
+    let Some(speech) = trim_to_speech(pcm)?.filter(|speech| speech.len() >= MIN_SAMPLES) else {
         return Ok(Heard { text: String::new(), fell_back: false });
-    }
-    match provider::transcribe(provider, request.language, request.vocabulary, pcm) {
+    };
+    match provider::transcribe(provider, request.language, request.vocabulary, speech) {
         Ok(text) => {
             FALLBACK_TOLD.store(false, Ordering::SeqCst);
             Ok(Heard { text, fell_back: false })

@@ -12,8 +12,9 @@ use crate::audio::{self, Recording, Source};
 use crate::source_watch::ResolvedFocus;
 use crate::speech::{self, ModelFile};
 use crate::speech_text;
+use crate::sync::crypto::KEY_SIZE;
 use crate::sync::fields::{AppStyle, WritingStyle};
-use crate::sync::notices::{Notice, TYPE_TYPED_TEXT};
+use crate::sync::notices::TYPE_TYPED_TEXT;
 use crate::typing::Typist;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -245,6 +246,14 @@ impl AppContext {
     }
 
     fn finish_dictation(&self) {
+        if self.speech.borrow().dictation.is_some()
+            && self.speech_provider().is_some()
+            && provider::key_pending()
+            && !speech::model_by_id(self.storage.borrow().synced_fields().speech_model().as_deref()).file.is_downloaded()
+        {
+            self.tell(provider::KEY_NOT_LOADED);
+            return;
+        }
         let (active, focus) = {
             let mut state = self.speech.borrow_mut();
             state.started = false;
@@ -270,7 +279,11 @@ impl AppContext {
         let vocabulary = fields.vocabulary();
         let replacements = fields.replacements();
         let style = style_for(&fields.app_styles(), &focus);
-        let provider = self.speech_provider();
+        let mut provider = self.speech_provider();
+        let key_pending = provider.is_some() && provider::key_pending();
+        if key_pending {
+            provider = None;
+        }
         let ctx = self.clone();
         self.run_background(
             async move {
@@ -296,7 +309,7 @@ impl AppContext {
             move |outcome| match outcome {
                 Ok((text, _)) if text.is_empty() => ctx.tell(NOTHING_HEARD),
                 Ok((text, fell_back)) => {
-                    if fell_back && speech::take_fallback_notice() {
+                    if (fell_back || key_pending) && speech::take_fallback_notice() {
                         ctx.tell(PROVIDER_FELL_BACK);
                     }
                     ctx.keep_and_type(text);
@@ -337,6 +350,11 @@ impl AppContext {
 
     /// Types text where the cursor is. When this desktop will not let Yank type, the text is copied instead.
     pub(super) fn type_text(&self, text: String) {
+        self.type_text_then(text, |_| {});
+    }
+
+    /// Like `type_text`, and tells `on_done` whether the text was typed.
+    fn type_text_then<F: FnOnce(bool) + 'static>(&self, text: String, on_done: F) {
         let existing = self.speech.borrow().typist.clone();
         let token = self.settings.borrow().typing_restore_token.clone();
         let ctx = self.clone();
@@ -347,6 +365,7 @@ impl AppContext {
                 if let Some(token) = new_token {
                     ctx.update_settings(|settings| settings.typing_restore_token = token);
                 }
+                on_done(true);
             }
             Err(message) => {
                 ctx.speech.borrow_mut().typist = None;
@@ -356,6 +375,7 @@ impl AppContext {
                 } else {
                     message
                 });
+                on_done(false);
             }
         });
     }
@@ -398,48 +418,85 @@ impl AppContext {
         if !allowed || text.trim().is_empty() {
             return;
         }
-        self.type_phone_text(text);
+        let Some(key) = self.current_data_key() else {
+            return;
+        };
+        self.type_phone_text(text, key, |_| {});
     }
 
-    fn type_phone_text(&self, text: String) {
+    fn current_data_key(&self) -> Option<[u8; KEY_SIZE]> {
+        self.sync_session.borrow().as_ref().map(|session| session.keys.data_key)
+    }
+
+    /// Whether phones may type here now, with the account key the text was opened under still the current one.
+    fn phone_typing_allowed(&self, key: &[u8; KEY_SIZE]) -> bool {
+        self.settings.borrow().phones_may_type && self.current_data_key().is_some_and(|current| current == *key)
+    }
+
+    /// Types text from a phone, after checking again that this is still allowed, and tells `on_done` whether it was
+    /// typed.
+    fn type_phone_text<F: FnOnce(bool) + 'static>(&self, text: String, key: [u8; KEY_SIZE], on_done: F) {
         let ctx = self.clone();
-        self.run_background(atspi::focused_field(), move |field| match field {
-            atspi::FocusedField::Other => ctx.type_text(text),
-            atspi::FocusedField::Password => ctx.tell(PASSWORD_FIELD),
-            atspi::FocusedField::Unknown => {
-                // Copied as a secret, so that it is neither kept as a clip nor shown to clipboard managers.
-                ctx.tell(if ctx.clipboard.copy_sensitive_text(&text) { UNCHECKED_FIELD } else { UNCHECKED_FIELD_NOT_COPIED });
+        self.run_background(atspi::focused_field(), move |field| {
+            if !ctx.phone_typing_allowed(&key) {
+                on_done(false);
+                return;
+            }
+            match field {
+                atspi::FocusedField::Other => ctx.type_text_then(text, on_done),
+                atspi::FocusedField::Password => {
+                    ctx.tell(PASSWORD_FIELD);
+                    on_done(false);
+                }
+                atspi::FocusedField::Unknown => {
+                    // Copied as a secret, so that it is neither kept as a clip nor shown to clipboard managers.
+                    ctx.tell(if ctx.clipboard.copy_sensitive_text(&text) { UNCHECKED_FIELD } else { UNCHECKED_FIELD_NOT_COPIED });
+                    on_done(false);
+                }
             }
         });
     }
 
-    fn accept_lan_notice(&self, notice: Notice) -> bool {
-        let (allowed, device) = {
-            let settings = self.settings.borrow();
-            (settings.phones_may_type, settings.device_id_hex.clone())
-        };
+    /// Handles a notice that came over the home network. The phone gets its answer once the text is typed.
+    fn accept_lan_notice(&self, arrival: lan::Arrival, key: [u8; KEY_SIZE]) {
+        let lan::Arrival { notice, verdict } = arrival;
+        let device = self.settings.borrow().device_id_hex.clone();
         let now = now_millis();
-        if !allowed
+        if !self.phone_typing_allowed(&key)
             || notice.type_name != TYPE_TYPED_TEXT
             || !notice.is_addressed_to(&device)
             || !notice.is_fresh_typed_text(now)
         {
-            return false;
+            send_verdict(verdict, false);
+            return;
         }
-        let claimed = self.storage.borrow().claim_notice(&notice.id, now);
-        match claimed {
-            Ok(true) => {}
-            Ok(false) => return true,
+        let known = self.storage.borrow().has_notice(&notice.id);
+        match known {
+            Ok(true) => {
+                send_verdict(verdict, true);
+                return;
+            }
+            Ok(false) => {}
             Err(err) => {
-                eprintln!("yank: could not note a notice from the home network: {err}");
-                return false;
+                eprintln!("yank: could not look up a notice from the home network: {err}");
+                send_verdict(verdict, false);
+                return;
             }
         }
         let text = notice.text.as_deref().map(without_control_characters).unwrap_or_default();
-        if !text.trim().is_empty() {
-            self.type_phone_text(text);
+        let ctx = self.clone();
+        let id = notice.id;
+        let handled = move |typed: bool| {
+            if typed && let Err(err) = ctx.storage.borrow().claim_notice(&id, now_millis()) {
+                eprintln!("yank: could not note a notice from the home network: {err}");
+            }
+            send_verdict(verdict, typed);
+        };
+        if text.trim().is_empty() {
+            handled(true);
+            return;
         }
-        true
+        self.type_phone_text(text, key, handled);
     }
 
     pub fn refresh_lan_service(&self) {
@@ -452,13 +509,13 @@ impl AppContext {
         let Some(session) = session.filter(|_| wanted) else {
             return;
         };
+        let key = session.keys.data_key;
         let (service, mut arrivals) = lan::Service::start(&self.runtime, session);
         *self.lan.borrow_mut() = Some(service);
         let ctx = self.clone();
         glib::spawn_future_local(async move {
             while let Some(arrival) = arrivals.recv().await {
-                let accepted = ctx.accept_lan_notice(arrival.notice);
-                let _ = arrival.verdict.send(accepted);
+                ctx.accept_lan_notice(arrival, key);
             }
         });
     }
@@ -472,7 +529,7 @@ impl AppContext {
     }
 
     pub(super) fn load_provider_key(&self) {
-        self.run_background(provider_key_loaded(), |key| provider::set_key(key));
+        self.run_background(provider_key_loaded(), provider::apply_loaded_key);
     }
 
     pub fn save_provider_key<F: FnOnce(Option<&'static str>) + 'static>(&self, key: String, on_done: F) {
@@ -503,6 +560,12 @@ impl AppContext {
         on_done: F,
     ) {
         self.run_background(speech::download_model(file, progress), on_done);
+    }
+}
+
+fn send_verdict(verdict: tokio::sync::oneshot::Sender<bool>, accepted: bool) {
+    if verdict.send(accepted).is_err() {
+        eprintln!("yank: the phone's answer came too late, so the home network did not use it");
     }
 }
 

@@ -314,6 +314,7 @@ impl AppContext {
         {
             let mut s = self.settings.borrow_mut();
             f(&mut s);
+            crate::provider::set_enabled(s.speech_provider_on);
             if let Err(err) = save_settings(&s) {
                 eprintln!("yank: could not save settings: {err}");
             }
@@ -3360,6 +3361,7 @@ pub fn run_application() -> glib::ExitCode {
         ctx.install_meeting_actions();
         ctx.quit_when_told_to_stop();
         ctx.follow_focus_for_typing();
+        crate::provider::set_enabled(ctx.settings.borrow().speech_provider_on);
         ctx.load_provider_key();
         ctx.start_meeting_services();
         ctx.start_digest();

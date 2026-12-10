@@ -28,6 +28,7 @@ const EDITOR_MARGIN: i32 = 12;
 const PROGRESS_POLL_MILLIS: u64 = 300;
 const AUTOMATIC: &str = "Automatic";
 const ADDRESS_REJECTED: &str = "Use an https address, or http for this computer";
+const ADDRESS_MISSING: &str = "Add an address";
 const KEY_REJECTED: &str = "Enter a key without spaces or line breaks";
 const SAVED: &str = "Saved";
 const KEY_TITLE: &str = "Key";
@@ -210,6 +211,12 @@ fn provider_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGro
         .build();
     group.add(&switch);
 
+    let key_row = adw::PasswordEntryRow::new();
+    key_row.set_title(if provider::has_key() { KEY_SAVED_TITLE } else { KEY_TITLE });
+    key_row.set_show_apply_button(true);
+    key_row.set_visible(on);
+    let key_entered = Rc::new(Cell::new(false));
+
     let address_row = adw::EntryRow::builder()
         .title("Address")
         .text(&address)
@@ -219,12 +226,30 @@ fn provider_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGro
     {
         let ctx = ctx.clone();
         let dialog = dialog.downgrade();
+        let key_row = key_row.clone();
+        let key_entered = key_entered.clone();
         address_row.connect_apply(move |row| {
             let text = row.text().trim().to_string();
-            let toast = if !text.is_empty() && !provider::is_valid_address(&text) {
+            let toast = if text.is_empty() {
+                ADDRESS_MISSING
+            } else if !provider::is_valid_address(&text) {
                 ADDRESS_REJECTED
             } else {
+                let host_changed = provider::host_of(&ctx.settings.borrow().speech_provider_address)
+                    != provider::host_of(&text);
                 ctx.update_settings(|settings| settings.speech_provider_address = text);
+                if host_changed && !key_entered.get() && key_row.text().is_empty() && provider::has_key() {
+                    let key_row = key_row.downgrade();
+                    let dialog = dialog.clone();
+                    ctx.save_provider_key(String::new(), move |warning| {
+                        if let Some(key_row) = key_row.upgrade() {
+                            key_row.set_title(KEY_TITLE);
+                        }
+                        if let (Some(warning), Some(dialog)) = (warning, dialog.upgrade()) {
+                            dialog.add_toast(adw::Toast::new(warning));
+                        }
+                    });
+                }
                 SAVED
             };
             if let Some(dialog) = dialog.upgrade() {
@@ -257,13 +282,10 @@ fn provider_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGro
     }
     group.add(&model_row);
 
-    let key_row = adw::PasswordEntryRow::new();
-    key_row.set_title(if provider::has_key() { KEY_SAVED_TITLE } else { KEY_TITLE });
-    key_row.set_show_apply_button(true);
-    key_row.set_visible(on);
     {
         let ctx = ctx.clone();
         let dialog = dialog.downgrade();
+        let key_entered = key_entered.clone();
         key_row.connect_apply(move |row| {
             let key = row.text().trim().to_string();
             if !provider::is_valid_key(&key) {
@@ -273,6 +295,7 @@ fn provider_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGro
                 return;
             }
             row.set_text("");
+            key_entered.set(true);
             let weak_row = row.downgrade();
             let dialog = dialog.clone();
             ctx.save_provider_key(key, move |warning| {

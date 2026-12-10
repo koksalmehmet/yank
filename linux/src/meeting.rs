@@ -35,6 +35,9 @@ const MAX_CHUNK_SECONDS: usize = 20;
 const PAUSE_SECONDS_TENTH: usize = 6;
 /// The loudness under which audio is silence and not worth transcribing.
 const SILENCE_RMS: f32 = 0.004;
+/// What the live view says when the meeting's speech is written by this computer because the provider failed.
+pub const PROVIDER_FELL_BACK_STATUS: &str =
+    "Your provider could not be used, so this computer's speech model is writing the text";
 const WORKER_TICK: Duration = Duration::from_secs(1);
 /// What is left at the end is transcribed when it is at least this long.
 const MIN_FINAL_SECONDS_TENTH: usize = 5;
@@ -209,6 +212,8 @@ pub struct Session {
     worker: Option<JoinHandle<()>>,
     /// What has been said so far. The worker adds to it while the meeting runs.
     pub live: Arc<Mutex<Vec<Line>>>,
+    /// A line the live view shows next to the transcript, such as that the provider could not be used.
+    pub status: Arc<Mutex<Option<String>>>,
     dir: PathBuf,
 }
 
@@ -263,14 +268,16 @@ impl Session {
         let stopping = Arc::new(AtomicBool::new(false));
         let abandoned = Arc::new(AtomicBool::new(false));
         let live = Arc::new(Mutex::new(Vec::new()));
+        let status = Arc::new(Mutex::new(None));
         let worker = {
             let channels = channels.clone();
             let stopping = stopping.clone();
             let abandoned = abandoned.clone();
             let live = live.clone();
+            let status = status.clone();
             std::thread::Builder::new()
                 .name("yank-meeting".to_string())
-                .spawn(move || transcribe_while_recording(&channels, &stopping, &abandoned, &live, &transcribing))
+                .spawn(move || transcribe_while_recording(&channels, &stopping, &abandoned, &live, &status, &transcribing))
                 .map_err(|err| {
                     eprintln!("yank: could not start the meeting worker: {err}");
                     "Could not start the recording".to_string()
@@ -283,6 +290,7 @@ impl Session {
             abandoned,
             worker: Some(worker),
             live,
+            status,
             dir,
         })
     }
@@ -335,6 +343,7 @@ fn transcribe_while_recording(
     stopping: &AtomicBool,
     abandoned: &AtomicBool,
     live: &Mutex<Vec<Line>>,
+    status: &Mutex<Option<String>>,
     transcribing: &Transcribing,
 ) {
     loop {
@@ -367,7 +376,7 @@ fn transcribe_while_recording(
                 match speech::transcribe_preferring_provider(&request, &samples) {
                     Ok(heard) if !heard.text.is_empty() => {
                         if heard.fell_back && speech::take_fallback_notice() {
-                            eprintln!("yank: the provider could not be used for this meeting; this computer's speech model wrote the text");
+                            *lock(status) = Some(PROVIDER_FELL_BACK_STATUS.to_string());
                         }
                         let text = heard.text;
                         let start_ms = start as i64 / SAMPLES_PER_MILLI;

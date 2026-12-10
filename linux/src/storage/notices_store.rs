@@ -41,6 +41,11 @@ impl Storage {
         Ok(inserted == 1)
     }
 
+    /// Whether this computer already has the notice, live or already handled.
+    pub fn has_notice(&self, id: &str) -> Result<bool, rusqlite::Error> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM notices WHERE id = ?1)", params![id], |row| row.get(0))
+    }
+
     /// The notices that are live, oldest first.
     pub fn live_notices(&self) -> Result<Vec<Notice>, rusqlite::Error> {
         let mut stmt = self
