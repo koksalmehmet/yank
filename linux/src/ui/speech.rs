@@ -375,6 +375,7 @@ fn phones_group(ctx: &AppContext) -> adw::PreferencesGroup {
         let on = row.is_active();
         ctx.update_settings(|settings| settings.phones_may_type = on);
         ctx.follow_focus_for_typing();
+        ctx.refresh_lan_service();
     });
     group.add(&switch);
     group

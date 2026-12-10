@@ -6,12 +6,13 @@
 
 use super::*;
 use crate::atspi;
+use crate::lan;
 use crate::audio::{self, Recording, Source};
 use crate::source_watch::ResolvedFocus;
 use crate::speech::{self, ModelFile};
 use crate::speech_text;
 use crate::sync::fields::{AppStyle, WritingStyle};
-use crate::sync::notices::TYPE_TYPED_TEXT;
+use crate::sync::notices::{Notice, TYPE_TYPED_TEXT};
 use crate::typing::Typist;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -380,6 +381,10 @@ impl AppContext {
         if !allowed || text.trim().is_empty() {
             return;
         }
+        self.type_phone_text(text);
+    }
+
+    fn type_phone_text(&self, text: String) {
         let ctx = self.clone();
         self.run_background(atspi::focused_field(), move |field| match field {
             atspi::FocusedField::Other => ctx.type_text(text),
@@ -387,6 +392,56 @@ impl AppContext {
             atspi::FocusedField::Unknown => {
                 // Copied as a secret, so that it is neither kept as a clip nor shown to clipboard managers.
                 ctx.tell(if ctx.clipboard.copy_sensitive_text(&text) { UNCHECKED_FIELD } else { UNCHECKED_FIELD_NOT_COPIED });
+            }
+        });
+    }
+
+    fn accept_lan_notice(&self, notice: Notice) -> bool {
+        let (allowed, device) = {
+            let settings = self.settings.borrow();
+            (settings.phones_may_type, settings.device_id_hex.clone())
+        };
+        let now = now_millis();
+        if !allowed
+            || notice.type_name != TYPE_TYPED_TEXT
+            || !notice.is_addressed_to(&device)
+            || !notice.is_fresh_typed_text(now)
+        {
+            return false;
+        }
+        let claimed = self.storage.borrow().claim_notice(&notice.id, now);
+        match claimed {
+            Ok(true) => {}
+            Ok(false) => return true,
+            Err(err) => {
+                eprintln!("yank: could not note a notice from the home network: {err}");
+                return false;
+            }
+        }
+        let text = notice.text.as_deref().map(without_control_characters).unwrap_or_default();
+        if !text.trim().is_empty() {
+            self.type_phone_text(text);
+        }
+        true
+    }
+
+    pub fn refresh_lan_service(&self) {
+        *self.lan.borrow_mut() = None;
+        let wanted = {
+            let settings = self.settings.borrow();
+            settings.phones_may_type && settings.sync_stopped.is_empty()
+        };
+        let session = self.sync_session.borrow().clone();
+        let Some(session) = session.filter(|_| wanted) else {
+            return;
+        };
+        let (service, mut arrivals) = lan::Service::start(&self.runtime, session);
+        *self.lan.borrow_mut() = Some(service);
+        let ctx = self.clone();
+        glib::spawn_future_local(async move {
+            while let Some(arrival) = arrivals.recv().await {
+                let accepted = ctx.accept_lan_notice(arrival.notice);
+                let _ = arrival.verdict.send(accepted);
             }
         });
     }

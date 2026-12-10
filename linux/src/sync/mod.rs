@@ -2605,6 +2605,20 @@ impl SyncSession {
         NoticeEntry::from_item(&rec.id, &envelope.item)
     }
 
+    pub fn open_notice(&self, id_hex: &str, salt: &str, ciphertext: &str) -> Result<notices::Notice, String> {
+        let record = RemoteRecord {
+            collection: NOTICES_COLLECTION.to_string(),
+            id: id_hex.to_string(),
+            position: 0,
+            salt: salt.to_string(),
+            ciphertext: ciphertext.to_string(),
+        };
+        match self.decode_notice_record(&record)? {
+            NoticeEntry::Live(notice) => Ok(notice),
+            NoticeEntry::Deleted { .. } => Err("a deleted notice".to_string()),
+        }
+    }
+
     /// Writes a notice. A notice never changes, so a record that is already on the server is left as it is,
     /// except that a deletion replaces the live copy.
     pub async fn upload_notice(&self, dirty: &DirtyNotice, db_path: &Path) -> Result<u64, SyncError> {

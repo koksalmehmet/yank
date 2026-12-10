@@ -12,6 +12,7 @@ mod clipboard;
 mod commands;
 mod config;
 mod keep_awake;
+mod lan;
 mod launcher_engine;
 mod digest;
 mod library_ai;

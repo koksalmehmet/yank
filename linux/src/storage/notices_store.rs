@@ -29,6 +29,18 @@ impl Storage {
         store_notice(&self.conn, entry, None, true, None)
     }
 
+    pub fn claim_notice(&self, id: &str, now_ms: i64) -> Result<bool, rusqlite::Error> {
+        let entry = NoticeEntry::Deleted {
+            id: id.to_string(),
+            at_ms: now_ms,
+        };
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO notices (id, item_json, deleted, expires_at_ms, needs_sync) VALUES (?1, ?2, 1, 0, 0)",
+            params![id, entry.to_item().to_string()],
+        )?;
+        Ok(inserted == 1)
+    }
+
     /// The notices that are live, oldest first.
     pub fn live_notices(&self) -> Result<Vec<Notice>, rusqlite::Error> {
         let mut stmt = self

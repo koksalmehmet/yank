@@ -1041,6 +1041,35 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> Result<[u8; KEY_SIZE], CryptoError
     Ok(out)
 }
 
+const LAN_KEY_INFO: &[u8] = b"yank-lan-v1";
+const LAN_ACK_LABEL: &[u8] = b"ack";
+const LAN_TAG_BYTES: usize = 16;
+pub const LAN_WINDOW_SECONDS: u64 = 600;
+
+pub fn lan_key(data_key: &[u8; KEY_SIZE], computer_id: &[u8; ID_SIZE]) -> Result<[u8; KEY_SIZE], CryptoError> {
+    let mut info = Vec::with_capacity(LAN_KEY_INFO.len() + ID_SIZE);
+    info.extend_from_slice(LAN_KEY_INFO);
+    info.extend_from_slice(computer_id);
+    let okm = hkdf_derive(&[], data_key, &info, KEY_SIZE)?;
+    slice_to_array(&okm)
+}
+
+pub fn lan_window(unix_seconds: u64) -> u64 {
+    unix_seconds / LAN_WINDOW_SECONDS
+}
+
+pub fn lan_discovery_tag(lan_key: &[u8; KEY_SIZE], window: u64) -> Result<[u8; LAN_TAG_BYTES], CryptoError> {
+    let mac = hmac_sha256(lan_key, &window.to_be_bytes())?;
+    slice_to_array(&mac[..LAN_TAG_BYTES])
+}
+
+pub fn lan_ack(lan_key: &[u8; KEY_SIZE], record_id: &[u8; ID_SIZE]) -> Result<[u8; KEY_SIZE], CryptoError> {
+    let mut message = Vec::with_capacity(LAN_ACK_LABEL.len() + ID_SIZE);
+    message.extend_from_slice(LAN_ACK_LABEL);
+    message.extend_from_slice(record_id);
+    hmac_sha256(lan_key, &message)
+}
+
 /// Compares two secrets without stopping at the first difference.
 pub fn constant_time_equals(left: &[u8], right: &[u8]) -> bool {
     left.len() == right.len()

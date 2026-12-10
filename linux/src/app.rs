@@ -297,6 +297,7 @@ pub struct AppContext {
     awake_hold: Rc<RefCell<Option<awake::AwakeHold>>>,
     /// The frame each window had before Yank last moved it, for "Restore window".
     window_frames: Rc<RefCell<HashMap<String, Rect>>>,
+    lan: Rc<RefCell<Option<crate::lan::Service>>>,
 }
 
 /// Names in a sentence: "Claude Code", "Claude Code and Codex", "Claude Code, Codex and Grok".
@@ -1086,6 +1087,7 @@ impl AppContext {
             ACCOUNT_GONE
         );
         self.update_settings(|s| s.sync_stopped = TURNING_OFF.to_string());
+        self.refresh_lan_service();
 
         let worker = self.stop_sync_worker();
         let revoke_server = old_server.clone().unwrap_or_default();
@@ -1118,6 +1120,7 @@ impl AppContext {
     fn forget_sync_account(&self, old_server: Option<String>, old_account: Option<String>) {
         *self.sync_session.borrow_mut() = None;
         *self.sync_persistence.borrow_mut() = None;
+        self.refresh_lan_service();
         self.forget_account_listings();
         self.sync_notice.set(None);
         let removed_account = old_account.clone().unwrap_or_default();
@@ -1335,6 +1338,7 @@ impl AppContext {
                     this.update_settings(|s| {
                         s.sync_stopped = kind;
                     });
+                    this.refresh_lan_service();
                 }
                 this.sync_notice.set(success.notice);
                 if let Some(cb) = cb_opt.take() {
@@ -2053,6 +2057,7 @@ impl AppContext {
         *self.sync_persistence.borrow_mut() = Some(persistence.clone());
         self.load_unsaved_recovery();
         if !start_worker {
+            self.refresh_lan_service();
             return;
         }
 
@@ -2071,6 +2076,7 @@ impl AppContext {
         });
 
         *self.sync_worker.borrow_mut() = Some(SyncWorkerHandle { handle, wake, recheck_keys });
+        self.refresh_lan_service();
     }
 
     /// Saves text under a name and an optional keyword. Without a prefill the dialog asks for the text too.
@@ -3087,6 +3093,7 @@ pub fn run_application() -> glib::ExitCode {
             keep_awake: Rc::new(RefCell::new(None)),
             awake_hold: Rc::new(RefCell::new(None)),
             window_frames: Rc::new(RefCell::new(HashMap::new())),
+            lan: Rc::new(RefCell::new(None)),
         };
 
         let panel = PanelWindow::new(app, ctx.clone());
@@ -3296,6 +3303,7 @@ pub fn run_application() -> glib::ExitCode {
                             {
                                 eprintln!("yank: could not take the new account key: {err}");
                             }
+                            ctx_s.refresh_lan_service();
                         }
                         SyncUiMessage::ShareCreated { generation, link } => {
                             if generation != current_gen {
@@ -3329,6 +3337,7 @@ pub fn run_application() -> glib::ExitCode {
                             ctx_s.update_settings(|s| {
                                 s.sync_stopped = kind;
                             });
+                            ctx_s.refresh_lan_service();
                         }
                         SyncUiMessage::SignInNeeded { generation } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
