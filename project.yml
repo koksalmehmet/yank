@@ -156,6 +156,7 @@ targets:
       - Shared/SpeechAudio.swift
       - Shared/SpeechEngine.swift
       - Shared/SpeechModels.swift
+      - Shared/SpeechProvider.swift
       - Sources/YankCore
       - Sources/YankCloudKitSync
       - Sources/YankSync
@@ -230,6 +231,7 @@ targets:
       - iOS/IOSSavedReader.swift
       - iOS/IOSSavedStore.swift
       - iOS/IOSSpeechModels.swift
+      - iOS/IOSSpeechProvider.swift
       - iOS/IOSSpeechSettingsPage.swift
       - iOS/IOSTypeOnComputer.swift
       - iOS/IOSTypedTextLANDelivery.swift
@@ -348,7 +350,7 @@ targets:
         PRODUCT_NAME: YankKeyboard
         INFOPLIST_FILE: iOS/Keyboard-Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: iOS/Yank-iOS-Extension.entitlements
+        CODE_SIGN_ENTITLEMENTS: iOS/YankKeyboard.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
 
   YankShare:

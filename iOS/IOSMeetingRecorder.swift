@@ -164,6 +164,7 @@ final class IOSMeetingRecorder {
     private(set) var message: String?
     /// Why the microphone is not being heard right now, as after a phone call. Nil while it is.
     private(set) var listeningProblem: String?
+    private(set) var transcriptionNotice: String?
     /// The meeting that was just written up, for the screen to open.
     private(set) var finishedID: UUID?
 
@@ -193,16 +194,16 @@ final class IOSMeetingRecorder {
     func start(name: String, group: String?) async -> Bool {
         guard phase == .idle else { return false }
         message = nil
+        transcriptionNotice = nil
         finishedID = nil
         guard await AVAudioApplication.requestRecordPermission() else {
             message = "Allow the microphone in Settings to record."
             return false
         }
         let models = IOSSpeechModels.store.installed()
-        let fields = settings.syncedFields
-        guard let transcriber = fields.speechModel.flatMap({ id in models.first { $0.id == id && $0.transcribes } })
-            ?? models.first(where: \.transcribes) else {
-            message = SpeechError.noModel.message
+        let transcriber = IOSSpeechTranscriber(engine: engine, fields: settings.syncedFields, models: models)
+        guard transcriber.isReady else {
+            message = transcriber.missingSetupMessage
             return false
         }
         let speakerModel = models.first(where: \.separatesSpeakers)?.id
@@ -223,7 +224,7 @@ final class IOSMeetingRecorder {
             )
             try saved.save(record)
             created = record.id
-            try beginRecording(record, transcriber: transcriber.id, fields: fields)
+            try beginRecording(record, transcriber: transcriber)
             await MicrophoneCommandBus.shared.register(owner: ObjectIdentifier(self)) { [weak self] _ in
                 await self?.stop()
             }
@@ -247,7 +248,7 @@ final class IOSMeetingRecorder {
         return true
     }
 
-    private func beginRecording(_ record: SavedRecord, transcriber: String, fields: SyncedSettingFields) throws {
+    private func beginRecording(_ record: SavedRecord, transcriber: IOSSpeechTranscriber) throws {
         let file = try IOSMeetingAudio.create(record.id)
         let (stream, continuation) = AsyncStream.makeStream(of: IOSMeetingAudioSink.Chunk.self)
         let sink = IOSMeetingAudioSink(file: file, chunkSeconds: Self.chunkSeconds, continuation: continuation)
@@ -266,21 +267,32 @@ final class IOSMeetingRecorder {
         lines = []
         startedAt = record.startedAt
         phase = .recording
-        let engine = engine
-        let language = IOSSpeechSettings.languageHint(fields.speechLanguage, forModel: transcriber)
-        let vocabulary = fields.vocabulary ?? []
         consumer = Task { [weak self] in
             var segments: [SpokenSegment] = []
+            var allowsProvider = true
+            var transcribes = true
             for await chunk in stream {
+                guard transcribes else { continue }
                 do throws(SpeechError) {
-                    let heard = try await engine.transcribeChunk(
-                        chunk.samples, startMs: chunk.startMs, model: transcriber, language: language,
-                        vocabulary: vocabulary
-                    )
-                    segments += heard
-                    self?.show(heard)
+                    let spoken = try await transcriber.transcribe(
+                        chunk.samples, meetingStart: chunk.startMs, allowsProvider: allowsProvider
+                    ) {
+                        allowsProvider = false
+                        self?.transcriptionNotice = IOSSpeechTranscriber.fallbackNotice
+                    }
+                    segments += spoken.segments
+                    self?.show(spoken.segments)
                 } catch {
-                    clipStoreLog.error("The speech engine could not write a stretch of a meeting down.")
+                    if Task.isCancelled { break }
+                    if error == .providerFailed {
+                        self?.transcriptionNotice = error.message
+                        self?.message = error.message
+                        transcribes = false
+                        continue
+                    }
+                    if error != .tooShort {
+                        clipStoreLog.error("The speech engine could not write a stretch of a meeting down.")
+                    }
                 }
             }
             return segments
@@ -401,6 +413,7 @@ final class IOSMeetingRecorder {
         phase = .writing
         listeningProblem = nil
         stopListening()
+        consumer.cancel()
         sink.finish()
         _ = await consumer.value
         _ = await engine.endMeeting()

@@ -322,8 +322,7 @@ struct HistoryView: View {
                     history: store,
                     query: appliedQuery,
                     filesStayLocal: settings.syncRoute != .yourServer,
-                    typingRuntime: syncRuntime,
-            announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) },
+                    announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) },
                     editor: $editor
                 )
             } else {

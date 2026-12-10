@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+#if os(macOS)
 import CFNetwork
+#endif
 import Foundation
 
 struct SpeechProvider: Sendable {
@@ -12,7 +14,9 @@ struct SpeechProvider: Sendable {
     private static let timeout: TimeInterval = 90
 
     let base: URL
+    #if os(macOS)
     let isLoopback: Bool
+    #endif
     let key: String?
     let model: String
 
@@ -78,6 +82,7 @@ struct SpeechProvider: Sendable {
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
+        #if os(macOS)
         if isLoopback {
             configuration.connectionProxyDictionary = [
                 kCFNetworkProxiesHTTPEnable as String: false,
@@ -87,6 +92,7 @@ struct SpeechProvider: Sendable {
                 kCFNetworkProxiesProxyAutoDiscoveryEnable as String: false
             ]
         }
+        #endif
         let session = URLSession(configuration: configuration, delegate: RefuseRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)

@@ -49,7 +49,7 @@
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Yank reads your calendar to name a meeting you record after the event that is on now.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Yank listens while you dictate or record a meeting. Speech is turned into text on this iPhone.</string>
+	<string>Yank uses the microphone for dictation, meetings and voice memos. If you turn on provider transcription, Yank sends the audio to the provider you configured.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
