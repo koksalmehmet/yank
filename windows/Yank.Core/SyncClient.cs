@@ -583,14 +583,21 @@ public sealed partial class SyncClient : IDisposable
     {
         var json = "{\"length\":" + sealedLength.ToString(CultureInfo.InvariantCulture) + "}";
         using var response = await Send(HttpMethod.Post, UploadPath(idHex), Json(json), true, cancellationToken).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.Conflict)
-        {
-            throw new SyncException((int)HttpStatusCode.Conflict, "exists", "Your server already holds a different file with this id.");
-        }
-
         var body = await Expect(response, HttpStatusCode.OK, cancellationToken).ConfigureAwait(false);
         var progress = JsonSerializer.Deserialize<UploadDto>(body, JsonOptions) ?? throw new SyncException(200, "bad-request", "The upload answer was empty.");
         return CheckedProgress(progress, sealedLength);
+    }
+
+    /// <summary>Drops a pending upload so its declared length stops counting toward the account's quota.</summary>
+    public async Task CancelUpload(string idHex, CancellationToken cancellationToken)
+    {
+        using var response = await Send(HttpMethod.Delete, UploadPath(idHex), null, true, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.NotFound)
+        {
+            return;
+        }
+
+        await Throw(response, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<UploadProgress> SendPieces(string idHex, long offset, Func<long, Stream> openSealedFrom, long sealedLength, CancellationToken cancellationToken)

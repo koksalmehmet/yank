@@ -226,7 +226,7 @@ internal sealed partial class Host
             AfterLocalChange();
             if (ChosenAgent is not null)
             {
-                SummariseSaved(record.Id);
+                _ = WriteMeetingNotesQuietlyAsync(record.Id);
             }
         }
         catch (Exception ex) when (ex is SpeechException or IOException or InvalidOperationException)
@@ -408,25 +408,70 @@ internal sealed partial class Host
     private void WriteMeetingNotes(string id, string title, string transcript, long meetingMs, AgentTool? choice = null) =>
         StartAgent("Summarise “" + ShortTitle(title) + "”", async (tool, command, token) =>
         {
-            var chunks = Chunks(transcript);
-            var material = transcript;
-            if (chunks.Count > 1)
-            {
-                var parts = new List<string>(chunks.Count);
-                foreach (var chunk in chunks)
-                {
-                    var answer = await AgentProvider.AskAsync(tool, command, SummaryRequest(title, chunk, whole: false), token).ConfigureAwait(false);
-                    parts.Add(AgentCard.Parse(answer).PlainText);
-                }
-
-                material = string.Join("\n\n", parts);
-            }
-
-            var reply = await AgentProvider.AskAsync(tool, command, NotesReply.Instructions(meetingMs) + "\nTitle: " + title + "\n" + Fenced(material), token).ConfigureAwait(false);
-            var notes = NotesReply.Parse(AgentCard.Parse(reply).PlainText, meetingMs);
+            var notes = await AskMeetingNotesAsync(tool, command, title, transcript, meetingMs, token).ConfigureAwait(false);
             _queue.TryEnqueue(() => KeepMeetingNotes(id, notes));
             return notes.Summary;
         }, choice);
+
+    /// <summary>Writes the notes of a meeting that has just ended without opening the panel, and says so quietly when they are ready.</summary>
+    private async Task WriteMeetingNotesQuietlyAsync(string id)
+    {
+        try
+        {
+            if (ChosenAgent is not { } tool || SavedItems.Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindMeeting } record)
+            {
+                return;
+            }
+
+            var transcript = string.Join("\n\n", await TranscriptLinesAsync(record).ConfigureAwait(true));
+            if (transcript.Trim().Length == 0)
+            {
+                return;
+            }
+
+            var meetingMs = record.StartedAt ?? record.CreatedAt;
+            var command = await Task.Run(() => AgentLocator.Find(Database, tool)).ConfigureAwait(true);
+            if (command is null)
+            {
+                ShowHud(tool.Title + " was not found on this PC.", undo: false);
+                return;
+            }
+
+            var notes = await Task.Run(() => AskMeetingNotesAsync(tool, command, record.DisplayName, transcript, meetingMs, CancellationToken.None)).ConfigureAwait(true);
+            if (Quitting)
+            {
+                return;
+            }
+
+            KeepMeetingNotes(id, notes);
+            ShowHud("Notes for “" + ShortTitle(record.DisplayName) + "” are ready.", undo: false);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Meeting notes", ex);
+            ShowHud("Yank could not write the meeting notes.", undo: false);
+        }
+    }
+
+    private async Task<WrittenNotes> AskMeetingNotesAsync(AgentTool tool, AgentCommand command, string title, string transcript, long meetingMs, CancellationToken token)
+    {
+        var chunks = Chunks(transcript);
+        var material = transcript;
+        if (chunks.Count > 1)
+        {
+            var parts = new List<string>(chunks.Count);
+            foreach (var chunk in chunks)
+            {
+                var answer = await AgentProvider.AskAsync(tool, command, SummaryRequest(title, chunk, whole: false), token).ConfigureAwait(false);
+                parts.Add(AgentCard.Parse(answer).PlainText);
+            }
+
+            material = string.Join("\n\n", parts);
+        }
+
+        var reply = await AgentProvider.AskAsync(tool, command, NotesReply.Instructions(meetingMs) + "\nTitle: " + title + "\n" + Fenced(material), token).ConfigureAwait(false);
+        return NotesReply.Parse(AgentCard.Parse(reply).PlainText, meetingMs);
+    }
 
     private void KeepMeetingNotes(string id, WrittenNotes notes)
     {

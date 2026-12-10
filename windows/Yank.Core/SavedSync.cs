@@ -169,6 +169,7 @@ public sealed partial class SyncEngine
             }
 
             var removed = UnreferencedFileIds(agreed.Values.Select(static d => d.IdHex).Concat(uploaded), target);
+            await CancelAbandonedUploadsAsync(staged.Values.Select(static d => d.IdHex).Where(fileId => !uploaded.Contains(fileId)), target, cancellationToken).ConfigureAwait(false);
             var envelopeBytes = new SyncRecordEnvelope(record.ToEnvelopeItem(), target).Encode();
             var digest = SyncCrypto.Hex(SyncCrypto.Sha256(envelopeBytes));
             var uploadedJson = CanonicalJson.Serialize(record.ToEnvelopeItem());
@@ -207,8 +208,11 @@ public sealed partial class SyncEngine
                         info.ResumableUpload,
                         cancellationToken).ConfigureAwait(false);
                 }
-                catch (SyncException ex) when (ex.Status == 409 && ex.Code == "exists")
+                catch (SyncException ex) when (ex.Status == 409)
                 {
+                    var rest = target.Where(pair => pair.Value.IdHex != descriptor.IdHex).ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
+                    SavePending(SavedRecord.Collection, id, _database.GetSyncRecordState(_scope, SavedRecord.Collection, id), carried with { Files = rest });
+                    throw new InvalidOperationException("Your server already holds a different file with this id.", ex);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -255,6 +259,21 @@ public sealed partial class SyncEngine
         }
 
         throw new InvalidOperationException("Sync conflicted too many times.");
+    }
+
+    private async Task CancelAbandonedUploadsAsync(IEnumerable<string> pendingIds, IReadOnlyDictionary<string, SyncFileDescriptor> kept, CancellationToken cancellationToken)
+    {
+        foreach (var fileId in UnreferencedFileIds(pendingIds, kept))
+        {
+            try
+            {
+                await _client.CancelUpload(fileId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _onError?.Invoke("FileCleanup", ex);
+            }
+        }
     }
 
     private void CommitSavedUpload(string id, string uploadedJson, ulong position, string digest, IReadOnlyDictionary<string, SyncFileDescriptor> files, IEnumerable<string> removedFileIds)

@@ -235,7 +235,7 @@ internal sealed class PanelWindow
         CloseSheet();
         ClosePreview();
         CloseReader();
-        _page.Close(explicitly: false);
+        _page.Close();
         _query.Text = "";
         _actions.Hide();
         UpdateBanner();
@@ -266,7 +266,7 @@ internal sealed class PanelWindow
         }
 
         _open = false;
-        _page.Close(explicitly: false);
+        _page.Close();
         _saving = null;
         _results.Clear();
         _actions.Hide();
@@ -290,7 +290,7 @@ internal sealed class PanelWindow
         }
     }
 
-    public void BeginSave(Entry entry)
+    public void BeginRename(Entry entry)
     {
         _saving = entry;
         _sheetName.Text = entry.Title;
@@ -367,9 +367,9 @@ internal sealed class PanelWindow
 
         if (_page.IsOpen)
         {
-            args.Handled = true;
             if (key == VirtualKey.Escape)
             {
+                args.Handled = true;
                 ClosePage();
             }
 
@@ -489,7 +489,7 @@ internal sealed class PanelWindow
             return;
         }
 
-        _actions.Show(anchor, _host.Actions(entry, () => BeginSave(entry)));
+        _actions.Show(anchor, _host.Actions(entry, () => BeginRename(entry)));
     }
 
     private void Invoke(bool reveal, bool plain)
@@ -573,7 +573,7 @@ internal sealed class PanelWindow
 
     private void ClosePage()
     {
-        if (!_page.Close(explicitly: true))
+        if (!_page.Close())
         {
             return;
         }

@@ -54,8 +54,18 @@ public sealed class SealedFileStream : Stream
         }
     }
 
-    public static SealedFileStream At(Stream source, long plainLength, byte[] fileId, byte[] fileKey, long sealedOffset) =>
-        new(source, plainLength, fileId, fileKey, sealedOffset == 0 ? 0 : (sealedOffset - 1) / SyncCrypto.SealedChunkSize);
+    public static SealedFileStream At(Stream source, long plainLength, byte[] fileId, byte[] fileKey, long sealedOffset)
+    {
+        try
+        {
+            return new SealedFileStream(source, plainLength, fileId, fileKey, sealedOffset == 0 ? 0 : (sealedOffset - 1) / SyncCrypto.SealedChunkSize);
+        }
+        catch
+        {
+            source.Dispose();
+            throw;
+        }
+    }
 
     /// <summary>The length of the sealed file, which the upload names before it starts.</summary>
     public long SealedLength => SyncCrypto.FileSealedSize(_plainLength);

@@ -75,7 +75,7 @@ internal static class Mark
             BitmapPixelFormat.Bgra8,
             BitmapAlphaMode.Straight,
             new BitmapTransform(),
-            ExifOrientationMode.IgnoreExif,
+            ExifOrientationMode.IgnoreExifOrientation,
             ColorManagementMode.DoNotColorManage);
         var bgra = data.DetachPixelData();
         var alpha = new byte[size * size];
