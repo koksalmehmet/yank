@@ -19,6 +19,7 @@ mod library_ai;
 mod meeting;
 mod link_clean;
 mod portal;
+mod provider;
 mod read_aloud;
 mod readable;
 mod source_watch;

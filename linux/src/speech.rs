@@ -5,12 +5,13 @@
 //! publisher with a checked hash, and turning 16 kHz audio into text on this computer.
 
 use crate::config::{data_dir, ensure_private_dir};
+use crate::provider::{self, Provider};
 use crate::sync::fields::VocabularyEntry;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use transcribe_cpp::{Feature, Model, ParakeetVocabularyOptions, RunExtension, RunOptions, VadOptions};
@@ -472,6 +473,38 @@ pub struct Request<'a> {
     /// A language tag, or `None` to let the engine pick.
     pub language: Option<&'a str>,
     pub vocabulary: &'a [VocabularyEntry],
+    pub provider: Option<&'a Provider>,
+}
+
+pub struct Heard {
+    pub text: String,
+    pub fell_back: bool,
+}
+
+static FALLBACK_TOLD: AtomicBool = AtomicBool::new(false);
+
+pub fn take_fallback_notice() -> bool {
+    !FALLBACK_TOLD.swap(true, Ordering::SeqCst)
+}
+
+pub fn transcribe_preferring_provider(request: &Request, pcm: &[f32]) -> Result<Heard, String> {
+    let Some(provider) = request.provider else {
+        return transcribe(request, pcm).map(|text| Heard { text, fell_back: false });
+    };
+    if pcm.len() < MIN_SAMPLES {
+        return Ok(Heard { text: String::new(), fell_back: false });
+    }
+    match provider::transcribe(provider, request.language, request.vocabulary, pcm) {
+        Ok(text) => {
+            FALLBACK_TOLD.store(false, Ordering::SeqCst);
+            Ok(Heard { text, fell_back: false })
+        }
+        Err(message) if request.model.file.is_downloaded() => {
+            eprintln!("yank: {message}; using the speech engine on this computer");
+            transcribe(request, pcm).map(|text| Heard { text, fell_back: true })
+        }
+        Err(message) => Err(message),
+    }
 }
 
 struct Loaded {

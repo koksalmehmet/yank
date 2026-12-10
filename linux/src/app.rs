@@ -3360,6 +3360,7 @@ pub fn run_application() -> glib::ExitCode {
         ctx.install_meeting_actions();
         ctx.quit_when_told_to_stop();
         ctx.follow_focus_for_typing();
+        ctx.load_provider_key();
         ctx.start_meeting_services();
         ctx.start_digest();
         ctx.finalize_clip_deletions();

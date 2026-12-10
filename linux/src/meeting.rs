@@ -6,6 +6,7 @@
 
 use crate::audio::{self, Recording, SAMPLE_RATE, Source, WavWriter};
 use crate::config::{data_dir, ensure_private_dir};
+use crate::provider::Provider;
 use crate::speech;
 use crate::sync::fields::VocabularyEntry;
 use gtk4::glib;
@@ -154,6 +155,7 @@ pub struct Transcribing {
     pub model: &'static speech::SpeechModel,
     pub language: Option<String>,
     pub vocabulary: Vec<VocabularyEntry>,
+    pub provider: Option<Provider>,
 }
 
 struct Channel {
@@ -360,9 +362,14 @@ fn transcribe_while_recording(
                     model: transcribing.model,
                     language: transcribing.language.as_deref(),
                     vocabulary: &transcribing.vocabulary,
+                    provider: transcribing.provider.as_ref(),
                 };
-                match speech::transcribe(&request, &samples) {
-                    Ok(text) if !text.is_empty() => {
+                match speech::transcribe_preferring_provider(&request, &samples) {
+                    Ok(heard) if !heard.text.is_empty() => {
+                        if heard.fell_back && speech::take_fallback_notice() {
+                            eprintln!("yank: the provider could not be used for this meeting; this computer's speech model wrote the text");
+                        }
+                        let text = heard.text;
                         let start_ms = start as i64 / SAMPLES_PER_MILLI;
                         lock(live).push(Line {
                             speaker: speaker.to_string(),

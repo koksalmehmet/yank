@@ -6,6 +6,7 @@
 
 use crate::app::AppContext;
 use crate::audio;
+use crate::provider::{self, DEFAULT_SPEECH_MODEL};
 use crate::speech::{self, LANGUAGES, ModelFile};
 use crate::sync::fields::{AUTO_LANGUAGE, REPLACEMENTS, SPEECH_LANGUAGE, SPEECH_MODEL, VOCABULARY, VocabularyEntry, WordReplacement};
 use crate::ui::SettingsDialogExt;
@@ -26,11 +27,17 @@ const EDITOR_HEIGHT: i32 = 320;
 const EDITOR_MARGIN: i32 = 12;
 const PROGRESS_POLL_MILLIS: u64 = 300;
 const AUTOMATIC: &str = "Automatic";
+const ADDRESS_REJECTED: &str = "Use an https address, or http for this computer";
+const KEY_REJECTED: &str = "Enter a key without spaces or line breaks";
+const SAVED: &str = "Saved";
+const KEY_TITLE: &str = "Key";
+const KEY_SAVED_TITLE: &str = "Key (saved)";
 const NEEDS_RECORDER: &str = "Recording needs parec, from the pulseaudio-utils package";
 
 /// The Voice settings, as the last groups of the General page: settings keep four pages on every platform.
 pub fn add_speech_groups(page: &adw::PreferencesPage, ctx: &AppContext, dialog: &adw::Dialog) {
     page.add(&model_group(ctx, dialog));
+    page.add(&provider_group(ctx, dialog));
     page.add(&words_group(ctx, dialog));
     page.add(&meetings_group(ctx, dialog));
     page.add(&phones_group(ctx));
@@ -182,6 +189,118 @@ pub fn download_row(
         });
     }
     (row, refresh)
+}
+
+fn provider_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Speech provider").build();
+    let (on, address, model) = {
+        let settings = ctx.settings.borrow();
+        (
+            settings.speech_provider_on,
+            settings.speech_provider_address.clone(),
+            settings.speech_provider_model.clone(),
+        )
+    };
+    let switch = adw::SwitchRow::builder()
+        .title("Use my provider for speech")
+        .subtitle(
+            "Dictation and meetings send their audio to your own service. If it fails, this computer's speech model is used when it is downloaded.",
+        )
+        .active(on)
+        .build();
+    group.add(&switch);
+
+    let address_row = adw::EntryRow::builder()
+        .title("Address")
+        .text(&address)
+        .show_apply_button(true)
+        .visible(on)
+        .build();
+    {
+        let ctx = ctx.clone();
+        let dialog = dialog.downgrade();
+        address_row.connect_apply(move |row| {
+            let text = row.text().trim().to_string();
+            let toast = if !text.is_empty() && !provider::is_valid_address(&text) {
+                ADDRESS_REJECTED
+            } else {
+                ctx.update_settings(|settings| settings.speech_provider_address = text);
+                SAVED
+            };
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.add_toast(adw::Toast::new(toast));
+            }
+        });
+    }
+    group.add(&address_row);
+
+    let model_row = adw::EntryRow::builder()
+        .title("Speech model")
+        .text(&model)
+        .show_apply_button(true)
+        .visible(on)
+        .build();
+    {
+        let ctx = ctx.clone();
+        let dialog = dialog.downgrade();
+        model_row.connect_apply(move |row| {
+            let text = row.text().trim().to_string();
+            let chosen = if text.is_empty() { DEFAULT_SPEECH_MODEL.to_string() } else { text };
+            if row.text().as_str() != chosen {
+                row.set_text(&chosen);
+            }
+            ctx.update_settings(|settings| settings.speech_provider_model = chosen);
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.add_toast(adw::Toast::new(SAVED));
+            }
+        });
+    }
+    group.add(&model_row);
+
+    let key_row = adw::PasswordEntryRow::new();
+    key_row.set_title(if provider::has_key() { KEY_SAVED_TITLE } else { KEY_TITLE });
+    key_row.set_show_apply_button(true);
+    key_row.set_visible(on);
+    {
+        let ctx = ctx.clone();
+        let dialog = dialog.downgrade();
+        key_row.connect_apply(move |row| {
+            let key = row.text().trim().to_string();
+            if !provider::is_valid_key(&key) {
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.add_toast(adw::Toast::new(KEY_REJECTED));
+                }
+                return;
+            }
+            row.set_text("");
+            let weak_row = row.downgrade();
+            let dialog = dialog.clone();
+            ctx.save_provider_key(key, move |warning| {
+                if let Some(row) = weak_row.upgrade() {
+                    row.set_title(if provider::has_key() { KEY_SAVED_TITLE } else { KEY_TITLE });
+                }
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.add_toast(adw::Toast::new(warning.unwrap_or(SAVED)));
+                }
+            });
+        });
+    }
+    group.add(&key_row);
+
+    {
+        let ctx = ctx.clone();
+        let address_row = address_row.clone();
+        let model_row = model_row.clone();
+        let key_row = key_row.clone();
+        switch.connect_active_notify(move |row| {
+            let on = row.is_active();
+            ctx.update_settings(|settings| settings.speech_provider_on = on);
+            address_row.set_visible(on);
+            model_row.set_visible(on);
+            key_row.set_visible(on);
+        });
+    }
+    group
 }
 
 fn meetings_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesGroup {

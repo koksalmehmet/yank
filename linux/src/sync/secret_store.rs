@@ -16,6 +16,7 @@ const SECRET_KIND_PENDING_CHAIN: &str = "sync-pending-chain";
 const SECRET_KIND_UNSAVED_RECOVERY: &str = "sync-unsaved-recovery";
 const SECRET_KIND_GRANT: &str = "sync-grant";
 const SECRET_KIND_HEADERS: &str = "sync-headers";
+const SECRET_KIND_PROVIDER_KEY: &str = "speech-provider-key";
 const SECRET_LABEL: &str = "Yank Sync Account Seed";
 const DEVICE_KEY_LABEL: &str = "Yank Sync Device Key";
 const WRAP_SECRET_LABEL: &str = "Yank Sync Device Wrap Secret";
@@ -23,6 +24,7 @@ const PENDING_CHAIN_LABEL: &str = "Yank Sync Pending Key Chain";
 const UNSAVED_RECOVERY_LABEL: &str = "Yank Sync Unsaved Recovery Key";
 const GRANT_LABEL: &str = "Yank Sync Grant";
 const HEADERS_LABEL: &str = "Yank Sync Headers";
+const PROVIDER_KEY_LABEL: &str = "Yank Speech Provider Key";
 
 pub const MAX_CUSTOM_HEADERS: usize = 8;
 pub const MAX_HEADER_VALUE_BYTES: usize = 4096;
@@ -424,6 +426,53 @@ pub async fn delete_unsaved_recovery(server_address: &str) -> Result<(), SecretS
         .delete(&unsaved_recovery_attributes(server_address))
         .await
         .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+pub async fn store_provider_key(key: &str) -> Result<(), SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .create_item(PROVIDER_KEY_LABEL, &provider_key_attributes(), key.as_bytes(), true)
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+pub async fn load_provider_key() -> Result<Option<String>, SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let items = keyring
+        .search_items(&provider_key_attributes())
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let Some(item) = items.into_iter().next() else {
+        return Ok(None);
+    };
+    let secret = item
+        .secret()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    String::from_utf8(secret.as_bytes().to_vec())
+        .map(Some)
+        .map_err(|_| SecretStoreError::Backend("the saved provider key is not text".to_string()))
+}
+
+pub async fn delete_provider_key() -> Result<(), SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .delete(&provider_key_attributes())
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+fn provider_key_attributes() -> HashMap<&'static str, &'static str> {
+    HashMap::from([
+        ("application", SECRET_APP_ATTR),
+        ("kind", SECRET_KIND_PROVIDER_KEY),
+    ])
 }
 
 /// True when the keyring cannot keep this server's secrets, so they last only until the app closes.

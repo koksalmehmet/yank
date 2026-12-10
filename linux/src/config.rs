@@ -171,6 +171,9 @@ pub struct Settings {
     pub phones_may_type: bool,
     /// What the RemoteDesktop portal gave for typing, so that it does not ask again.
     pub typing_restore_token: String,
+    pub speech_provider_on: bool,
+    pub speech_provider_address: String,
+    pub speech_provider_model: String,
     /// The day, as year-month-day, the digest last came, so that it comes once a day. Never synced.
     pub last_digest_day: String,
     /// The latest "come back to this" step the daily digest showed for each saved item, by its id, and the day.
@@ -229,6 +232,9 @@ impl Default for Settings {
             hand_off_folder: String::new(),
             phones_may_type: false,
             typing_restore_token: String::new(),
+            speech_provider_on: false,
+            speech_provider_address: String::new(),
+            speech_provider_model: crate::provider::DEFAULT_SPEECH_MODEL.to_string(),
             last_digest_day: String::new(),
             resurfaced_shown: std::collections::BTreeMap::new(),
             persist_blocked: false,

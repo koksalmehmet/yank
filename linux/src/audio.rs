@@ -116,6 +116,39 @@ impl Recording {
     }
 }
 
+fn pcm16(samples: &[f32]) -> Vec<u8> {
+    samples
+        .iter()
+        .flat_map(|sample| ((sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16).to_le_bytes())
+        .collect()
+}
+
+fn wav_header(data_bytes: u32) -> Vec<u8> {
+    let byte_rate = SAMPLE_RATE * u32::from(WAV_CHANNELS) * u32::from(WAV_BITS) / 8;
+    let block_align = WAV_CHANNELS * WAV_BITS / 8;
+    let mut header = Vec::with_capacity(WAV_HEADER_BYTES as usize);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&(WAV_HEADER_BYTES - 8 + data_bytes).to_le_bytes());
+    header.extend_from_slice(b"WAVEfmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&WAV_PCM_FORMAT.to_le_bytes());
+    header.extend_from_slice(&WAV_CHANNELS.to_le_bytes());
+    header.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    header.extend_from_slice(&byte_rate.to_le_bytes());
+    header.extend_from_slice(&block_align.to_le_bytes());
+    header.extend_from_slice(&WAV_BITS.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&data_bytes.to_le_bytes());
+    header
+}
+
+pub fn wav_bytes(samples: &[f32]) -> Vec<u8> {
+    let data = pcm16(samples);
+    let mut file = wav_header(u32::try_from(data.len()).unwrap_or(u32::MAX));
+    file.extend_from_slice(&data);
+    file
+}
+
 /// Writes samples to a 16-bit WAV file, so that a recording stays on this computer in a form any player opens.
 pub struct WavWriter {
     file: File,
@@ -130,10 +163,7 @@ impl WavWriter {
     }
 
     pub fn write(&mut self, samples: &[f32]) -> std::io::Result<()> {
-        let bytes: Vec<u8> = samples
-            .iter()
-            .flat_map(|sample| ((sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16).to_le_bytes())
-            .collect();
+        let bytes = pcm16(samples);
         self.file.write_all(&bytes)?;
         self.data_bytes = self.data_bytes.saturating_add(bytes.len() as u32);
         Ok(())
@@ -141,22 +171,8 @@ impl WavWriter {
 
     /// Writes the header, now that the length is known.
     pub fn finish(mut self) -> std::io::Result<()> {
-        let byte_rate = SAMPLE_RATE * u32::from(WAV_CHANNELS) * u32::from(WAV_BITS) / 8;
-        let block_align = WAV_CHANNELS * WAV_BITS / 8;
         self.file.seek(SeekFrom::Start(0))?;
-        let mut header = Vec::with_capacity(WAV_HEADER_BYTES as usize);
-        header.extend_from_slice(b"RIFF");
-        header.extend_from_slice(&(WAV_HEADER_BYTES - 8 + self.data_bytes).to_le_bytes());
-        header.extend_from_slice(b"WAVEfmt ");
-        header.extend_from_slice(&16u32.to_le_bytes());
-        header.extend_from_slice(&WAV_PCM_FORMAT.to_le_bytes());
-        header.extend_from_slice(&WAV_CHANNELS.to_le_bytes());
-        header.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-        header.extend_from_slice(&byte_rate.to_le_bytes());
-        header.extend_from_slice(&block_align.to_le_bytes());
-        header.extend_from_slice(&WAV_BITS.to_le_bytes());
-        header.extend_from_slice(b"data");
-        header.extend_from_slice(&self.data_bytes.to_le_bytes());
+        let header = wav_header(self.data_bytes);
         self.file.write_all(&header)?;
         self.file.flush()
     }

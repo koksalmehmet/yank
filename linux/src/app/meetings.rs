@@ -115,7 +115,7 @@ impl AppContext {
     }
 
     fn can_record_meeting(&self) -> bool {
-        audio::is_available() && self.speech_model().file.is_downloaded()
+        audio::is_available() && (self.speech_provider().is_some() || self.speech_model().file.is_downloaded())
     }
 
     fn speech_model(&self) -> &'static speech::SpeechModel {
@@ -161,7 +161,8 @@ impl AppContext {
         }
         let fields = self.storage.borrow().synced_fields();
         let model = speech::model_by_id(fields.speech_model().as_deref());
-        if !model.file.is_downloaded() {
+        let provider = self.speech_provider();
+        if provider.is_none() && !model.file.is_downloaded() {
             self.offer_model_download();
             return;
         }
@@ -170,6 +171,7 @@ impl AppContext {
             model,
             language: fields.speech_language(),
             vocabulary: fields.vocabulary(),
+            provider,
         };
         let session = match Session::start(&id, transcribing) {
             Ok(session) => session,

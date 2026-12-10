@@ -7,6 +7,7 @@
 use super::*;
 use crate::atspi;
 use crate::lan;
+use crate::provider::{self, Provider};
 use crate::audio::{self, Recording, Source};
 use crate::source_watch::ResolvedFocus;
 use crate::speech::{self, ModelFile};
@@ -35,6 +36,8 @@ const DOWNLOAD_RESPONSE: &str = "download";
 const CANCEL_RESPONSE: &str = "cancel";
 const DOWNLOADING_MODEL: &str = "Downloading the speech model…";
 const MODEL_READY: &str = "The speech model is ready";
+const PROVIDER_FELL_BACK: &str = "Your provider could not be used, so this computer's speech model wrote the text";
+const KEYRING_UNAVAILABLE: &str = "The keyring is not available, so the key is kept only until Yank closes";
 const NO_DICTATION_YET: &str = "There is no dictation to paste yet";
 /// A dictation pasted from its key waits for the keys to come up before it is typed, so that they do not mix.
 const KEY_RELEASE_TYPE_DELAY_MS: u64 = 350;
@@ -67,13 +70,17 @@ impl AppContext {
     /// Whether holding the Yank key can mean "talk": a model is here and recording works.
     fn dictation_ready(&self) -> bool {
         let model = speech::model_by_id(self.storage.borrow().synced_fields().speech_model().as_deref());
-        audio::is_available() && model.file.is_downloaded()
+        audio::is_available() && (self.speech_provider().is_some() || model.file.is_downloaded())
+    }
+
+    pub(super) fn speech_provider(&self) -> Option<Provider> {
+        provider::configured(&self.settings.borrow())
     }
 
     /// Whether recording works but the speech model is not on this computer yet.
     fn model_missing(&self) -> bool {
         let model = speech::model_by_id(self.storage.borrow().synced_fields().speech_model().as_deref());
-        audio::is_available() && !model.file.is_downloaded()
+        audio::is_available() && self.speech_provider().is_none() && !model.file.is_downloaded()
     }
 
     /// Asks whether to fetch the speech model, with its size, and fetches it when the person agrees.
@@ -263,6 +270,7 @@ impl AppContext {
         let vocabulary = fields.vocabulary();
         let replacements = fields.replacements();
         let style = style_for(&fields.app_styles(), &focus);
+        let provider = self.speech_provider();
         let ctx = self.clone();
         self.run_background(
             async move {
@@ -271,9 +279,13 @@ impl AppContext {
                         model,
                         language: language.as_deref(),
                         vocabulary: &vocabulary,
+                        provider: provider.as_ref(),
                     };
-                    let heard = speech::transcribe(&request, &pcm)?;
-                    Ok::<String, String>(speech_text::replace(&speech_text::clean(&heard, style, english), &replacements))
+                    let heard = speech::transcribe_preferring_provider(&request, &pcm)?;
+                    Ok::<(String, bool), String>((
+                        speech_text::replace(&speech_text::clean(&heard.text, style, english), &replacements),
+                        heard.fell_back,
+                    ))
                 })
                 .await
                 .unwrap_or_else(|err| {
@@ -282,8 +294,13 @@ impl AppContext {
                 })
             },
             move |outcome| match outcome {
-                Ok(text) if text.is_empty() => ctx.tell(NOTHING_HEARD),
-                Ok(text) => ctx.keep_and_type(text),
+                Ok((text, _)) if text.is_empty() => ctx.tell(NOTHING_HEARD),
+                Ok((text, fell_back)) => {
+                    if fell_back && speech::take_fallback_notice() {
+                        ctx.tell(PROVIDER_FELL_BACK);
+                    }
+                    ctx.keep_and_type(text);
+                }
                 Err(message) => ctx.tell(&message),
             },
         );
@@ -454,6 +471,30 @@ impl AppContext {
         }
     }
 
+    pub(super) fn load_provider_key(&self) {
+        self.run_background(provider_key_loaded(), |key| provider::set_key(key));
+    }
+
+    pub fn save_provider_key<F: FnOnce(Option<&'static str>) + 'static>(&self, key: String, on_done: F) {
+        let key = (!key.is_empty()).then_some(key);
+        provider::set_key(key.clone());
+        self.run_background(
+            async move {
+                match key {
+                    Some(key) => secret_store::store_provider_key(&key).await,
+                    None => secret_store::delete_provider_key().await,
+                }
+            },
+            move |outcome| match outcome {
+                Ok(()) => on_done(None),
+                Err(err) => {
+                    eprintln!("yank: could not keep the provider key: {err}");
+                    on_done(Some(KEYRING_UNAVAILABLE));
+                }
+            },
+        );
+    }
+
     /// Fetches a speech model, or the one that tells speakers apart. `progress` counts the bytes so far.
     pub fn download_speech_file<F: FnOnce(Result<(), String>) + 'static>(
         &self,
@@ -462,6 +503,16 @@ impl AppContext {
         on_done: F,
     ) {
         self.run_background(speech::download_model(file, progress), on_done);
+    }
+}
+
+async fn provider_key_loaded() -> Option<String> {
+    match secret_store::load_provider_key().await {
+        Ok(key) => key,
+        Err(err) => {
+            eprintln!("yank: could not read the provider key: {err}");
+            None
+        }
     }
 }
 
