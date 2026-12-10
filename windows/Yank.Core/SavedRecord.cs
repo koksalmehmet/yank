@@ -321,6 +321,9 @@ public sealed class SavedRecord
 
     public SavedRecord WithAudio(long nowMs) => With(HasAudioKey, JsonValue.Create(true), nowMs);
 
+    public SavedRecord WithTranscript(string transcript, long nowMs) =>
+        With(TranscriptKey, JsonValue.Create(TextLimits.CutToBytes(transcript, MaxTranscriptBytes)), nowMs);
+
     public SavedRecord WithKept(bool kept, long nowMs) => With(KeptKey, JsonValue.Create(kept), nowMs);
 
     public SavedRecord WithReadIndex(int index, long nowMs) => With(ReadIndexKey, JsonValue.Create(Math.Max(index, 0)), nowMs);
@@ -422,6 +425,19 @@ public sealed class SavedRecord
         item["sha256"] = sha256;
         item["origin"] = origin;
         item[KeptKey] = MakeField(JsonValue.Create(kept), nowMs);
+        return new SavedRecord(id, item);
+    }
+
+    public static SavedRecord Voice(string id, string name, long durationMs, string mime, string? transcript, long nowMs, string? group = null, string? deviceOrigin = null, string? deviceName = null)
+    {
+        var item = Start(KindVoice, TextLimits.Cut(name, MaxNameCharacters), group, null, nowMs, deviceOrigin, deviceName);
+        item[DurationKey] = Math.Max(durationMs, 0);
+        item[MimeKey] = mime;
+        if (!string.IsNullOrEmpty(transcript))
+        {
+            item[TranscriptKey] = MakeField(JsonValue.Create(TextLimits.CutToBytes(transcript, MaxTranscriptBytes)), nowMs);
+        }
+
         return new SavedRecord(id, item);
     }
 

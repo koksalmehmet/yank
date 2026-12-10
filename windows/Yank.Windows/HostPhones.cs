@@ -20,6 +20,8 @@ internal sealed partial class Host
     private bool? _phonesMayType;
     private Task? _phoneWatch;
     private readonly SemaphoreSlim _phoneTyping = new(1, 1);
+    private readonly Dictionary<string, long> _actedNotices = new(StringComparer.Ordinal);
+    private LanListener? _lan;
 
     /// <summary>Whether phones may type on this computer. Not synced.</summary>
     public bool PhonesMayType => _phonesMayType ??= Database.GetSetting(KeyPhonesType) == "1";
@@ -29,7 +31,113 @@ internal sealed partial class Host
         Database.SetSetting(KeyPhonesType, allowed ? "1" : "0");
         _phonesMayType = allowed;
         WatchForPhones();
+        UpdateLan();
         Changed?.Invoke();
+    }
+
+    private void UpdateLan()
+    {
+        if (Quitting || !PhonesMayType || _client is not { } client || _engine is not { } engine)
+        {
+            _lan?.Stop();
+            return;
+        }
+
+        _lan ??= new LanListener(AcceptLanNoticeAsync, Log.Write);
+        _lan.Start(new LanIdentity(client.Keys, engine.DeviceId));
+    }
+
+    private void StopLan() => _lan?.Stop();
+
+    private void EndLan()
+    {
+        _lan?.Dispose();
+        _lan = null;
+    }
+
+    private Task<bool> AcceptLanNoticeAsync(Notice notice)
+    {
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queued = _queue.TryEnqueue(async () =>
+        {
+            try
+            {
+                done.SetResult(await AcceptLanNoticeOnUiAsync(notice));
+            }
+            catch (Exception ex)
+            {
+                Log.Write("PhoneLan", ex);
+                done.SetResult(false);
+            }
+        });
+        if (!queued)
+        {
+            done.SetResult(false);
+        }
+
+        return done.Task;
+    }
+
+    private async Task<bool> AcceptLanNoticeOnUiAsync(Notice notice)
+    {
+        if (_engine is not { } engine)
+        {
+            return false;
+        }
+
+        var now = NowMillis();
+        if (notice.Type != Notice.TypedText || notice.To != SyncCrypto.Hex(engine.DeviceId) || notice.IsExpired(now))
+        {
+            return false;
+        }
+
+        await _phoneTyping.WaitAsync();
+        try
+        {
+            return await TypeNoticeOnceAsync(notice, now);
+        }
+        finally
+        {
+            _phoneTyping.Release();
+        }
+    }
+
+    private async Task<bool> TypeNoticeOnceAsync(Notice notice, long now)
+    {
+        foreach (var stale in _actedNotices.Where(pair => pair.Value <= now).Select(static pair => pair.Key).ToArray())
+        {
+            _actedNotices.Remove(stale);
+        }
+
+        if (_actedNotices.ContainsKey(notice.Id))
+        {
+            return true;
+        }
+
+        if (!PhonesMayType || !notice.IsFreshTypedText(now) || notice.Text is not { Length: > 0 } text)
+        {
+            return false;
+        }
+
+        if (await Task.Run(() => UiAutomation.FocusIsPassword()))
+        {
+            ShowHud("Yank did not type your phone’s text into a password box.", undo: false);
+            return false;
+        }
+
+        _actedNotices[notice.Id] = notice.Expires;
+        try
+        {
+            Native.ReleaseModifiers();
+            Native.TypeText(WithoutControlCharacters(text));
+            return true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            Log.Write("PhoneType", ex);
+            ShowHud("Yank couldn’t type what your phone sent.", undo: false);
+            return false;
+        }
     }
 
     /// <summary>
@@ -107,27 +215,7 @@ internal sealed partial class Host
                     continue;
                 }
 
-                if (!PhonesMayType || !notice.IsFreshTypedText(now) || notice.Text is not { Length: > 0 } text)
-                {
-                    continue;
-                }
-
-                if (await Task.Run(() => UiAutomation.FocusIsPassword()))
-                {
-                    ShowHud("Yank did not type your phone’s text into a password box.", undo: false);
-                    continue;
-                }
-
-                try
-                {
-                    Native.ReleaseModifiers();
-                    Native.TypeText(WithoutControlCharacters(text));
-                }
-                catch (InvalidOperationException ex)
-                {
-                    Log.Write("PhoneType", ex);
-                    ShowHud("Yank couldn’t type what your phone sent.", undo: false);
-                }
+                await TypeNoticeOnceAsync(notice, now);
             }
         }
         finally

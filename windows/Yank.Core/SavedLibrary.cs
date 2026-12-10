@@ -106,6 +106,31 @@ public sealed class SavedLibrary
         return changed;
     }
 
+    public SavedRecord SaveVoice(string name, long durationMs, string mime, string audioPath, string? transcript)
+    {
+        var id = NewId();
+        using (var source = new FileStream(audioPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Files.Add(id, SavedRecord.FileContent, source);
+        }
+
+        var record = SavedRecord.Voice(id, name, durationMs, mime, transcript, NowMillis(), deviceOrigin: _deviceOrigin, deviceName: DeviceName);
+        Put(record);
+        return record;
+    }
+
+    public SavedRecord? SetVoiceTranscript(string id, string transcript)
+    {
+        if (transcript.Trim().Length == 0 || Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindVoice } record)
+        {
+            return null;
+        }
+
+        var changed = record.WithTranscript(transcript, NowMillis());
+        Put(changed);
+        return changed;
+    }
+
     /// <summary>Sets what a meeting's notes say. Returns the changed record, or null when the item is not a live meeting.</summary>
     public SavedRecord? SetMeetingNotes(string id, string summary, IReadOnlyList<string> decisions, IReadOnlyList<SavedTodo> todos)
     {

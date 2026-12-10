@@ -11,7 +11,7 @@ internal sealed record MeetingResult(IReadOnlyList<SpokenSegment> Segments, long
 /// <summary>
 /// One recorded meeting. It listens to the microphone and to what the speakers play, mixes them into the audio file on this computer,
 /// and writes each one's speech down separately a stretch at a time, cutting at pauses: the microphone is "You" and what the speakers
-/// play is "Them", or the people the speaker model tells apart in it. Nothing leaves the computer.
+/// play is "Them", or the people the speaker model tells apart in it. Nothing leaves the computer unless the person turned on their own speech provider.
 /// </summary>
 internal sealed class MeetingSession : IDisposable
 {
@@ -36,10 +36,7 @@ internal sealed class MeetingSession : IDisposable
     private const int RoomSpeakerOffset = 2;
 
     private readonly SpeechEngine _engine;
-    private readonly string _modelId;
-    private readonly string _modelPath;
-    private readonly string? _language;
-    private readonly IReadOnlyList<VocabularyTerm> _vocabulary;
+    private readonly Func<float[], long, bool, Task<IReadOnlyList<SpokenSegment>>> _transcribe;
     private readonly string _audioPath;
     private readonly object _gate = new();
     private readonly List<float> _mic = [];
@@ -72,13 +69,10 @@ internal sealed class MeetingSession : IDisposable
         public long EmittedSamples { get; set; }
     }
 
-    public MeetingSession(SpeechEngine engine, string modelId, string modelPath, string? language, IReadOnlyList<VocabularyTerm> vocabulary, string audioPath)
+    public MeetingSession(SpeechEngine engine, Func<float[], long, bool, Task<IReadOnlyList<SpokenSegment>>> transcribe, string audioPath)
     {
         _engine = engine;
-        _modelId = modelId;
-        _modelPath = modelPath;
-        _language = language;
-        _vocabulary = vocabulary;
+        _transcribe = transcribe;
         _audioPath = audioPath;
     }
 
@@ -384,7 +378,7 @@ internal sealed class MeetingSession : IDisposable
                         continue;
                     }
 
-                    var segments = _engine.TranscribeChunk(pcm, startMs, _modelId, _modelPath, _language, _vocabulary, tellSpeakers: !microphone)
+                    var segments = (await _transcribe(pcm, startMs, !microphone).ConfigureAwait(false))
                         .Select(segment => segment with { Speaker = SpeakerOf(segment, microphone) })
                         .ToArray();
                     lock (_gate)

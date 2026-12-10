@@ -34,6 +34,7 @@ public static class CommandCatalog
         new("digest", "Show daily digest", ["digest", "morning", "overnight", "summary", "today"], ""),
         new("meeting", "Record meeting", ["meeting", "record", "call", "transcript", "minutes", "notes"], ""),
         new("dictate", "Dictate", ["dictate", "voice", "speak", "talk", "microphone", "type"], ""),
+        new("voiceMemo", "Record voice memo", ["voice", "memo", "record", "audio", "microphone", "note", "saved"], ""),
         new("pasteLastDictation", "Paste last dictation", ["paste", "dictate", "dictation", "voice", "again"], "Ctrl+Alt+Shift+D", GlobalKey: true),
         new("translate", "Translate", ["translate", "language"], ""),
         new(KeepAwakeForAgentsId, "Keep awake while an agent runs", ["awake", "sleep", "agent", "claude", "codex", "caffeinate"], "", "While Claude Code runs"),

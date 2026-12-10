@@ -38,7 +38,7 @@ internal sealed partial class Host
     /// <summary>Called when the Yank key goes down. Returns true when dictation took the key, which then decides between tap and hold.</summary>
     private bool BeginHold()
     {
-        if (!SpeechReady)
+        if (!SpeechAvailable)
         {
             return false;
         }
@@ -151,7 +151,7 @@ internal sealed partial class Host
             return;
         }
 
-        if (!SpeechReady)
+        if (!SpeechAvailable)
         {
             ShowSettingsOnVoice();
             return;
@@ -340,13 +340,10 @@ internal sealed partial class Host
     {
         try
         {
-            var model = SpeechModel ?? throw new SpeechException("Add a speech model in Settings to dictate.");
-            var path = SpeechModels.PathOf(model.Id) ?? throw new SpeechException("Add a speech model in Settings to dictate.");
             var language = Synced.SpeechLanguage;
-            var vocabulary = Synced.Vocabulary;
-            var spoken = await Task.Run(() => Engine.Transcribe(pcm, model.Id, path, language == SyncedSettings.AutoLanguage ? null : language, vocabulary));
+            var spoken = await TranscribeDictationAsync(pcm);
             var style = Synced.AppStyles.FirstOrDefault(entry => entry.IsWindows && SameProgram(entry.App, program))?.Style;
-            var text = SpokenCleanup.Clean(spoken.Text, Synced.Replacements, style, SpeaksEnglish(model, language));
+            var text = SpokenCleanup.Clean(spoken.Text, Synced.Replacements, style, SpeaksEnglish(SpeechModel, language));
             if (text.Length == 0)
             {
                 ShowHud("Nothing was said.", undo: false);
@@ -386,7 +383,7 @@ internal sealed partial class Host
         string.Equals(Path.GetFileNameWithoutExtension(style), Path.GetFileNameWithoutExtension(program), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Spoken punctuation and fillers are cleaned only for English, which is what the rules know.</summary>
-    private static bool SpeaksEnglish(SpeechModelEntry model, string language) =>
+    private static bool SpeaksEnglish(SpeechModelEntry? model, string language) =>
         language == SpokenCleanup.EnglishLanguage
-        || (language == SyncedSettings.AutoLanguage && model.Languages is { Count: 1 } only && only[0] == SpokenCleanup.EnglishLanguage);
+        || (language == SyncedSettings.AutoLanguage && model?.Languages is { Count: 1 } only && only[0] == SpokenCleanup.EnglishLanguage);
 }

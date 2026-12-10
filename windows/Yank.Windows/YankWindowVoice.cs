@@ -54,13 +54,103 @@ internal sealed partial class YankWindow
             rows.Add(ToggleRow("Let my phones type here", _host.PhonesMayType, _host.SetPhonesMayType));
         }
 
+        rows.Add(ToggleRow("Use my provider for speech", _host.ProviderSwitchOn, _host.SetUseProviderSpeech));
+
         rows.Add(ToggleRow("Offer to record calls", _host.OfferCalls, _host.SetOfferCalls));
 
         group.Children.Add(Form(rows));
+        if (_host.ProviderSwitchOn)
+        {
+            group.Children.Add(ProviderEditor());
+        }
         group.Children.Add(WordsEditor("Vocabulary", "A term per line. Add the ways it gets misspelled after a colon: Yank: yank, yanc", _host.VocabularyText, _host.SaveVocabulary));
         group.Children.Add(WordsEditor("Replacements", "What was heard, then an arrow, then what to write: dee dee -> DD", _host.ReplacementsText, _host.SaveReplacements));
         group.Children.Add(WordsEditor("Writing styles", "A program per line with formal, casual, concise or verbatim: slack.exe: casual", _host.AppStylesText, _host.SaveAppStyles));
         return group;
+    }
+
+    private UIElement ProviderEditor()
+    {
+        var heading = Widgets.Text("Speech provider", TypeScale.Body, strong: true);
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
+        var hint = Widgets.Text(
+            _host.ProviderConfigured
+                ? "Dictation, meetings and voice memos go to " + _host.ProviderHost + " while the switch above is on."
+                : "Your own OpenAI-compatible service. Until you add its address, speech stays on this PC.",
+            TypeScale.Small,
+            secondary: true);
+        hint.TextWrapping = TextWrapping.Wrap;
+        var address = Field("Provider address");
+        address.Text = _host.ProviderAddress;
+        var model = Field("Speech model name, " + SpeechProvider.DefaultModel + " if empty");
+        model.Text = _host.ProviderModelEntry;
+        var key = new PasswordBox
+        {
+            PlaceholderText = _host.ProviderKeyKept ? "API key kept on this PC" : "API key",
+            FontFamily = Theme.Sans,
+            FontSize = TypeScale.Body,
+            Height = Metrics.ButtonHeight,
+            Background = Theme.Card,
+            BorderBrush = Theme.ControlBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(Radius.Field),
+        };
+        AutomationProperties.SetName(key, "API key");
+        var problem = Widgets.Text("", TypeScale.Small, secondary: true);
+        problem.TextWrapping = TextWrapping.Wrap;
+        problem.Visibility = Visibility.Collapsed;
+        var savedAddress = address.Text;
+        var savedModel = model.Text;
+        void ShowProblem(string? error)
+        {
+            problem.Text = error ?? "";
+            problem.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        bool SaveEdit()
+        {
+            if (address.Text.Trim() == savedAddress.Trim() && model.Text.Trim() == savedModel.Trim() && key.Password.Length == 0)
+            {
+                ShowProblem(null);
+                return true;
+            }
+
+            var error = _host.SaveSpeechProvider(address.Text, model.Text, key.Password);
+            if (error is null)
+            {
+                savedAddress = address.Text;
+                savedModel = model.Text;
+                key.Password = "";
+            }
+
+            ShowProblem(error);
+            return error is null;
+        }
+
+        _pendingEdits.Add(new WordsEdit(SaveEdit, address, problem));
+        foreach (var control in new FrameworkElement[] { address, model, key })
+        {
+            control.GotFocus += (_, _) => _editingWords = true;
+            control.LostFocus += (_, _) => _editingWords = false;
+        }
+
+        var save = Widgets.Quiet("Save");
+        AutomationProperties.SetName(save, "Save speech provider");
+        save.HorizontalAlignment = HorizontalAlignment.Right;
+        save.Click += (_, _) =>
+        {
+            SaveEdit();
+            _window.DispatcherQueue.TryEnqueue(OnHostChanged);
+        };
+        var stack = new StackPanel { Spacing = Space.Md };
+        stack.Children.Add(heading);
+        stack.Children.Add(hint);
+        stack.Children.Add(address);
+        stack.Children.Add(model);
+        stack.Children.Add(key);
+        stack.Children.Add(problem);
+        stack.Children.Add(save);
+        return stack;
     }
 
     /// <summary>A word list waiting to be saved, with the box it is typed in and the line that shows what is wrong with it.</summary>
