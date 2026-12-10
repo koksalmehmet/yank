@@ -64,17 +64,17 @@ struct PushKeychain {
         self.group = group
     }
 
-    static func shared() throws(SyncError) -> Self {
+    static func shared(groupSuffix: String = PushKeychain.sharedGroupSuffix) throws(SyncError) -> Self {
         guard let bundleID = Bundle.main.bundleIdentifier else { throw .inputOutput }
         let defaultGroup = try Self().probeAccessGroup()
-        if defaultGroup.hasSuffix(sharedGroupSuffix), defaultGroup.count > sharedGroupSuffix.count {
+        if defaultGroup.hasSuffix(groupSuffix), defaultGroup.count > groupSuffix.count {
             return Self(group: defaultGroup)
         }
         let privateSuffix = "." + bundleID
         guard defaultGroup.hasSuffix(privateSuffix), defaultGroup.count > privateSuffix.count else {
             throw .inputOutput
         }
-        let keychain = Self(group: String(defaultGroup.dropLast(privateSuffix.count)) + sharedGroupSuffix)
+        let keychain = Self(group: String(defaultGroup.dropLast(privateSuffix.count)) + groupSuffix)
         _ = try keychain.probeAccessGroup()
         return keychain
     }

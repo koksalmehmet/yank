@@ -56,6 +56,84 @@ final class IOSSpeechDownloads {
     }
 }
 
+private struct IOSSpeechProviderSection: View {
+    @Bindable var settings: IOSSpeechProviderSettings
+    @State private var address = ""
+    @State private var model = ""
+    @State private var key = ""
+    @State private var hasSavedKey = false
+    @State private var problem: String?
+
+    private var isDirty: Bool { address != settings.address || model != settings.model || !key.isEmpty }
+
+    var body: some View {
+        Section {
+            Toggle("Use my provider for speech", isOn: $settings.enabled)
+            if settings.enabled {
+                TextField("Provider address", text: $address, prompt: Text("https://example.com/v1"))
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Speech model", text: $model, prompt: Text(SpeechProvider.defaultModel))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("API key", text: $key, prompt: Text(hasSavedKey && address == settings.address ? "Key saved" : "Optional"))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Save provider", action: save).disabled(!isDirty)
+                if hasSavedKey, address == settings.address, key.isEmpty {
+                    Button("Remove API key", role: .destructive, action: removeKey)
+                }
+                if let problem { Text(problem).foregroundStyle(Color.yankDanger) }
+            }
+        } footer: {
+            if settings.enabled {
+                Text("Dictation, meetings and voice memos send audio to this address.")
+            }
+        }
+        .onChange(of: settings.enabled, initial: true) { _, enabled in
+            key = ""
+            problem = nil
+            if enabled { load() }
+        }
+        .onDisappear { key = "" }
+    }
+
+    private func load() {
+        address = settings.address
+        model = settings.model
+        hasSavedKey = false
+        do {
+            hasSavedKey = try settings.hasSavedKey()
+        } catch {
+            problem = "Yank couldn’t read the saved API key."
+        }
+    }
+
+    private func save() {
+        problem = nil
+        do {
+            try settings.save(address: address, model: model, newKey: key)
+            key = ""
+            load()
+        } catch let failure as IOSSpeechProviderSettings.ConfigurationError {
+            problem = failure.errorDescription
+        } catch {
+            problem = "Yank couldn’t save the API key."
+        }
+    }
+
+    private func removeKey() {
+        problem = nil
+        do {
+            try settings.removeSavedKey()
+            hasSavedKey = false
+        } catch {
+            problem = "Yank couldn’t remove the API key."
+        }
+    }
+}
+
 /// Where dictation and meetings get their speech model, language and the person's own words. The choices sync
 /// to the other devices; the model files stay on this phone.
 struct IOSSpeechSettingsPage: View {
@@ -85,6 +163,7 @@ struct IOSSpeechSettingsPage: View {
 
     var body: some View {
         Form {
+            IOSSpeechProviderSection(settings: IOSSpeechProviderSettings.shared)
             Section {
                 if models.isEmpty {
                     Text("No speech model yet.").foregroundStyle(.secondary)

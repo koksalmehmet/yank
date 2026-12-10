@@ -28,6 +28,7 @@ struct SavedListView: View {
     @State private var digest: IOSDailyDigest?
     @State private var timeChange = 0
     @State private var showsVoiceMemo = false
+    @State private var voiceMemoNotice: (text: String, isError: Bool)?
     @State private var asksSaved = false
     @AppStorage("yank.digestHiddenDay") private var digestHiddenDay = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -144,7 +145,7 @@ struct SavedListView: View {
         .sheet(item: $presented) { destination in
             NavigationStack { destinationView(destination) }
         }
-        .sheet(isPresented: $showsVoiceMemo) {
+        .sheet(isPresented: $showsVoiceMemo, onDismiss: announceVoiceMemoTranscription) {
             SavedVoiceMemo(deviceName: IOSDeviceWords.name, transcribe: transcribeVoice, save: { file, record in
                 try saved.receiveSavedFile(at: file, id: record.id, name: .content)
                 try saved.save(record)
@@ -200,14 +201,24 @@ struct SavedListView: View {
         }
     }
 
-    private func transcribeVoice(_ file: URL) async throws -> String? {
-        let models = IOSSpeechModels.store.installed().filter(\.transcribes)
-        let fields = settings.syncedFields
-        guard let model = models.first(where: { $0.id == fields.speechModel }) ?? models.first else { return nil }
+    private func transcribeVoice(_ file: URL) async throws(SpeechError) -> String? {
         let engine = SpeechEngine(store: IOSSpeechModels.store)
-        return try await engine.transcribe(fileAt: file, model: model.id,
-                                           language: IOSSpeechSettings.languageHint(fields.speechLanguage, forModel: model.id),
-                                           vocabulary: fields.vocabulary ?? []).text
+        let transcriber = IOSSpeechTranscriber(engine: engine, fields: settings.syncedFields)
+        do throws(SpeechError) {
+            return try await transcriber.transcribeMemo(at: file) {
+                voiceMemoNotice = (IOSSpeechTranscriber.fallbackNotice, false)
+            }
+        } catch {
+            voiceMemoNotice = ("Couldn’t transcribe the memo", true)
+            throw error
+        }
+    }
+
+    private func announceVoiceMemoTranscription() {
+        guard let notice = voiceMemoNotice else { return }
+        voiceMemoNotice = nil
+        UIAccessibility.post(notification: .announcement, argument: notice.text)
+        announce(notice.text, notice.isError)
     }
 
     private static var today: Int {

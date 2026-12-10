@@ -60,7 +60,7 @@ struct SettingsAISection: View {
 
     private var showsService: Bool {
         settings.provider == .ownService ||
-            [LauncherSetting.aiAddress, .aiModel, .aiKey].contains { $0.rawValue == setting }
+            [LauncherSetting.aiAddress, .aiModel, .aiSpeechModel, .aiKey].contains { $0.rawValue == setting }
     }
 
     @ViewBuilder
@@ -117,6 +117,12 @@ struct SettingsAISection: View {
             }
             YankSettingsRow(.aiModel) {
                 TextField("Model name", text: $settings.model)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 240)
+            }
+            YankSettingsRow(.aiSpeechModel) {
+                TextField("Provider speech model", text: $settings.speechModel, prompt: Text(SpeechProvider.defaultModel))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)

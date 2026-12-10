@@ -16,8 +16,7 @@ enum IOSMicrophoneOwner: Equatable {
 
 /// Dictation in the app, kept warm so the keyboard can start it without opening the app each time. The
 /// microphone stays on, and the Live Activity says so, until the person stops it or the warm time runs out.
-/// What is said never leaves the phone to be written down; the words go to the keyboard, or as a notice to a
-/// computer the person chose.
+/// The words go to the keyboard or to a computer the person chose.
 @MainActor
 @Observable
 final class IOSDictationSession {
@@ -46,10 +45,12 @@ final class IOSDictationSession {
     @ObservationIgnored private let audio = AVAudioEngine()
     @ObservationIgnored private let activity = IOSMicrophoneActivityController()
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var transcription: Task<Void, Never>?
     @ObservationIgnored private var lastCommandID: UUID?
     /// The last finished job's result, published again with each heartbeat until the keyboard takes it.
     @ObservationIgnored private var finishedJob: (snapshot: DictationSnapshot, until: Date)?
     @ObservationIgnored private var jobID: UUID?
+    @ObservationIgnored private var jobDestinationID: String?
     @ObservationIgnored private var recordingStartedAt: Date?
     @ObservationIgnored private var warmUntil = Date.distantPast
     @ObservationIgnored private var lastHeartbeat: TimeInterval = 0
@@ -75,8 +76,9 @@ final class IOSDictationSession {
             message = "Allow the microphone in Settings to dictate."
             return false
         }
-        guard IOSSpeechModels.store.installed().contains(where: \.transcribes) else {
-            message = SpeechError.noModel.message
+        let transcriber = IOSSpeechTranscriber(engine: engine, fields: settings.syncedFields)
+        guard transcriber.isReady else {
+            message = transcriber.missingSetupMessage
             return false
         }
         guard IOSMicrophoneOwner.current == nil else {
@@ -126,6 +128,8 @@ final class IOSDictationSession {
     func shutDown() {
         guard phase != .off else { return }
         capture.discard()
+        transcription?.cancel()
+        transcription = nil
         timer?.invalidate()
         timer = nil
         if let interruption { NotificationCenter.default.removeObserver(interruption) }
@@ -133,6 +137,7 @@ final class IOSDictationSession {
         teardownAudio()
         phase = .off
         jobID = nil
+        jobDestinationID = nil
         finishedJob = nil
         publish()
         activity.end()
@@ -157,9 +162,11 @@ final class IOSDictationSession {
 
     // MARK: Recording
 
-    func start(job: UUID) {
+    func start(job: UUID, to destination: String?) {
         guard phase == .warm else { return }
         jobID = job
+        jobDestinationID = destination
+        message = nil
         finishedJob = nil
         recordingStartedAt = Date()
         capture.begin()
@@ -175,13 +182,16 @@ final class IOSDictationSession {
         phase = .writing
         publish()
         showActivity()
-        Task { await finish(job: job, heard: heard) }
+        transcription = Task { [weak self] in await self?.finish(job: job, heard: heard) }
     }
 
     func cancel() {
         guard phase == .recording || phase == .writing else { return }
+        transcription?.cancel()
+        transcription = nil
         capture.discard()
         jobID = nil
+        jobDestinationID = nil
         finishedJob = nil
         phase = .warm
         extendWarmth()
@@ -195,29 +205,31 @@ final class IOSDictationSession {
 
     private func finish(job: UUID, heard: [Float]) async {
         let fields = settings.syncedFields
-        let models = IOSSpeechModels.store.installed()
-        let chosen = fields.speechModel.flatMap { id in models.first { $0.id == id && $0.transcribes } }
-            ?? models.first { $0.transcribes }
-        let result: DictationSnapshot
-        let now = Date().timeIntervalSince1970
+        let transcriber = IOSSpeechTranscriber(engine: engine, fields: fields)
+        var result: DictationSnapshot
+        var usedFallback = false
         do throws(SpeechError) {
-            guard let chosen else { throw SpeechError.noModel }
-            let language = IOSSpeechSettings.languageHint(fields.speechLanguage, forModel: chosen.id)
-            let spoken = try await engine.transcribe(
-                heard, model: chosen.id, language: language, vocabulary: fields.vocabulary ?? []
-            )
+            let spoken = try await transcriber.transcribe(heard) { usedFallback = true }
             let text = IOSDictationCleanup.clean(
                 spoken.text, replacements: fields.replacements ?? [],
-                english: SpokenLanguage.isEnglish(hint: language, text: spoken.text)
+                english: SpokenLanguage.isEnglish(hint: transcriber.language, text: spoken.text)
             )
             guard !text.isEmpty else { throw SpeechError.tooShort }
-            result = await deliver(text, job: job, at: now)
+            guard !Task.isCancelled, phase == .writing, jobID == job else { return }
+            result = await deliver(text, job: job, at: Date().timeIntervalSince1970)
         } catch {
             result = DictationSnapshot(state: .ready, jobID: job, resultID: nil, text: nil, message: error.message,
-                                       startedAt: nil, updatedAt: now)
+                                       startedAt: nil, updatedAt: Date().timeIntervalSince1970)
         }
-        guard phase == .writing, jobID == job else { return }
+        guard !Task.isCancelled, phase == .writing, jobID == job else { return }
+        if usedFallback {
+            let notice = IOSSpeechTranscriber.fallbackNotice
+            result.message = result.message.map { "\(notice) · \($0)" } ?? notice
+        }
+        result.updatedAt = Date().timeIntervalSince1970
+        transcription = nil
         jobID = nil
+        jobDestinationID = nil
         phase = .warm
         extendWarmth()
         message = result.message
@@ -228,7 +240,7 @@ final class IOSDictationSession {
 
     /// Puts the words where the person chose: back to the keyboard, or to a computer.
     private func deliver(_ text: String, job: UUID, at now: TimeInterval) async -> DictationSnapshot {
-        if let computer = bridge.destinationID {
+        if let computer = jobDestinationID {
             guard let send = sendToComputer, let name = await send(text, computer) else {
                 return DictationSnapshot(state: .ready, jobID: job, resultID: nil, text: nil,
                                          message: "Yank couldn’t reach that computer.", startedAt: nil, updatedAt: now)
@@ -266,9 +278,11 @@ final class IOSDictationSession {
 
     private func handle(_ command: DictationCommand) {
         switch command.kind {
-        case .start: start(job: command.jobID)
-        case .stop: stop()
-        case .cancel: cancel()
+        case .start: start(job: command.jobID, to: bridge.destinationID)
+        case .stop:
+            if command.jobID == jobID { stop() }
+        case .cancel:
+            if command.jobID == jobID { cancel() }
         }
     }
 
@@ -329,7 +343,7 @@ final class IOSDictationSession {
     }
 
     private var destinationName: String? {
-        guard let id = bridge.destinationID else { return nil }
+        guard let id = jobID == nil ? bridge.destinationID : jobDestinationID else { return nil }
         do {
             return try bridge.destinations().first { $0.id == id }?.name
         } catch {

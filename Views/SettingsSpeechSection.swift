@@ -18,6 +18,15 @@ struct SettingsSpeechSection: View {
     var body: some View {
         Group {
             YankSettingsToggle(.dictateOnHold, isOn: saved(\.dictateOnHold, in: settings))
+            if settings.launcherAI.speechProvider != nil {
+                YankSettingsToggle(.speechProvider, isOn: Binding(
+                    get: { settings.launcherAI.useProviderForSpeech },
+                    set: { settings.launcherAI.useProviderForSpeech = $0 }
+                ))
+                if settings.launcherAI.useProviderForSpeech {
+                    note("Dictation, meetings and voice memos send audio to your configured provider.")
+                }
+            }
             if let speech {
                 modelRow(speech)
                 if case let .failed(message)? = speech.chosen.flatMap({ speech.activity[$0.id] }) {

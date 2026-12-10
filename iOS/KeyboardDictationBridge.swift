@@ -69,8 +69,7 @@ struct DictationDestination: Codable, Equatable, Identifiable, Sendable {
     let symbol: String?
 }
 
-/// The App Group values the keyboard and the app share for dictation. Both sides write small JSON values; the
-/// keyboard sends no network request.
+/// The App Group values the keyboard and the app share for dictation.
 struct KeyboardDictationBridge: Sendable {
     private enum Key {
         static let command = "yank.dictation.command"
@@ -80,6 +79,7 @@ struct KeyboardDictationBridge: Sendable {
         static let fullAccessAt = "yank.keyboard.fullAccessAt"
         static let destinations = "yank.dictation.destinations"
         static let destination = "yank.dictation.destination"
+        static let lanSightings = "yank.dictation.lanSightings"
     }
 
     private let defaults: UserDefaults?
@@ -113,8 +113,16 @@ struct KeyboardDictationBridge: Sendable {
         nonmutating set { defaults?.set(newValue?.uuidString, forKey: Key.consumed) }
     }
 
-    /// The computers the app offers, kept current by the app. The keyboard sends no network request, so it reads
-    /// this list instead of asking the sync.
+    func lanSightings() throws -> [TypedTextLANSighting] {
+        guard let data = defaults?.data(forKey: Key.lanSightings) else { return [] }
+        return try JSONDecoder().decode([TypedTextLANSighting].self, from: data)
+    }
+
+    func setLANSightings(_ sightings: [TypedTextLANSighting]) throws {
+        defaults?.set(try JSONEncoder().encode(sightings), forKey: Key.lanSightings)
+    }
+
+    /// The computers the app offers, kept current by the app.
     func destinations() throws -> [DictationDestination] {
         guard let data = defaults?.data(forKey: Key.destinations) else { return [] }
         return try JSONDecoder().decode([DictationDestination].self, from: data)

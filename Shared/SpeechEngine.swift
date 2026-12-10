@@ -14,6 +14,7 @@ enum SpeechError: Error, Equatable {
     case tooShort
     case failed
     case unreadableAudio
+    case providerFailed
 
     var message: String {
         switch self {
@@ -22,6 +23,7 @@ enum SpeechError: Error, Equatable {
         case .tooShort: "Nothing was said."
         case .failed: "Yank couldn’t write that down."
         case .unreadableAudio: "Yank couldn’t read that audio."
+        case .providerFailed: "Yank couldn’t transcribe with your speech provider."
         }
     }
 }
@@ -197,7 +199,7 @@ private final class SpeechDetector {
 /// One model of each kind stays loaded between runs. The models come from `store`.
 actor SpeechEngine {
     static let sampleRate = 16_000
-    private static let minimumSamples = sampleRate / 4
+    static let minimumSamples = sampleRate / 4
 
     private let store: SpeechModelStore
     private var speech: (id: String, recogniser: SpeechRecogniser)?
@@ -303,14 +305,7 @@ actor SpeechEngine {
     /// Writes down the next stretch of a meeting. `startMs` is where the chunk begins in the recording.
     func transcribeChunk(_ pcm: [Float], startMs: Int64, model id: String, language: String?, vocabulary: [SpeechVocabularyEntry])
         throws(SpeechError) -> [SpokenSegment] {
-        if let meetingStream {
-            do {
-                meetingTurns = try meetingStream.feed(pcm).segments
-            } catch {
-                speechLog.error("The speech engine could not follow the speakers in a meeting.")
-                throw .failed
-            }
-        }
+        try followMeetingSpeakers(pcm)
         let spoken: SpokenText
         do throws(SpeechError) {
             spoken = try transcribe(pcm, model: id, language: language, vocabulary: vocabulary)
@@ -318,7 +313,21 @@ actor SpeechEngine {
             if error == .tooShort { return [] }
             throw error
         }
-        let durationMs = Int64(pcm.count) * 1_000 / Int64(Self.sampleRate)
+        return meetingSegments(spoken, sampleCount: pcm.count, startMs: startMs)
+    }
+
+    func followMeetingSpeakers(_ pcm: [Float]) throws(SpeechError) {
+        guard let meetingStream else { return }
+        do {
+            meetingTurns = try meetingStream.feed(pcm).segments
+        } catch {
+            speechLog.error("The speech engine could not follow the speakers in a meeting.")
+            throw .failed
+        }
+    }
+
+    func meetingSegments(_ spoken: SpokenText, sampleCount: Int, startMs: Int64) -> [SpokenSegment] {
+        let durationMs = Int64(sampleCount) * 1_000 / Int64(Self.sampleRate)
         let pieces = spoken.segments.isEmpty && !spoken.text.isEmpty
             ? [SpokenSegment(speaker: nil, startMs: 0, endMs: durationMs, text: spoken.text)] : spoken.segments
         return pieces.filter { !$0.text.isEmpty }.map { piece in

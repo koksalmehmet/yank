@@ -11,6 +11,7 @@ enum IOSAddition: Hashable, Identifiable {
     case file
     case qrCode
     case meeting
+    case typeOnComputer
 
     var id: Self { self }
 }
@@ -18,6 +19,7 @@ enum IOSAddition: Hashable, Identifiable {
 /// The Add menu: a new note, a page or file for Saved, and a QR code for the history.
 struct IOSAddMenu: View {
     @Binding var addition: IOSAddition?
+    var canTypeOnComputer = false
 
     var body: some View {
         Menu {
@@ -25,6 +27,11 @@ struct IOSAddMenu: View {
             Button { addition = .page } label: { Label("Save page", systemImage: "doc.text") }
             Button { addition = .file } label: { Label("Add file", systemImage: "doc") }
             Button { addition = .meeting } label: { Label("Record a meeting", systemImage: "mic") }
+            if canTypeOnComputer {
+                Button { addition = .typeOnComputer } label: {
+                    Label("Dictate to a computer", systemImage: "desktopcomputer")
+                }
+            }
             Button { addition = .qrCode } label: { Label("Read QR code", systemImage: "qrcode.viewfinder") }
         } label: {
             Image(systemName: "plus")
@@ -42,6 +49,7 @@ struct IOSAdditionsModifier: ViewModifier {
     let saved: IOSSavedStore?
     let meeting: IOSMeetingRecorder?
     let calls: IOSCallWatcher?
+    var typingRuntime: IOSAppRuntime? = nil
     let announce: (_ message: String, _ isError: Bool) -> Void
 
     func body(content: Content) -> some View {
@@ -67,6 +75,12 @@ struct IOSAdditionsModifier: ViewModifier {
             .sheet(isPresented: presenting(.meeting)) {
                 if let meeting {
                     NavigationStack { IOSMeetingStartView(recorder: meeting, started: { addition = nil }) }
+                        .presentationDetents([.medium, .large])
+                }
+            }
+            .sheet(isPresented: presenting(.typeOnComputer)) {
+                if let typingRuntime {
+                    NavigationStack { IOSDictateToComputerView(runtime: typingRuntime) }
                         .presentationDetents([.medium, .large])
                 }
             }

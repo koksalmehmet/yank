@@ -38,6 +38,16 @@ final class ServerSyncController {
     private static let libraryRotationMaxAttempts = 3
     private static let webClientAddressDefaultsKey = "YankWebClientAddress"
     private static let pairingDigitsFeature = "pairing-2"
+    #if os(macOS)
+    @ObservationIgnored private var typedTextLANListener: TypedTextLANListener?
+    @ObservationIgnored var receiveTypedTextLAN: ((Notice) async -> Bool)?
+    #else
+    func typedTextLANAccount() async throws(SyncAccountError) -> TypedTextLANAccount {
+        guard case .active = accountStatus, let coordinator = account?.coordinator else { throw .noActiveAccount }
+        return try await coordinator.typedTextLANAccount()
+    }
+    #endif
+
     private(set) var accountStatus: SyncAccountStatus = .empty
     private(set) var status: SyncEngineStatus = .idle
     private(set) var statusMessage: String?
@@ -586,6 +596,13 @@ final class ServerSyncController {
                 return
             }
         }
+        #if os(macOS)
+        await updateTypingListener(coordinator, engineID: id)
+        guard engineID == id, !stopped, !suspended, !Task.isCancelled else {
+            if engineID == id { _ = stopEngine() }
+            return
+        }
+        #endif
         reportStatus(.syncing)
         let (stream, continuation) = AsyncStream.makeStream(of: SyncEngineEvent.self)
         let engine: SyncEngine
@@ -595,12 +612,18 @@ final class ServerSyncController {
             #endif
             engine = try await coordinator.makeEngine { event in continuation.yield(event) }
         } catch {
-            if engineID == id { engineID = nil }
+            #if os(macOS)
+            await updateTypingListener(coordinator, engineID: id)
+            #endif
+            if engineID == id { _ = stopEngine(keepsTypingListener: !Task.isCancelled) }
             continuation.finish()
             throw error
         }
+        #if os(macOS)
+        await updateTypingListener(coordinator, engineID: id)
+        #endif
         guard !stopped, !suspended, !Task.isCancelled, engineID == id else {
-            if engineID == id { engineID = nil }
+            if engineID == id { _ = stopEngine() }
             continuation.finish()
             return
         }
@@ -619,7 +642,7 @@ final class ServerSyncController {
                 guard let self, self.engineID == id else { return }
                 await self.handleEngineEvent(event, id: id, coordinator: coordinator)
             }
-            if let self, self.engineID == id { _ = self.stopEngine() }
+            if let self, self.engineID == id { _ = self.stopEngine(keepsTypingListener: true) }
         }
         engineRun = EngineRun(engine: engine, run: run, events: events)
         observeLocalChanges(id: id)
@@ -630,7 +653,34 @@ final class ServerSyncController {
         #endif
     }
 
-    private func stopEngine() -> Task<Void, Never>? {
+    #if os(macOS)
+    private func updateTypingListener(_ coordinator: SyncAccountCoordinator, engineID id: UUID) async {
+        guard let receiveTypedTextLAN else { return }
+        do {
+            let lanAccount = try await coordinator.typedTextLANAccount()
+            guard !stopped, !suspended, !Task.isCancelled, engineID == id,
+                  case .active = accountStatus else { return }
+            guard typedTextLANListener?.sharesEpoch(with: lanAccount) != true else { return }
+            typedTextLANListener?.stop()
+            typedTextLANListener = nil
+            typedTextLANListener = try TypedTextLANListener(account: lanAccount, deviceID: coordinator.deviceID,
+                                                            accept: receiveTypedTextLAN)
+        } catch {
+            guard engineID == id else { return }
+            typedTextLANListener?.stop()
+            typedTextLANListener = nil
+            Log.app.warning("Could not start local-network typing.")
+        }
+    }
+    #endif
+
+    private func stopEngine(keepsTypingListener: Bool = false) -> Task<Void, Never>? {
+        #if os(macOS)
+        if !keepsTypingListener {
+            typedTextLANListener?.stop()
+            typedTextLANListener = nil
+        }
+        #endif
         engineID = nil
         engineSignalPending = false
         launcherObservationPending = false
@@ -770,6 +820,10 @@ final class ServerSyncController {
             Log.app.warning("Could not check for a new account key.")
             return false
         }
+        #if os(macOS)
+        typedTextLANListener?.stop()
+        typedTextLANListener = nil
+        #endif
         Task { [self] in await restartEngine(coordinator) }
         return true
     }

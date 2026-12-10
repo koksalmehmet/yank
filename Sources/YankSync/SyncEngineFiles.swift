@@ -287,8 +287,7 @@ extension SyncEngine {
             let digest = try sync.crypto.sha256(envelope)
             if digest == agreement?.envelopeDigest { return false }
             guard UInt64(envelope.count) < info.maxRecordBytes else { throw SyncEngineError.recordTooLarge }
-            let sealed = try sync.sealRecord(envelope, accountID: keys.accountID, dataKey: keys.dataKey,
-                                             collection: id.collection, recordID: id.id)
+            let sealed = try sealUpload(envelope, id: id, matching: upload.sealedNotice)
             guard UInt64(sealed.ciphertext.count) <= info.maxRecordBytes else { throw SyncEngineError.recordTooLarge }
             let oldIDs = Set((agreement?.files ?? [:]).values.map(\.id))
             let removals = oldIDs.subtracting(files.values.map(\.id))
@@ -305,6 +304,17 @@ extension SyncEngine {
             throw error
         } catch let error as SyncError { throw .record(error) }
         catch { throw .state(.inputOutput) }
+    }
+
+    private func sealUpload(_ envelope: Data, id: SyncRecordID, matching prepared: SealedSyncRecord?)
+        throws(SyncError) -> SealedSyncRecord {
+        if id.collection == .notices, let prepared,
+           (try? sync.openRecord(prepared, accountID: keys.accountID, dataKey: keys.dataKey,
+                                 collection: id.collection, recordID: id.id)) == envelope {
+            return prepared
+        }
+        return try sync.sealRecord(envelope, accountID: keys.accountID, dataKey: keys.dataKey,
+                                   collection: id.collection, recordID: id.id)
     }
 
     func currentItem(_ id: SyncRecordID, adapter: any SyncCollectionAdapter) async throws(SyncEngineError)

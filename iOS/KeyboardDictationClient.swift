@@ -3,8 +3,7 @@
 
 import Foundation
 
-/// The keyboard's side of dictation. The keyboard never listens and never makes a network request: it asks the
-/// app's warm session over the App Group to start and stop, and inserts the text the session hands back.
+/// The keyboard asks the app's warm session to listen and transcribe, then inserts the text it hands back.
 @MainActor
 final class KeyboardDictationClient {
     enum Status: Equatable {
@@ -190,7 +189,7 @@ final class KeyboardDictationClient {
                id != bridge.consumedResultID {
                 bridge.consumedResultID = id
                 insert(text)
-                finish(with: nil)
+                finish(with: snapshot.message)
             } else {
                 finish(with: snapshot.message ?? "Nothing was said.")
             }

@@ -83,14 +83,8 @@ struct IOSMeetingRecordingView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let problem = recorder.listeningProblem {
-                Text(problem)
-                    .font(.yank(.footnote))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Space.xl)
-                    .padding(.vertical, Space.md)
-            }
+            if let problem = recorder.listeningProblem { statusText(problem) }
+            if let notice = recorder.transcriptionNotice { statusText(notice) }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -121,9 +115,21 @@ struct IOSMeetingRecordingView: View {
             footer
         }
         .background(Color.yankSurface)
+        .onChange(of: recorder.transcriptionNotice) { _, notice in
+            if let notice { UIAccessibility.post(notification: .announcement, argument: notice) }
+        }
         .confirmationDialog("Throw this recording away?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
             Button("Discard recording", role: .destructive) { Task { await recorder.discard() } }
         }
+    }
+
+    private func statusText(_ text: String) -> some View {
+        Text(text)
+            .font(.yank(.footnote))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Space.xl)
+            .padding(.vertical, Space.md)
     }
 
     private var header: some View {

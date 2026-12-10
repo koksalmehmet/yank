@@ -37,6 +37,8 @@ final class LauncherAISettings {
     private static let agentKey = "launcherAIAgent"
     private static let addressKey = "launcherAIAddress"
     private static let modelKey = "launcherAIModel"
+    private static let speechModelKey = "launcherAISpeechModel"
+    private static let speechProviderKey = "launcherAIUseProviderForSpeech"
     private static let hideSecretsKey = "launcherAIHideSecrets"
     private static let keychainService = "com.thepatientzero.yank.LauncherAI"
 
@@ -59,11 +61,22 @@ final class LauncherAISettings {
     var agentLocation: AgentCLILocation?
 
     var address: String {
-        didSet { defaults.set(address, forKey: Self.addressKey) }
+        didSet {
+            defaults.set(address, forKey: Self.addressKey)
+            if ChatCompletionsLauncherAI.Endpoint(oldValue) != endpoint { useProviderForSpeech = false }
+        }
     }
 
     var model: String {
         didSet { defaults.set(model, forKey: Self.modelKey) }
+    }
+
+    var speechModel: String {
+        didSet { defaults.set(speechModel, forKey: Self.speechModelKey) }
+    }
+
+    var useProviderForSpeech: Bool {
+        didSet { defaults.set(useProviderForSpeech, forKey: Self.speechProviderKey) }
     }
 
     var hideSecrets: Bool {
@@ -77,6 +90,8 @@ final class LauncherAISettings {
         agentLocation = AgentCLILocator.remembered(in: defaults)
         address = defaults.string(forKey: Self.addressKey) ?? ""
         model = defaults.string(forKey: Self.modelKey) ?? ""
+        speechModel = defaults.string(forKey: Self.speechModelKey) ?? ""
+        useProviderForSpeech = defaults.bool(forKey: Self.speechProviderKey)
         hideSecrets = defaults.object(forKey: Self.hideSecretsKey) == nil ? true : defaults.bool(forKey: Self.hideSecretsKey)
     }
 
@@ -137,6 +152,13 @@ final class LauncherAISettings {
     }
 
     var hasCloudProvider: Bool { (try? makeCloudProvider()) != nil }
+
+    var speechProvider: SpeechProvider? {
+        guard serviceKind == .endpoint, let configured = try? makeEndpointProvider() else { return nil }
+        let model = speechModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SpeechProvider(base: configured.endpoint.base, isLoopback: configured.endpoint.isLoopback,
+                              key: configured.key, model: model.isEmpty ? SpeechProvider.defaultModel : model)
+    }
 
     var requestAgents: [AgentCLI] {
         guard serviceKind == .agent else { return [] }

@@ -7,10 +7,10 @@ enum LauncherSetting: String, CaseIterable {
     case login, icon, launcher, caret, appLock, appLockTimeout
     case expire, apps, capture, forgetPrivateClips, privateClipLifetime, clearHistory, forgetApp, forgetTimeRange
     case autoClear, cleanLinks, awakeLidClosed, awakeTellPhone
-    case ai, aiHideSecrets, aiAddress, aiModel, aiKey, aiRemoveKeys, translateTo, askHistory, mcpAgents
+    case ai, aiHideSecrets, aiAddress, aiModel, aiSpeechModel, aiKey, aiRemoveKeys, translateTo, askHistory, mcpAgents
     case openFolder, integrations
     case aiServiceKind, aiAgent, aiFindAgents
-    case dictateOnHold, speechModel, speechLanguage, speechSpeakers, speechVocabulary, speechSwaps, appStyles
+    case dictateOnHold, speechProvider, speechModel, speechLanguage, speechSpeakers, speechVocabulary, speechSwaps, appStyles
     case phonesType, digestOn, digestTime
     case recoveryKey, syncStatus, waitingClips, addDevice, removeDevice, openWeb, paste
 
@@ -19,7 +19,7 @@ enum LauncherSetting: String, CaseIterable {
         .login, .icon, .launcher, .appLock,
         .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange,
         .autoClear, .cleanLinks, .awakeLidClosed, .awakeTellPhone,
-        .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
+        .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiSpeechModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
         .aiServiceKind, .aiAgent, .aiFindAgents,
         .dictateOnHold, .speechModel, .speechLanguage, .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles,
         .phonesType, .digestOn, .digestTime,
@@ -61,6 +61,7 @@ enum LauncherSetting: String, CaseIterable {
         case .clearHistory: "Clear history"
         case .aiAddress: "Base address"
         case .aiModel: "Model name"
+        case .aiSpeechModel: "Provider speech model"
         case .aiKey: "API key"
         case .aiRemoveKeys: "Remove saved API keys"
         case .integrations: "What Yank searches"
@@ -81,6 +82,7 @@ enum LauncherSetting: String, CaseIterable {
         case .aiFindAgents: "Find your agents again"
         case .dictateOnHold: "Hold the Yank key to dictate"
         case .speechModel: "Speech model"
+        case .speechProvider: "Use my provider for speech"
         case .speechLanguage: "Speech language"
         case .speechSpeakers: "Tell speakers apart in meetings"
         case .speechVocabulary: "Words to spell right"
@@ -115,6 +117,7 @@ enum LauncherSetting: String, CaseIterable {
         case .clearHistory: ["delete all clips", "erase clipboard"]
         case .aiAddress: ["ai", "endpoint", "api URL"]
         case .aiModel: ["ai", "language model"]
+        case .aiSpeechModel: ["speech", "transcription", "model"]
         case .aiKey: ["ai", "api key", "credentials"]
         case .aiRemoveKeys: ["AI credentials", "keychain"]
         case .integrations: ["search sources", "tools", "apps", "files", "extensions"]
@@ -134,6 +137,7 @@ enum LauncherSetting: String, CaseIterable {
         case .aiAgent: ["ai", "claude code", "codex", "provider"]
         case .aiFindAgents: ["ai", "claude code", "codex", "locate", "scan"]
         case .dictateOnHold: ["dictation", "speech", "voice", "microphone", "talk", "hold", "type by voice"]
+        case .speechProvider: ["speech", "cloud", "transcription", "dictation"]
         case .speechModel: ["dictation", "speech", "voice", "download", "parakeet", "whisper", "transcribe"]
         case .speechLanguage: ["dictation", "speech", "voice", "language", "transcribe"]
         case .speechSpeakers: ["meeting", "speakers", "diarize", "who spoke", "labels", "transcript"]
@@ -148,7 +152,7 @@ enum LauncherSetting: String, CaseIterable {
 
     var place: YankSettingsPlace {
         switch self {
-        case .login, .icon, .launcher, .appLock, .appLockTimeout, .dictateOnHold, .speechModel, .speechLanguage,
+        case .login, .icon, .launcher, .appLock, .appLockTimeout, .dictateOnHold, .speechProvider, .speechModel, .speechLanguage,
              .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles, .phonesType:
             .general
         case .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange, .paste,
@@ -156,7 +160,7 @@ enum LauncherSetting: String, CaseIterable {
             .history
         case .recoveryKey, .syncStatus, .waitingClips, .addDevice, .removeDevice, .openWeb:
             .devices
-        case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
+        case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiSpeechModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
              .integrations, .openFolder, .awakeLidClosed, .awakeTellPhone, .aiServiceKind, .aiAgent, .aiFindAgents,
              .digestOn, .digestTime:
             .commands

@@ -7,7 +7,7 @@ public enum RecordCollection: String, Sendable {
     case clips, snippets, quicklinks, saved, notices, memory, settings, devices, libraries, account
 }
 
-public struct SealedSyncRecord: Sendable {
+public struct SealedSyncRecord: Codable, Equatable, Sendable {
     public let writeSalt: Data
     public let ciphertext: Data
 

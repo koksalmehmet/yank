@@ -16,6 +16,7 @@ final class IOSAppRuntime {
     let library: IOSLauncherLibraryStore
     let saved: IOSSavedStore
     let notices: IOSNoticeStore
+    let typingLAN = IOSTypedTextLANBrowser()
     let dictation: IOSDictationSession
     let meeting: IOSMeetingRecorder
     let calls = IOSCallWatcher()
@@ -154,6 +155,7 @@ final class IOSAppRuntime {
             if didSettleSettings { push.retryPendingRevocations() }
             startServerSync()
         } else {
+            typingLAN.stop()
             refreshDigest()
             serverTask?.cancel()
             serverStartID = nil
