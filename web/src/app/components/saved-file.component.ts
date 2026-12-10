@@ -9,6 +9,7 @@ import { SavedMoreComponent } from './saved-more.component';
 
 const REVOKE_DELAY_MS = 60_000;
 const PERCENT = 100;
+const PDF_MIME = 'application/pdf';
 
 /** A saved file: its facts and a Download that opens it a few chunks at a time, resuming a request that fails. */
 @Component({
@@ -21,8 +22,13 @@ const PERCENT = 100;
       <p class="preview-source">{{ file().group ?? 'Saved' }} · file</p>
       <h2 tabindex="-1">{{ file().name }}</h2>
       <div class="actions">
-        <button type="button" class="btn primary" [disabled]="downloading()" (click)="download()">
-          {{ downloading() ? 'Downloading ' + percent() + '%' : 'Download' }}
+        @if (isPdf()) {
+          <button type="button" class="btn primary" [disabled]="downloading()" (click)="open()">
+            {{ downloading() ? 'Opening ' + percent() + '%' : 'Open' }}
+          </button>
+        }
+        <button type="button" class="btn" [class.primary]="!isPdf()" [disabled]="downloading()" (click)="download()">
+          {{ downloading() && !isPdf() ? 'Downloading ' + percent() + '%' : 'Download' }}
         </button>
         @if (downloading()) {
           <button type="button" class="btn" (click)="cancel()">Cancel</button>
@@ -64,6 +70,7 @@ export class SavedFileComponent implements OnDestroy {
 
   /** The open file's id; unlike the file itself it does not change when the file is renamed or moved. */
   private readonly fileId = computed(() => this.file().id);
+  readonly isPdf = computed(() => this.file().mime === PDF_MIME);
 
   constructor() {
     effect(() => {
@@ -90,7 +97,37 @@ export class SavedFileComponent implements OnDestroy {
   }
 
   async download(): Promise<void> {
+    const file = this.file();
+    await this.deliver((blob) => {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.fileName;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
+    });
+  }
+
+  async open(): Promise<void> {
+    const tab = window.open('', '_blank');
+    if (tab === null) {
+      await this.download();
+      return;
+    }
+    tab.opener = null;
+    await this.deliver(
+      (blob) => {
+        const url = URL.createObjectURL(blob);
+        tab.location.href = url;
+        setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
+      },
+      () => tab.close()
+    );
+  }
+
+  private async deliver(show: (blob: Blob) => void, failed?: () => void): Promise<void> {
     if (this.downloading()) {
+      failed?.();
       return;
     }
     const file = this.file();
@@ -106,15 +143,12 @@ export class SavedFileComponent implements OnDestroy {
         abort.signal
       );
       if (abort.signal.aborted) {
+        failed?.();
         return;
       }
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = file.fileName;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
+      show(blob);
     } catch (err) {
+      failed?.();
       if (!abort.signal.aborted) {
         console.warn('Could not download the file.', err);
         this.error.set('Could not download this file. Try again.');

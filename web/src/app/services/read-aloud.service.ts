@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Injectable, effect, inject, signal } from '@angular/core';
-import { Sentence } from '../models/saved.models';
+import { Sentence, splitSentences } from '../models/saved.models';
 import { AuthService } from './auth.service';
 
 const SAVE_DELAY_MS = 2_000;
@@ -10,6 +10,10 @@ const SAVE_DELAY_MS = 2_000;
 const LANGUAGE_SAMPLE_CHARS = 1_000;
 /** The least sure a language guess may be to pick a voice by it. */
 const LANGUAGE_MIN_CONFIDENCE = 0.5;
+const VOICES_WAIT_MS = 1_000;
+const LANGUAGE_WAIT_MS = 300;
+export const SELECTION_ITEM_ID = 'selection';
+const NO_VOICE_MESSAGE = 'This browser has no voice that works on this device.';
 
 interface LanguageGuess {
   readonly detectedLanguage: string | null;
@@ -45,6 +49,10 @@ export async function languageOfText(text: string): Promise<string | null> {
   }
 }
 
+export function languageOfTextSoon(text: string): Promise<string | null> {
+  return Promise.race([languageOfText(text), new Promise<null>((resolve) => setTimeout(() => resolve(null), LANGUAGE_WAIT_MS))]);
+}
+
 export type ReadAloudState = 'idle' | 'playing' | 'paused';
 
 export interface ReadAloudSession {
@@ -73,6 +81,7 @@ export class ReadAloudService {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private savedIndex = -1;
   private pending: number | null = null;
+  private voice: SpeechSynthesisVoice | null = null;
 
   constructor() {
     effect(() => {
@@ -91,7 +100,19 @@ export class ReadAloudService {
     this.itemId.set(session.itemId);
     this.error.set(null);
     this.savedIndex = session.startIndex;
-    this.speakFrom(session.startIndex >= session.sentences.length ? 0 : session.startIndex);
+    this.sentenceIndex.set(session.startIndex);
+    void this.begin(session);
+  }
+
+  async readSelection(text: string): Promise<void> {
+    const language = await languageOfTextSoon(text);
+    this.start({
+      itemId: SELECTION_ITEM_ID,
+      sentences: splitSentences(text),
+      startIndex: 0,
+      language,
+      onProgress: () => Promise.resolve(),
+    });
   }
 
   pause(): void {
@@ -115,6 +136,7 @@ export class ReadAloudService {
       return;
     }
     this.run += 1;
+    this.voice = null;
     window.speechSynthesis.cancel();
     // Some browsers keep the queue paused after a cancel, so the next start would show playing and stay silent.
     window.speechSynthesis.resume();
@@ -122,6 +144,20 @@ export class ReadAloudService {
     this.session = null;
     this.itemId.set(null);
     this.state.set('idle');
+  }
+
+  private async begin(session: ReadAloudSession): Promise<void> {
+    const voice = await this.onDeviceVoice(session.language);
+    if (this.session !== session) {
+      return;
+    }
+    if (voice === null) {
+      this.error.set(NO_VOICE_MESSAGE);
+      this.stop();
+      return;
+    }
+    this.voice = voice;
+    this.speakFrom(session.startIndex >= session.sentences.length ? 0 : session.startIndex);
   }
 
   private speakFrom(index: number): void {
@@ -138,10 +174,9 @@ export class ReadAloudService {
     this.sentenceIndex.set(index);
     this.state.set('playing');
     const utterance = new SpeechSynthesisUtterance(session.sentences[index].text);
-    const voice = this.voiceFor(session.language);
-    if (voice) {
-      utterance.voice = voice;
-      utterance.lang = voice.lang;
+    if (this.voice !== null) {
+      utterance.voice = this.voice;
+      utterance.lang = this.voice.lang;
     }
     utterance.onend = () => {
       if (run === this.run) {
@@ -159,17 +194,34 @@ export class ReadAloudService {
     window.speechSynthesis.speak(utterance);
   }
 
-  private voiceFor(language: string | null): SpeechSynthesisVoice | null {
-    if (language === null) {
-      return null;
+  private async onDeviceVoice(language: string | null): Promise<SpeechSynthesisVoice | null> {
+    const local = (await this.listedVoices()).filter((voice) => voice.localService);
+    if (language !== null) {
+      const wanted = language.toLowerCase();
+      const match =
+        local.find((voice) => voice.lang.toLowerCase() === wanted) ??
+        local.find((voice) => voice.lang.toLowerCase().startsWith(wanted.split('-')[0]));
+      if (match) {
+        return match;
+      }
     }
-    const wanted = language.toLowerCase();
-    const voices = window.speechSynthesis.getVoices();
-    return (
-      voices.find((voice) => voice.lang.toLowerCase() === wanted) ??
-      voices.find((voice) => voice.lang.toLowerCase().startsWith(wanted.split('-')[0])) ??
-      null
-    );
+    return local.find((voice) => voice.default) ?? local[0] ?? null;
+  }
+
+  private listedVoices(): Promise<readonly SpeechSynthesisVoice[]> {
+    const listed = window.speechSynthesis.getVoices();
+    if (listed.length > 0) {
+      return Promise.resolve(listed);
+    }
+    return new Promise((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer);
+        window.speechSynthesis.removeEventListener('voiceschanged', finish);
+        resolve(window.speechSynthesis.getVoices());
+      };
+      const timer = setTimeout(finish, VOICES_WAIT_MS);
+      window.speechSynthesis.addEventListener('voiceschanged', finish);
+    });
   }
 
   private queueSave(index: number): void {

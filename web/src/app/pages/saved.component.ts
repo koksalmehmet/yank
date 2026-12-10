@@ -18,16 +18,19 @@ import {
 } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { AskLibraryComponent } from '../components/ask-library.component';
 import { IconComponent, IconName } from '../components/icon.component';
 import { MeetingLiveComponent } from '../components/meeting-live.component';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
+import { ReadSelectionComponent } from '../components/read-selection.component';
 import { SavedFileComponent } from '../components/saved-file.component';
 import { SavedMeetingComponent } from '../components/saved-meeting.component';
 import { SavedNoteComponent } from '../components/saved-note.component';
 import { SavedReaderComponent } from '../components/saved-reader.component';
+import { SavedVoiceComponent } from '../components/saved-voice.component';
 import { TabsComponent } from '../components/tabs.component';
 import { TopbarComponent } from '../components/topbar.component';
-import { SavedFile, SavedMeeting, SavedNote, SavedPage, SavedRecordEntry, isWebAddress } from '../models/saved.models';
+import { SavedFile, SavedMeeting, SavedNote, SavedPage, SavedRecordEntry, SavedVoice, formatClock, isWebAddress } from '../models/saved.models';
 import { SavedKind, formatByteSize } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
@@ -39,7 +42,8 @@ import { PageFetchService } from '../services/page-fetch.service';
 import { ProviderService } from '../services/provider.service';
 import { hexEncode, randomBytes } from '../crypto/bytes';
 import { SavedFormError, SavedRecordsService } from '../services/saved-records.service';
-import { writeFailureMessage } from '../services/sync-http';
+import { VoiceRecorderService } from '../services/voice-recorder.service';
+import { isTransientFailure, writeFailureMessage } from '../services/sync-http';
 
 const UNGROUPED_NAME = 'Saved';
 const BACK_TODAY_NAME = 'Back today';
@@ -47,6 +51,7 @@ const LIVE_KEY = 'live';
 const NARROW_VIEWPORT_PX = 768;
 const NOTE_ID_BYTES = 16;
 const MS_PER_MINUTE = 60_000;
+const MS_PER_SECOND = 1_000;
 
 /** A day as the row words write it, such as "7 Nov". */
 function shortDay(ms: number): string {
@@ -62,6 +67,7 @@ const ROW_ICONS: Readonly<Record<RowKind, IconName>> = {
   page: 'link',
   meeting: 'people',
   file: 'file',
+  voice: 'mic',
 };
 
 interface SavedRow {
@@ -89,13 +95,16 @@ interface SavedSection {
   selector: 'yank-saved',
   standalone: true,
   imports: [
+    AskLibraryComponent,
     IconComponent,
     MeetingLiveComponent,
     ModalDialogDirective,
+    ReadSelectionComponent,
     SavedFileComponent,
     SavedMeetingComponent,
     SavedNoteComponent,
     SavedReaderComponent,
+    SavedVoiceComponent,
     TabsComponent,
     TopbarComponent,
   ],
@@ -141,6 +150,12 @@ interface SavedSection {
                 <div class="menu-pop" role="menu" aria-label="Add" (click)="$event.stopPropagation()">
                   <button type="button" class="menu-item" role="menuitem" (click)="openLinkDialog()">Save a link</button>
                   <button type="button" class="menu-item" role="menuitem" (click)="pickFile()">Add a file</button>
+                  @if (provider.canChat()) {
+                    <button type="button" class="menu-item" role="menuitem" (click)="openAskDialog()">Ask Saved</button>
+                  }
+                  @if (voices.available && meetings.phase() === 'idle') {
+                    <button type="button" class="menu-item" role="menuitem" (click)="openVoiceDialog()">Record a voice memo</button>
+                  }
                   @if (meetings.available() && meetings.phase() === 'idle') {
                     <button type="button" class="menu-item" role="menuitem" (click)="openMeetingDialog()">Record a meeting</button>
                   }
@@ -152,6 +167,17 @@ interface SavedSection {
           @if (statusLine(); as status) {
             <div class="sync-banner" role="status">
               <span class="sync-banner-text">{{ status }}</span>
+            </div>
+          }
+          @if (records.uploadStatus(); as status) {
+            <div class="sync-banner" role="status">
+              <span class="sync-banner-text">{{ status }}</span>
+            </div>
+          }
+          @if (records.uploadFailure(); as message) {
+            <div class="sync-banner" role="alert">
+              <span class="error-text">{{ message }}</span>
+              <button type="button" class="link-btn" aria-label="Dismiss error" (click)="records.uploadFailure.set(null)">Dismiss</button>
             </div>
           }
           @if (actionError(); as message) {
@@ -263,6 +289,8 @@ interface SavedSection {
             <yank-saved-meeting [meeting]="meeting" (removed)="onRemoved()" />
           } @else if (selectedFile(); as file) {
             <yank-saved-file [file]="file" (removed)="onRemoved()" />
+          } @else if (selectedVoice(); as voice) {
+            <yank-saved-voice [voice]="voice" (removed)="onRemoved()" />
           } @else if (selectedRow(); as row) {
             <div class="preview-head">
               <p class="preview-source">
@@ -346,6 +374,47 @@ interface SavedSection {
         </dialog>
       }
 
+      <yank-read-selection />
+
+      @if (askDialogOpen()) {
+        <yank-ask-library (closed)="askDialogOpen.set(false)" />
+      }
+
+      @if (voiceDialogOpen()) {
+        <dialog class="scrim" yankDialog="record-voice-title" (click)="closeVoiceDialog()" (cancel)="onVoiceCancel($event)">
+          <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="record-voice-title">Record a voice memo</h2>
+            @switch (voices.phase()) {
+              @case ('recording') {
+                <p class="sheet-note" role="timer">{{ clock(voices.elapsedSeconds()) }}</p>
+              }
+              @case ('saving') {
+                <p class="sheet-note" role="status">Saving · {{ voices.percent() }}%</p>
+              }
+            }
+            @if (voices.error(); as message) {
+              <p class="error-text sheet-error" role="alert">{{ message }}</p>
+            }
+            <div class="sheet-actions">
+              @switch (voices.phase()) {
+                @case ('idle') {
+                  <button type="button" class="btn" (click)="closeVoiceDialog()">Cancel</button>
+                  <button type="button" class="btn primary" autofocus (click)="startVoice()">Start</button>
+                }
+                @case ('recording') {
+                  <button type="button" class="btn" (click)="discardVoice()">Discard</button>
+                  <button type="button" class="btn primary" autofocus (click)="stopVoice()">Stop and save</button>
+                }
+                @case ('unsaved') {
+                  <button type="button" class="btn" (click)="discardVoice()">Discard</button>
+                  <button type="button" class="btn primary" autofocus (click)="retryVoice()">Save again</button>
+                }
+              }
+            </div>
+          </section>
+        </dialog>
+      }
+
       <span class="sr-only" role="status" aria-live="polite">{{ announcement() }}</span>
     </div>
   `,
@@ -360,6 +429,7 @@ export class SavedComponent implements OnInit {
   readonly store = inject(LibraryStoreService);
   readonly records = inject(SavedRecordsService);
   readonly meetings = inject(MeetingRecorderService);
+  readonly voices = inject(VoiceRecorderService);
   readonly provider = inject(ProviderService);
 
   @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
@@ -385,7 +455,9 @@ export class SavedComponent implements OnInit {
   readonly linkBusy = signal(false);
   readonly linkError = signal<string | null>(null);
   readonly meetingDialogOpen = signal(false);
+  readonly askDialogOpen = signal(false);
   readonly includeCall = signal(false);
+  readonly voiceDialogOpen = signal(this.voices.phase() !== 'idle');
   private readonly pendingOpen = signal<string | null>(null);
 
   private readonly destroyRef = inject(DestroyRef);
@@ -420,7 +492,7 @@ export class SavedComponent implements OnInit {
     () => {
       const ids = new Set<string>();
       for (const row of this.digest.rows()) {
-        if (row.kind === 'back' && row.savedId !== null) {
+        if ((row.kind === 'back' || row.kind === 'related') && row.savedId !== null) {
           ids.add(row.savedId);
         }
       }
@@ -519,6 +591,10 @@ export class SavedComponent implements OnInit {
     const entry = this.selectedEntry();
     return entry?.kind === 'file' ? entry : null;
   });
+  readonly selectedVoice = computed<SavedVoice | null>(() => {
+    const entry = this.selectedEntry();
+    return entry?.kind === 'voice' ? entry : null;
+  });
 
   constructor() {
     effect(() => {
@@ -603,6 +679,7 @@ export class SavedComponent implements OnInit {
     const key = row.key;
     this.draftOpen.set(false);
     this.selectedKey.set(key);
+    this.markOpened(row.entry);
     if (openMobile && window.innerWidth < NARROW_VIEWPORT_PX) {
       this.mobileOriginKey = key;
       if (!this.mobilePreviewOpen()) {
@@ -669,6 +746,7 @@ export class SavedComponent implements OnInit {
     event.preventDefault();
     const next = list[nextIdx];
     this.selectedKey.set(next.key);
+    this.markOpened(next.entry);
     this.focusRow(next.key);
   }
 
@@ -782,7 +860,11 @@ export class SavedComponent implements OnInit {
         this.actionError.set(err.message);
       } else {
         console.warn('Could not add the file.', err);
-        this.actionError.set(writeFailureMessage(err, `Could not add ${file.name}. Try again.`));
+        this.actionError.set(
+          isTransientFailure(err)
+            ? `Adding ${file.name} stopped. Add it again to continue.`
+            : writeFailureMessage(err, `Could not add ${file.name}. Try again.`)
+        );
       }
     } finally {
       this.statusLine.set(null);
@@ -835,6 +917,49 @@ export class SavedComponent implements OnInit {
     }
   }
 
+  openAskDialog(): void {
+    this.addMenuOpen.set(false);
+    this.askDialogOpen.set(true);
+  }
+
+  openVoiceDialog(): void {
+    this.addMenuOpen.set(false);
+    this.voices.error.set(null);
+    this.voiceDialogOpen.set(true);
+  }
+
+  closeVoiceDialog(): void {
+    if (this.voices.phase() === 'idle') {
+      this.voiceDialogOpen.set(false);
+    }
+  }
+
+  onVoiceCancel(event: Event): void {
+    event.preventDefault();
+    this.closeVoiceDialog();
+  }
+
+  async startVoice(): Promise<void> {
+    await this.voices.start();
+  }
+
+  async stopVoice(): Promise<void> {
+    this.showSavedVoice(await this.voices.stop());
+  }
+
+  async retryVoice(): Promise<void> {
+    this.showSavedVoice(await this.voices.save());
+  }
+
+  async discardVoice(): Promise<void> {
+    await this.voices.discard();
+    this.voiceDialogOpen.set(false);
+  }
+
+  clock(seconds: number): string {
+    return formatClock(seconds * MS_PER_SECOND);
+  }
+
   openMeetingDialog(): void {
     this.addMenuOpen.set(false);
     this.includeCall.set(false);
@@ -869,6 +994,24 @@ export class SavedComponent implements OnInit {
     }
   }
 
+  private showSavedVoice(item: SavedVoice | null): void {
+    if (item === null) {
+      return;
+    }
+    this.selectedKey.set(`saved:${item.id}`);
+    this.draftOpen.set(false);
+    this.voiceDialogOpen.set(false);
+    this.announcement.set('Saved');
+  }
+
+  private markOpened(entry: SavedRecordEntry | null): void {
+    if (entry !== null) {
+      this.records.markOpened(entry).catch((err: unknown) => {
+        console.warn('Could not remember that the item was opened.', err);
+      });
+    }
+  }
+
   private openPreviewOnNarrow(): void {
     if (window.innerWidth < NARROW_VIEWPORT_PX && !this.mobilePreviewOpen()) {
       window.history.pushState({ yankMobilePreview: true }, '');
@@ -886,6 +1029,8 @@ export class SavedComponent implements OnInit {
         return `saved ${shortDay(entry.createdAt)}`;
       case 'file':
         return formatByteSize(entry.size);
+      case 'voice':
+        return `voice · ${formatClock(entry.durationMs)}`;
       case 'meeting': {
         if (entry.endedAt === null) {
           return `meeting · ${shortDay(entry.startedAt)}`;
@@ -906,6 +1051,8 @@ export class SavedComponent implements OnInit {
         return `${entry.summary} ${entry.decisions.join(' ')}`;
       case 'file':
         return entry.fileName;
+      case 'voice':
+        return entry.transcript ?? '';
     }
   }
 

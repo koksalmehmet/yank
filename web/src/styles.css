@@ -2195,12 +2195,39 @@ textarea.note-text {
   margin-top: var(--s3);
 }
 
+.ask-list {
+  margin: var(--s3) 0 0;
+  padding-left: var(--s5);
+  font-size: var(--t-16);
+}
+
 .ai-suggestion {
   display: flex;
   align-items: center;
   gap: var(--s2);
   margin: var(--s3) 0 0;
   font-size: var(--t-16);
+}
+
+.read-selection {
+  position: fixed;
+  right: var(--s5);
+  bottom: var(--s5);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--s2);
+}
+
+.read-selection .btn {
+  box-shadow: var(--shadow-float);
+}
+
+.voice-player {
+  width: 100%;
+  max-width: 620px;
+  margin-top: var(--s5);
 }
 
 .reader {

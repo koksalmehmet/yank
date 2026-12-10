@@ -3,7 +3,8 @@
 
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { base64UrlDecode, hexEncode, randomBytes, utf8Decode, utf8Encode } from '../crypto/bytes';
-import { openFileBlob, sealFileBlob } from '../crypto/file-stream';
+import { SealedFileBlob, openFileBlob, sealFileBlob } from '../crypto/file-stream';
+import { PendingUpload, deletePendingUpload, loadPendingUploads, savePendingUpload } from '../crypto/device-store';
 import { FileDescriptor, GCM_TAG_SIZE, fileChunkCount, openFile, sealFile } from '../crypto/protocol';
 import {
   FILE_CONTENT_FILE,
@@ -28,9 +29,11 @@ import {
   SavedRecordEntry,
   SavedSpeaker,
   SavedTodo,
+  SavedVoice,
   SavedWire,
   TRANSCRIPT_MAX_BYTES,
   TranscriptSegment,
+  VOICE_NAME_PREFIX,
   deletedSavedWire,
   fieldValue,
   isWebAddress,
@@ -47,6 +50,7 @@ import { RecordEnvelope } from '../models/sync.models';
 import { AuthService } from './auth.service';
 import { CollectionSink, RecordWriterService, SinkRecord, StoredEnvelope } from './record-writer.service';
 import { SyncApiService } from './sync-api.service';
+import { isTransientFailure } from './sync-http';
 
 /** Something the person must fix in a save form; its message is meant to be shown as it is. */
 export class SavedFormError extends Error {}
@@ -72,6 +76,100 @@ export interface NewMeeting extends MeetingNoteContent {
   readonly segments: readonly TranscriptSegment[];
 }
 
+export interface VoiceRecording {
+  readonly audio: Blob;
+  readonly durationMs: number;
+  readonly startedAt: number;
+}
+
+type UploadReport = (doneBytes: number, totalBytes: number) => void;
+
+type PendingItem =
+  | { readonly kind: 'file'; readonly fileName: string; readonly type: string; readonly size: number; readonly group: string | null }
+  | { readonly kind: 'voice'; readonly durationMs: number; readonly mime: string; readonly startedAt: number; readonly group: string | null };
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function readPendingItem(text: string): PendingItem | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const item = asRecord(parsed);
+  if (item === null) {
+    return null;
+  }
+  const group = item['group'];
+  if (group !== null && typeof group !== 'string') {
+    return null;
+  }
+  if (item['kind'] === 'file' && typeof item['fileName'] === 'string' && typeof item['type'] === 'string' && typeof item['size'] === 'number') {
+    return { kind: 'file', fileName: item['fileName'], type: item['type'], size: item['size'], group };
+  }
+  if (item['kind'] === 'voice' && typeof item['durationMs'] === 'number' && typeof item['mime'] === 'string' && typeof item['startedAt'] === 'number') {
+    return { kind: 'voice', durationMs: item['durationMs'], mime: item['mime'], startedAt: item['startedAt'], group };
+  }
+  return null;
+}
+
+function readDescriptor(bytes: Uint8Array): FileDescriptor | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(utf8Decode(bytes));
+  } catch {
+    return null;
+  }
+  const value = asRecord(parsed);
+  if (
+    value === null ||
+    typeof value['id'] !== 'string' ||
+    typeof value['key'] !== 'string' ||
+    typeof value['sha256'] !== 'string' ||
+    typeof value['length'] !== 'number' ||
+    typeof value['chunks'] !== 'number'
+  ) {
+    return null;
+  }
+  return { id: value['id'], key: value['key'], sha256: value['sha256'], length: value['length'], chunks: value['chunks'] };
+}
+
+function fileIdHex(descriptor: FileDescriptor): string {
+  return hexEncode(base64UrlDecode(descriptor.id));
+}
+
+const UPLOAD_STAGES = 2;
+
+function stagedProgress(report: UploadReport | undefined, size: number): { readonly sealing: UploadReport | undefined; readonly sending: UploadReport | undefined } {
+  const total = size * UPLOAD_STAGES;
+  return {
+    sealing: report ? (done: number) => report(done, total) : undefined,
+    sending: report
+      ? (done: number, sealedTotal: number) => report(size + (sealedTotal === 0 ? 0 : Math.floor((done / sealedTotal) * size)), total)
+      : undefined,
+  };
+}
+
+function voiceKey(recording: VoiceRecording): string {
+  return `voice:${recording.startedAt}`;
+}
+
+function uploadKey(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`;
+}
+
+function audioType(mime: string): string {
+  return mime.split(';')[0].trim();
+}
+
+function voiceName(startedAt: number): string {
+  const when = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(startedAt);
+  return `${VOICE_NAME_PREFIX} · ${when}`;
+}
+
 function savedWire(envelope: RecordEnvelope): SavedWire | null {
   const wire = envelope.item['saved'];
   return typeof wire === 'object' && wire !== null && !Array.isArray(wire) ? (wire as SavedWire) : null;
@@ -92,11 +190,15 @@ export class SavedRecordsService implements CollectionSink {
   private readonly entries = signal<ReadonlyMap<string, SavedRecordEntry>>(new Map());
   private readonly positions = new Map<string, number>();
   private readonly pageTexts = new Map<string, string>();
+  private readonly sealedUploads = new Map<string, SealedFileBlob>();
+  private resuming = false;
 
   /** Note text that could not be saved as the person left it, by note id; a note not yet saved has the id it will be created with. */
   readonly unsavedNotes = signal<ReadonlyMap<string, UnsavedNote>>(new Map());
   /** The newest failure of such a save, for the page to show until it is dismissed. */
   readonly backgroundError = signal<{ readonly message: string; readonly noteKey: string } | null>(null);
+  readonly uploadStatus = signal<string | null>(null);
+  readonly uploadFailure = signal<string | null>(null);
 
   /** Live items, newest first. */
   readonly items = computed<readonly SavedRecordEntry[]>(() =>
@@ -133,6 +235,9 @@ export class SavedRecordsService implements CollectionSink {
     this.entries.set(new Map());
     this.positions.clear();
     this.pageTexts.clear();
+    this.sealedUploads.clear();
+    this.uploadStatus.set(null);
+    this.uploadFailure.set(null);
   }
 
   find(id: string): SavedRecordEntry | null {
@@ -301,42 +406,81 @@ export class SavedRecordsService implements CollectionSink {
   }
 
   /** Saves a file picked on this computer. A file with the same SHA-256 as a live one changes nothing. */
-  async saveFile(file: File, group: string | null, onProgress?: (done: number, total: number) => void): Promise<SavedFile> {
+  async saveFile(file: File, group: string | null, onProgress?: UploadReport): Promise<SavedFile> {
     const fileName = Array.from(file.name).slice(0, FILE_NAME_MAX_CHARS).join('') || 'File';
-    const info = await this.api.getInfo();
-    // The server's limit applies to the sealed file: a version byte plus a tag per chunk.
-    if (file.size + 1 + GCM_TAG_SIZE * fileChunkCount(file.size) > info.maxFileBytes) {
-      throw new SavedFormError(`Your server takes files up to ${Math.floor(info.maxFileBytes / (1024 * 1024))} MB.`);
-    }
-    const sealed = await sealFileBlob(file, onProgress);
+    await this.checkFileSize(file.size);
+    const key = uploadKey(file);
+    const progress = stagedProgress(onProgress, file.size);
+    const sealed = await this.sealOnce(key, file, progress.sealing);
     const sha256 = hexEncode(base64UrlDecode(sealed.descriptor.sha256));
     const duplicate = this.items().find((item): item is SavedFile => item.kind === 'file' && item.sha256 === sha256);
     if (duplicate?.kept) {
+      this.sealedUploads.delete(key);
       return duplicate;
     }
     if (duplicate) {
       // The same file is already a file clip: keeping it moves it into Saved instead of uploading it again.
+      this.sealedUploads.delete(key);
       return (await this.edit(duplicate, (wire, now) => withField(wire, 'kept', true, now))) as SavedFile;
     }
-    await this.uploadBlob(sealed.descriptor, sealed.blob);
+    const item: PendingItem = { kind: 'file', fileName, type: file.type || 'application/octet-stream', size: file.size, group };
+    await this.rememberUpload(sealed.descriptor, file, item);
+    await this.sendSealed(key, sealed, progress.sending);
+    return (await this.finishUpload(key, item, sealed.descriptor)) as SavedFile;
+  }
+
+  async saveVoice(recording: VoiceRecording, group: string | null, onProgress?: UploadReport): Promise<SavedVoice> {
+    const size = recording.audio.size;
+    await this.checkFileSize(size);
+    const key = voiceKey(recording);
+    const progress = stagedProgress(onProgress, size);
+    const sealed = await this.sealOnce(key, recording.audio, progress.sealing);
+    const item: PendingItem = {
+      kind: 'voice',
+      durationMs: recording.durationMs,
+      mime: audioType(recording.audio.type),
+      startedAt: recording.startedAt,
+      group,
+    };
+    await this.rememberUpload(sealed.descriptor, recording.audio, item);
+    await this.sendSealed(key, sealed, progress.sending);
+    return (await this.finishUpload(key, item, sealed.descriptor)) as SavedVoice;
+  }
+
+  async abandonVoice(recording: VoiceRecording): Promise<void> {
+    const key = voiceKey(recording);
+    const sealed = this.sealedUploads.get(key);
+    if (sealed) {
+      this.sealedUploads.delete(key);
+      await this.dropUpload(sealed.descriptor);
+    }
+  }
+
+  async resumeUploads(): Promise<void> {
+    const active = this.auth.session();
+    if (!active || this.resuming) {
+      return;
+    }
+    this.resuming = true;
     try {
-      return (await this.create(
-        'file',
-        fileName,
-        group,
-        { kept: true },
-        {
-          fileName,
-          type: file.type || 'application/octet-stream',
-          size: file.size,
-          sha256,
-          origin: 'save',
-        },
-        { [FILE_CONTENT_FILE]: sealed.descriptor }
-      )) as SavedFile;
-    } catch (err) {
-      await this.deleteFiles([sealed.descriptor]);
-      throw err;
+      for (const entry of await loadPendingUploads(active.serverOrigin, active.keys.accountHeader)) {
+        await this.finishPending(entry);
+      }
+    } finally {
+      this.resuming = false;
+      this.uploadStatus.set(null);
+    }
+  }
+
+  async markOpened(entry: SavedRecordEntry): Promise<void> {
+    if (entry.openedAt === null) {
+      await this.stamp(entry, 'openedAt');
+    }
+  }
+
+  async dismiss(entry: SavedRecordEntry): Promise<void> {
+    if (entry.dismissedAt === null) {
+      await this.stamp(entry, 'dismissedAt');
     }
   }
 
@@ -429,7 +573,7 @@ export class SavedRecordsService implements CollectionSink {
   }
 
   /** Downloads and opens a saved file, four chunks per request, resuming a request that fails. */
-  async downloadFile(file: SavedFile, onProgress?: (done: number, total: number) => void, signal?: AbortSignal): Promise<Blob> {
+  async downloadFile(file: SavedFile | SavedVoice, onProgress?: (done: number, total: number) => void, signal?: AbortSignal): Promise<Blob> {
     const descriptor = file.files[FILE_CONTENT_FILE];
     const headers = this.auth.authHeaders;
     if (!descriptor || !headers) {
@@ -494,12 +638,168 @@ export class SavedRecordsService implements CollectionSink {
     await this.api.putFile(headers, hexEncode(base64UrlDecode(descriptor.id)), stored);
   }
 
-  private async uploadBlob(descriptor: FileDescriptor, stored: Blob): Promise<void> {
+  private async checkFileSize(size: number): Promise<void> {
+    const info = await this.api.getInfo();
+    if (size + 1 + GCM_TAG_SIZE * fileChunkCount(size) > info.maxFileBytes) {
+      throw new SavedFormError(`Your server takes files up to ${Math.floor(info.maxFileBytes / (1024 * 1024))} MB.`);
+    }
+  }
+
+  private async sealOnce(key: string, source: Blob, onProgress?: (doneBytes: number, totalBytes: number) => void): Promise<SealedFileBlob> {
+    const kept = this.sealedUploads.get(key);
+    if (kept) {
+      return kept;
+    }
+    const sealed = await sealFileBlob(source, onProgress);
+    this.sealedUploads.set(key, sealed);
+    return sealed;
+  }
+
+  private async sendSealed(key: string, sealed: SealedFileBlob, onProgress?: UploadReport): Promise<void> {
     const headers = this.auth.authHeaders;
     if (!headers) {
       throw new Error('Not signed in');
     }
-    await this.api.putFileBlob(headers, hexEncode(base64UrlDecode(descriptor.id)), stored);
+    try {
+      await this.api.putFile(headers, fileIdHex(sealed.descriptor), sealed.blob, onProgress);
+    } catch (err) {
+      if (!isTransientFailure(err)) {
+        this.sealedUploads.delete(key);
+        await this.dropUpload(sealed.descriptor);
+      }
+      throw err;
+    }
+  }
+
+  private async finishUpload(key: string, item: PendingItem, descriptor: FileDescriptor): Promise<SavedRecordEntry> {
+    try {
+      const entry = await this.createFromUpload(item, descriptor);
+      this.sealedUploads.delete(key);
+      return entry;
+    } catch (err) {
+      if (!isTransientFailure(err)) {
+        this.sealedUploads.delete(key);
+        await this.deleteFiles([descriptor]);
+        await this.forgetUpload(fileIdHex(descriptor));
+      }
+      throw err;
+    }
+  }
+
+  private createFromUpload(item: PendingItem, descriptor: FileDescriptor): Promise<SavedRecordEntry> {
+    const files = { [FILE_CONTENT_FILE]: descriptor };
+    const idHex = fileIdHex(descriptor);
+    const created =
+      item.kind === 'file'
+        ? this.create(
+            'file',
+            item.fileName,
+            item.group,
+            { kept: true },
+            {
+              fileName: item.fileName,
+              type: item.type,
+              size: item.size,
+              sha256: hexEncode(base64UrlDecode(descriptor.sha256)),
+              origin: 'save',
+            },
+            files,
+            idHex,
+            () => null
+          )
+        : this.create(
+            'voice',
+            voiceName(item.startedAt),
+            item.group,
+            {},
+            { durationMs: Math.max(0, Math.round(item.durationMs)), mime: item.mime },
+            files,
+            idHex,
+            () => null
+          );
+    return created.then(async (entry) => {
+      await this.forgetUpload(idHex);
+      return entry;
+    });
+  }
+
+  private async finishPending(entry: PendingUpload): Promise<void> {
+    const item = readPendingItem(entry.item);
+    const descriptor = readDescriptor(entry.descriptor);
+    if (item === null || descriptor === null) {
+      await this.forgetUpload(entry.fileIdHex);
+      return;
+    }
+    const name = item.kind === 'file' ? item.fileName : voiceName(item.startedAt);
+    const key = `pending:${entry.fileIdHex}`;
+    this.uploadStatus.set(`Finishing ${name}…`);
+    try {
+      const sealed = await sealFileBlob(entry.source, undefined, descriptor);
+      this.sealedUploads.set(key, sealed);
+      await this.sendSealed(key, sealed);
+      await this.createFromUpload(item, sealed.descriptor);
+    } catch (err) {
+      console.warn('Could not finish an unfinished upload.', err);
+      if (!isTransientFailure(err)) {
+        await this.deleteFiles([descriptor]);
+        await this.forgetUpload(entry.fileIdHex);
+        this.uploadFailure.set(`${name} could not be added.`);
+      }
+    } finally {
+      this.sealedUploads.delete(key);
+    }
+  }
+
+  private async rememberUpload(descriptor: FileDescriptor, source: Blob, item: PendingItem): Promise<void> {
+    const active = this.auth.session();
+    if (!active) {
+      return;
+    }
+    try {
+      await savePendingUpload(
+        active.serverOrigin,
+        active.keys.accountHeader,
+        fileIdHex(descriptor),
+        utf8Encode(JSON.stringify(descriptor)),
+        source,
+        JSON.stringify(item)
+      );
+    } catch (err) {
+      console.warn('Could not keep this upload for a restart.', err);
+    }
+  }
+
+  private async forgetUpload(idHex: string): Promise<void> {
+    const active = this.auth.session();
+    if (!active) {
+      return;
+    }
+    try {
+      await deletePendingUpload(active.serverOrigin, active.keys.accountHeader, idHex);
+    } catch (err) {
+      console.warn('Could not forget a finished upload.', err);
+    }
+  }
+
+  private async dropUpload(descriptor: FileDescriptor): Promise<void> {
+    await this.forgetUpload(fileIdHex(descriptor));
+    const headers = this.auth.authHeaders;
+    if (headers) {
+      await this.api.cancelUpload(headers, fileIdHex(descriptor)).catch((err: unknown) => {
+        console.warn('Could not drop the unfinished upload from the server.', err);
+      });
+    }
+  }
+
+  private async stamp(entry: SavedRecordEntry, key: 'openedAt' | 'dismissedAt'): Promise<void> {
+    const now = Date.now();
+    await this.writeEdit(entry, (current) => {
+      const wire = savedWire(current.envelope);
+      if (wire === null || fieldValue(wire, 'deleted') === true || typeof fieldValue(wire, key) === 'number') {
+        return null;
+      }
+      return { v: 1, files: current.envelope.files, item: { ...current.envelope.item, saved: withField(wire, key, now, now) } };
+    });
   }
 
   private async deleteFiles(descriptors: readonly FileDescriptor[]): Promise<void> {

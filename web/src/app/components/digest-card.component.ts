@@ -11,6 +11,7 @@ const ROW_ICONS: Readonly<Record<DigestRowKind, IconName>> = {
   stalled: 'alert',
   todos: 'people',
   back: 'link',
+  related: 'link',
 };
 
 /** The "This morning" card at the top of Recent: agent runs that ended, your open to-dos and saved things to come back to. */
@@ -34,6 +35,9 @@ const ROW_ICONS: Readonly<Record<DigestRowKind, IconName>> = {
                 <span class="clip-title">{{ row.title }}</span>
                 <span class="clip-meta">{{ row.meta }}</span>
               </button>
+              @if (row.kind === 'back' || row.kind === 'related') {
+                <button type="button" class="link-btn" [attr.aria-label]="'Stop bringing back ' + row.title" (click)="stop(row)">Stop</button>
+              }
             } @else {
               <div class="clip-row static">
                 <span class="clip-glyph"><yank-icon [name]="icon(row)" /></span>
@@ -57,6 +61,12 @@ export class DigestCardComponent {
 
   icon(row: DigestRow): IconName {
     return ROW_ICONS[row.kind];
+  }
+
+  stop(row: DigestRow): void {
+    this.digest.stopBringingBack(row).catch((err: unknown) => {
+      console.warn('Could not stop bringing this item back.', err);
+    });
   }
 
   open(row: DigestRow): void {

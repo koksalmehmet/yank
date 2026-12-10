@@ -34,6 +34,7 @@ export const GROUP_NAME_MAX_CHARS = 64;
 export const PAGE_TEXT_FILE = 'text';
 export const MEETING_TRANSCRIPT_FILE = 'transcript';
 export const FILE_CONTENT_FILE = 'content';
+export const VOICE_NAME_PREFIX = 'Voice memo';
 
 /** The item's own fields, as written: `{"saved": {...}}` holds one of these. */
 export type SavedWire = Record<string, unknown>;
@@ -49,6 +50,9 @@ export interface SavedTodo {
 /** A due value below this many is in seconds; the sync formats store milliseconds. */
 const DUE_SECONDS_BELOW = 1e11;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MS_PER_SECOND = 1000;
+const SECONDS_PER_MINUTE = 60;
+const CLOCK_SECONDS_DIGITS = 2;
 /** A due day this many days after the meeting or sooner is shown as a weekday, later ones as a date. */
 const DUE_WEEKDAY_MAX_DAYS = 6;
 /** The owner a to-do carries when this person is the speaker. */
@@ -84,6 +88,12 @@ export function todoDetail(todo: SavedTodo, meetingStartedAt: number, youNames: 
   return parts.length === 0 ? null : parts.join(' · ');
 }
 
+export function formatClock(ms: number): string {
+  const seconds = Math.floor(ms / MS_PER_SECOND);
+  const rest = String(seconds % SECONDS_PER_MINUTE).padStart(CLOCK_SECONDS_DIGITS, '0');
+  return `${Math.floor(seconds / SECONDS_PER_MINUTE)}:${rest}`;
+}
+
 /** The speaker id of this person's own lane in a meeting. */
 export const YOUR_SPEAKER_ID = 'S1';
 
@@ -100,6 +110,8 @@ interface SavedCommon {
   readonly keyword: string | null;
   readonly group: string | null;
   readonly deviceName: string | null;
+  readonly openedAt: number | null;
+  readonly dismissedAt: number | null;
   readonly files: Record<string, FileDescriptor>;
   readonly wire: SavedWire;
   /** The whole stored envelope, so a write carries the keys this client does not know. */
@@ -141,7 +153,15 @@ export interface SavedFile extends SavedCommon {
   readonly origin: string | null;
 }
 
-export type SavedRecordEntry = SavedNote | SavedPage | SavedMeeting | SavedFile;
+export interface SavedVoice extends SavedCommon {
+  readonly kind: 'voice';
+  readonly durationMs: number;
+  readonly mime: string;
+  readonly transcript: string | null;
+  readonly hasAudio: boolean;
+}
+
+export type SavedRecordEntry = SavedNote | SavedPage | SavedMeeting | SavedFile | SavedVoice;
 
 export interface TranscriptSegment {
   readonly speaker: string;
@@ -255,6 +275,8 @@ export function parseSavedRecord(id: string, position: number, envelope: RecordE
     keyword: nonEmptyField(wire, 'keyword'),
     group: nonEmptyField(wire, 'group'),
     deviceName,
+    openedAt: intField(wire, 'openedAt'),
+    dismissedAt: intField(wire, 'dismissedAt'),
     files: envelope.files ?? {},
     wire,
     envelope,
@@ -310,6 +332,21 @@ export function parseSavedRecord(id: string, position: number, envelope: RecordE
         sha256,
         kept: boolField(wire, 'kept') === true,
         origin: typeof wire['origin'] === 'string' ? wire['origin'] : null,
+      };
+    }
+    case 'voice': {
+      const durationMs = typeof wire['durationMs'] === 'number' && Number.isInteger(wire['durationMs']) ? wire['durationMs'] : null;
+      const mime = typeof wire['mime'] === 'string' && wire['mime'].length > 0 ? wire['mime'] : null;
+      if (durationMs === null || durationMs < 0 || mime === null) {
+        return null;
+      }
+      return {
+        ...common,
+        kind: 'voice',
+        durationMs,
+        mime,
+        transcript: nonEmptyField(wire, 'transcript'),
+        hasAudio: common.files[FILE_CONTENT_FILE] !== undefined,
       };
     }
     default:

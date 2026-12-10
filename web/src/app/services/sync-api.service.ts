@@ -3,6 +3,7 @@
 
 import { Injectable, inject } from '@angular/core';
 import { base64UrlEncode, toBuffer } from '../crypto/bytes';
+import { SEALED_CHUNK_BYTES } from '../crypto/file-stream';
 import type { StoredGrant } from '../crypto/device-store';
 import {
   ChangePage,
@@ -31,9 +32,39 @@ import {
 import { GrantService, readTokenFields, type GrantUse } from './grant.service';
 import { OidcService } from './oidc.service';
 import { ServerConfigService } from './server-config.service';
-import { ApiError, readApiError, syncFetch } from './sync-http';
+import { ApiError, isTransientFailure, readApiError, sleep, syncFetch } from './sync-http';
 
 export { ApiError } from './sync-http';
+
+const UPLOAD_OFFSET_HEADER = 'Yank-Upload-Offset';
+const UPLOAD_OFFSET_CONFLICT = 409;
+const UPLOAD_VERSION_BYTES = 1;
+const UPLOAD_MAX_PATCH_BYTES = 4 * 1024 * 1024;
+const UPLOAD_CHUNKS_PER_PATCH = Math.floor((UPLOAD_MAX_PATCH_BYTES - UPLOAD_VERSION_BYTES) / SEALED_CHUNK_BYTES);
+const UPLOAD_RETRIES = 3;
+const UPLOAD_RETRY_BASE_MS = 500;
+
+interface UploadProgress {
+  readonly offset: number;
+  readonly done: boolean;
+}
+
+function nextUploadEnd(offset: number, length: number): number {
+  const piece = UPLOAD_CHUNKS_PER_PATCH * SEALED_CHUNK_BYTES + (offset === 0 ? UPLOAD_VERSION_BYTES : 0);
+  return Math.min(length, offset + piece);
+}
+
+function readUploadProgress(value: unknown, length: number): UploadProgress {
+  const offset: unknown = typeof value === 'object' && value !== null && 'offset' in value ? value.offset : undefined;
+  if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0 || offset > length) {
+    throw new Error('The sync server sent an upload offset that cannot be used.');
+  }
+  const onBoundary = offset === 0 || offset === length || (offset - UPLOAD_VERSION_BYTES) % SEALED_CHUNK_BYTES === 0;
+  if (!onBoundary) {
+    throw new Error('The sync server sent an upload offset that is not on a chunk boundary.');
+  }
+  return { offset, done: offset === length };
+}
 
 export interface AccountAuth {
   readonly serverOrigin: string;
@@ -65,6 +96,7 @@ export class SyncApiService {
   private readonly grants = inject(GrantService);
 
   private oidcRequiredHandler: (() => void) | null = null;
+  private readonly resumableUploadByOrigin = new Map<string, boolean>();
 
   setOidcRequiredHandler(handler: () => void): void {
     this.oidcRequiredHandler = handler;
@@ -268,23 +300,30 @@ export class SyncApiService {
     return new Uint8Array(await response.arrayBuffer());
   }
 
-  async putFile(auth: AccountAuth, fileIdHex: string, storedBytes: Uint8Array): Promise<void> {
+  async putFile(
+    auth: AccountAuth,
+    fileIdHex: string,
+    stored: Blob | Uint8Array,
+    onProgress?: (doneBytes: number, totalBytes: number) => void
+  ): Promise<void> {
+    const body = stored instanceof Blob ? stored : new Blob([toBuffer(stored)]);
+    if (await this.supportsResumableUpload(auth.serverOrigin)) {
+      await this.uploadResumable(auth, fileIdHex, body, onProgress);
+      return;
+    }
     const response = await this.accountFetch(auth, 'PUT', `/v1/files/${fileIdHex}`, {
       headers: { 'Content-Type': 'application/octet-stream' },
-      body: toBuffer(storedBytes),
+      body,
     }, 'use');
     if (!response.ok) {
       await this.fail(response);
     }
+    onProgress?.(body.size, body.size);
   }
 
-  /** Uploads sealed bytes held in a Blob, which the browser keeps outside the script heap. */
-  async putFileBlob(auth: AccountAuth, fileIdHex: string, stored: Blob): Promise<void> {
-    const response = await this.accountFetch(auth, 'PUT', `/v1/files/${fileIdHex}`, {
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: stored,
-    }, 'use');
-    if (!response.ok) {
+  async cancelUpload(auth: AccountAuth, fileIdHex: string): Promise<void> {
+    const response = await this.accountFetch(auth, 'DELETE', `/v1/files/${fileIdHex}/upload`, {}, 'use');
+    if (!response.ok && response.status !== 404) {
       await this.fail(response);
     }
   }
@@ -633,6 +672,80 @@ export class SyncApiService {
   async getLibraryChanges(auth: AccountAuth, libraryId: string, after: number): Promise<LibraryChangesPage> {
     const params = new URLSearchParams({ after: String(after) });
     return this.accountJson<LibraryChangesPage>(auth, 'GET', `/v1/libraries/${libraryId}/changes?${params.toString()}`);
+  }
+
+  private async supportsResumableUpload(serverOrigin: string): Promise<boolean> {
+    const known = this.resumableUploadByOrigin.get(serverOrigin);
+    if (known !== undefined) {
+      return known;
+    }
+    const info = await this.getInfoForServer(serverOrigin);
+    const supported = info.resumableUpload === true;
+    this.resumableUploadByOrigin.set(serverOrigin, supported);
+    return supported;
+  }
+
+  private async uploadResumable(
+    auth: AccountAuth,
+    fileIdHex: string,
+    stored: Blob,
+    onProgress?: (doneBytes: number, totalBytes: number) => void
+  ): Promise<void> {
+    const path = `/v1/files/${fileIdHex}/upload`;
+    let progress: UploadProgress | null = null;
+    let failures = 0;
+    for (;;) {
+      try {
+        progress ??= await this.startUpload(auth, path, stored.size);
+        while (!progress.done) {
+          onProgress?.(progress.offset, stored.size);
+          const sentFrom = progress.offset;
+          const end = nextUploadEnd(sentFrom, stored.size);
+          progress = await this.appendUpload(auth, path, sentFrom, stored.slice(sentFrom, end), stored.size);
+          failures = progress.offset > sentFrom ? 0 : failures + 1;
+          if (failures > UPLOAD_RETRIES) {
+            throw new Error('The sync server is not taking the upload.');
+          }
+        }
+        onProgress?.(stored.size, stored.size);
+        return;
+      } catch (err) {
+        if (!isTransientFailure(err) || failures >= UPLOAD_RETRIES) {
+          throw err;
+        }
+        await sleep(UPLOAD_RETRY_BASE_MS * 2 ** failures);
+        failures += 1;
+        progress = null;
+      }
+    }
+  }
+
+  private async startUpload(auth: AccountAuth, path: string, length: number): Promise<UploadProgress> {
+    const response = await this.accountFetch(auth, 'POST', path, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ length }),
+    }, 'use');
+    if (!response.ok) {
+      await this.fail(response);
+    }
+    return readUploadProgress(await response.json(), length);
+  }
+
+  private async appendUpload(
+    auth: AccountAuth,
+    path: string,
+    offset: number,
+    piece: Blob,
+    length: number
+  ): Promise<UploadProgress> {
+    const response = await this.accountFetch(auth, 'PATCH', path, {
+      headers: { 'Content-Type': 'application/octet-stream', [UPLOAD_OFFSET_HEADER]: String(offset) },
+      body: piece,
+    }, 'use');
+    if (!response.ok && response.status !== UPLOAD_OFFSET_CONFLICT) {
+      await this.fail(response);
+    }
+    return readUploadProgress(await response.json(), length);
   }
 
   private assertBoundOrigin(expectedOrigin: string): string {
