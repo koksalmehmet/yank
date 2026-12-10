@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
+import com.thepatientzero.yank.speech.MeetingTranscript
 import com.thepatientzero.yank.sync.SyncCrypto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -15,7 +16,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
+import java.util.Locale
 
 /** What came of saving a file. */
 sealed interface SaveFileResult {
@@ -121,6 +124,10 @@ class SavedRepository(
         }
     }
 
+    suspend fun markOpened(id: String): SavedItemEntity? = change(id) { record, now -> record.withOpened(now) }
+
+    suspend fun dismiss(id: String): SavedItemEntity? = change(id) { record, now -> record.withDismissed(now) }
+
     // Pages
 
     /** The saved page with this address, if there is one. */
@@ -181,10 +188,46 @@ class SavedRepository(
 
     private fun File.hasBytes(bytes: ByteArray): Boolean = isFile && length() == bytes.size.toLong() && readBytes().contentEquals(bytes)
 
+    suspend fun readPage(address: String, subject: String?): Boolean {
+        val page = PageFetcher.fetch(address)?.takeIf { it.text.isNotBlank() } ?: return false
+        return savePage(address, subject ?: page.title.ifBlank { address }, page.text) != null
+    }
+
     /** The readable text of a page, or null when this phone does not hold it. */
     suspend fun pageText(id: String): String? = withContext(Dispatchers.IO) {
         val file = files.fileFor(id, SavedRecord.FILE_TEXT)
         if (file.isFile) file.readText(Charsets.UTF_8) else null
+    }
+
+    suspend fun textsFor(question: String, kinds: Set<String>, limit: Int): List<LibraryText> = withContext(Dispatchers.IO) {
+        val wanted = question.lowercase(Locale.ROOT).split(NOT_A_WORD).filter { it.length >= MIN_QUESTION_WORD }.toSet()
+        if (wanted.isEmpty()) return@withContext emptyList()
+        dao.getAllLive()
+            .filter { it.kind in kinds }
+            .mapNotNull { item ->
+                val text = textOf(item)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val haystack = "${item.name} $text".lowercase(Locale.ROOT)
+                val score = wanted.count { it in haystack }
+                if (score == 0) null else score to LibraryText(item.id, item.name, text.take(MAX_TEXT_PER_ITEM))
+            }
+            .sortedByDescending { it.first }
+            .take(limit)
+            .map { it.second }
+    }
+
+    private fun textOf(item: SavedItemEntity): String? {
+        val record = item.record() ?: return null
+        return when (item.kind) {
+            SavedRecord.KIND_NOTE -> record.text
+            SavedRecord.KIND_VOICE -> record.voiceTranscript
+            SavedRecord.KIND_PAGE -> files.fileFor(item.id, SavedRecord.FILE_TEXT).takeIf { it.isFile }?.readText(Charsets.UTF_8)
+            SavedRecord.KIND_MEETING -> {
+                val transcript = files.fileFor(item.id, SavedRecord.FILE_TRANSCRIPT).takeIf { it.isFile }
+                    ?.readText(Charsets.UTF_8)?.let { MeetingTranscript.readable(it, record.speakers) }
+                listOf(record.summary, record.decisions.joinToString("\n"), transcript.orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n")
+            }
+            else -> null
+        }
     }
 
     /** Remembers the sentence where read aloud stopped. */
@@ -205,6 +248,7 @@ class SavedRepository(
         summary: String = "",
         decisions: List<String> = emptyList(),
         todos: List<SavedTodo> = emptyList(),
+        audio: File? = null,
     ): SavedItemEntity? = withContext(Dispatchers.IO) {
         if (transcript.size > SavedRecord.MAX_TRANSCRIPT_BYTES) return@withContext null
         database.withTransaction {
@@ -216,10 +260,18 @@ class SavedRepository(
                 .with(SavedRecord.SUMMARY, JsonPrimitive(SavedRecord.cutToBytes(summary, SavedRecord.MAX_SUMMARY_BYTES)), now)
                 .with(SavedRecord.DECISIONS, SavedRecord.decisionsJson(decisions), now)
                 .with(SavedRecord.TODOS, SavedRecord.todosJson(todos), now)
+                .let { if (audio != null) it.with(SavedRecord.HAS_AUDIO, JsonPrimitive(true), now) else it }
             val saved = insert(record)
             files.write(saved.id, SavedRecord.FILE_TRANSCRIPT, transcript)
+            audio?.let { files.receive(it, saved.id, SavedRecord.FILE_CONTENT) }
             saved
         }
+    }
+
+    suspend fun removeMeetingAudio(id: String): SavedItemEntity? {
+        val changed = change(id) { record, now -> if (record.kind == SavedRecord.KIND_MEETING) record.withoutAudio(now) else record }
+        withContext(Dispatchers.IO) { files.fileFor(id, SavedRecord.FILE_CONTENT).delete() }
+        return changed
     }
 
     /** Ticks or unticks a to-do of a meeting. */
@@ -231,6 +283,21 @@ class SavedRepository(
         )
     }
 
+    suspend fun createVoice(audio: File, durationMs: Long, mimeType: String, name: String, transcript: String?): SavedItemEntity =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val now = System.currentTimeMillis()
+                val base = SavedRecord.voice(newId(), name, durationMs, mimeType, now, deviceName = deviceName)
+                val record = transcript?.takeIf { it.isNotBlank() }?.let { base.withTranscript(it, now) } ?: base
+                val saved = insert(record)
+                files.receive(audio, record.id, SavedRecord.FILE_CONTENT)
+                saved
+            }
+        }
+
+    suspend fun setTranscript(id: String, text: String): SavedItemEntity? =
+        change(id) { record, now -> if (record.kind == SavedRecord.KIND_VOICE) record.withTranscript(text, now) else record }
+
     // Files
 
     /**
@@ -238,56 +305,81 @@ class SavedRepository(
      * is returned unchanged. [kept] is true for a Saved file and false for a file clip.
      */
     suspend fun saveFile(source: Uri, origin: String, kept: Boolean, group: String? = null): SaveFileResult =
-        withContext(Dispatchers.IO) {
-            val resolver = context.contentResolver
-            val name = displayNameOf(source) ?: DEFAULT_FILE_NAME
-            val staged = File(stagingDirectory(), "saved_${newId()}.tmp")
-            try {
-                val mime = resolver.getType(source).orEmpty()
-                val digest = MessageDigest.getInstance("SHA-256")
-                var size = 0L
-                val input = resolver.openInputStream(source) ?: return@withContext SaveFileResult.Failed("Could not read the file.")
-                input.use { stream ->
-                    FileOutputStream(staged).use { output ->
-                        val buffer = ByteArray(COPY_BUFFER_BYTES)
-                        while (true) {
-                            val read = stream.read(buffer)
-                            if (read < 0) break
-                            size += read
-                            if (size > MAX_FILE_BYTES) return@withContext SaveFileResult.Failed(TOO_LARGE_MESSAGE)
-                            digest.update(buffer, 0, read)
-                            output.write(buffer, 0, read)
-                        }
+        saveStream(
+            origin = origin,
+            kept = kept,
+            group = group,
+            name = { displayNameOf(source) ?: DEFAULT_FILE_NAME },
+            mimeType = { context.contentResolver.getType(source).orEmpty() },
+            open = { context.contentResolver.openInputStream(source) },
+        )
+
+    suspend fun saveLocalFile(source: File, fileName: String, mimeType: String, origin: String, kept: Boolean): SaveFileResult =
+        saveStream(
+            origin = origin,
+            kept = kept,
+            group = null,
+            name = { fileName },
+            mimeType = { mimeType },
+            open = { source.inputStream() },
+        )
+
+    private suspend fun saveStream(
+        origin: String,
+        kept: Boolean,
+        group: String?,
+        name: () -> String,
+        mimeType: () -> String,
+        open: () -> InputStream?,
+    ): SaveFileResult = withContext(Dispatchers.IO) {
+        val staged = File(stagingDirectory(), "saved_${newId()}.tmp")
+        try {
+            val fileName = name()
+            val mime = mimeType()
+            val digest = MessageDigest.getInstance("SHA-256")
+            var size = 0L
+            val input = open() ?: return@withContext SaveFileResult.Failed("Could not read the file.")
+            input.use { stream ->
+                FileOutputStream(staged).use { output ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        size += read
+                        if (size > MAX_FILE_BYTES) return@withContext SaveFileResult.Failed(TOO_LARGE_MESSAGE)
+                        digest.update(buffer, 0, read)
+                        output.write(buffer, 0, read)
                     }
                 }
-                val sha = SyncCrypto.hexEncode(digest.digest())
-                database.withTransaction {
-                    dao.findLiveFile(sha)?.let { return@withTransaction SaveFileResult.AlreadySaved(it) }
-                    val record = SavedRecord.file(
-                        id = newId(),
-                        fileName = name,
-                        mimeType = mime,
-                        size = size,
-                        sha256 = sha,
-                        origin = origin,
-                        kept = kept,
-                        nowMs = System.currentTimeMillis(),
-                        group = group,
-                        deviceName = deviceName,
-                    )
-                    val saved = insert(record)
-                    files.receive(staged, record.id, SavedRecord.FILE_CONTENT)
-                    SaveFileResult.Saved(saved)
-                }
-            } catch (error: IOException) {
-                SaveFileResult.Failed("Could not read the file.")
-            } catch (error: SecurityException) {
-                // The app no longer holds the grant for this file.
-                SaveFileResult.Failed("Could not read the file.")
-            } finally {
-                staged.delete()
             }
+            val sha = SyncCrypto.hexEncode(digest.digest())
+            database.withTransaction {
+                dao.findLiveFile(sha)?.let { return@withTransaction SaveFileResult.AlreadySaved(it) }
+                val record = SavedRecord.file(
+                    id = newId(),
+                    fileName = fileName,
+                    mimeType = mime,
+                    size = size,
+                    sha256 = sha,
+                    origin = origin,
+                    kept = kept,
+                    nowMs = System.currentTimeMillis(),
+                    group = group,
+                    deviceName = deviceName,
+                )
+                val saved = insert(record)
+                files.receive(staged, record.id, SavedRecord.FILE_CONTENT)
+                SaveFileResult.Saved(saved)
+            }
+        } catch (error: IOException) {
+            SaveFileResult.Failed("Could not read the file.")
+        } catch (error: SecurityException) {
+            // The app no longer holds the grant for this file.
+            SaveFileResult.Failed("Could not read the file.")
+        } finally {
+            staged.delete()
         }
+    }
 
     /** Makes a file clip a Saved file, so "Keep clips for" no longer deletes it. */
     suspend fun keepFile(id: String): SavedItemEntity? =
@@ -344,5 +436,8 @@ class SavedRepository(
         const val DEFAULT_FILE_NAME = "File"
         const val COPY_BUFFER_BYTES = 64 * 1024
         const val SHELF_ORIGIN = "shelf"
+        const val MIN_QUESTION_WORD = 3
+        const val MAX_TEXT_PER_ITEM = 8_000
+        val NOT_A_WORD = Regex("[^\\p{L}\\p{N}]+")
     }
 }

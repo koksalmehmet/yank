@@ -6,6 +6,7 @@ package com.thepatientzero.yank.data
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.room.withTransaction
 import com.thepatientzero.yank.sync.SyncCrypto
 import com.thepatientzero.yank.sync.SyncEngine
@@ -40,6 +41,12 @@ data class ClipClassification(
     val kind: ClipKind,
     val swatchColorInt: Int?,
 )
+
+sealed interface ClipSaveResult {
+    data class Saved(val name: String, val alreadySaved: Boolean, val readPage: String?) : ClipSaveResult
+
+    data class Failed(val message: String) : ClipSaveResult
+}
 
 class ClipRepository(
     private val context: Context,
@@ -271,6 +278,53 @@ class ClipRepository(
             )
             null
         }
+    }
+
+    suspend fun saveClip(clipId: String): ClipSaveResult = withContext(Dispatchers.IO) {
+        val clip = clipDao.getById(clipId)?.takeIf { it.deletedAtMs == null } ?: return@withContext ClipSaveResult.Failed("That clip is gone.")
+        if (clip.type == TYPE_IMAGE) return@withContext saveImageClip(clip)
+        val text = fullTextFor(clip)?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext ClipSaveResult.Failed("There is nothing to save.")
+        when {
+            SavedContent.isLink(text) && SavedRecord.isWebAddress(text) -> {
+                val address = LinkCleaner.load(context).clean(text)
+                val existing = saved.existingPage(address)
+                val page = saved.savePage(address, existing?.name ?: address, readableText = null)
+                    ?: return@withContext ClipSaveResult.Failed("Could not save this link.")
+                ClipSaveResult.Saved(page.name, alreadySaved = existing != null, readPage = address)
+            }
+            text.toByteArray(Charsets.UTF_8).size <= SavedRecord.MAX_NOTE_BYTES -> {
+                val existing = saved.existingNote(text)
+                val note = existing ?: saved.createNote(text) ?: return@withContext ClipSaveResult.Failed("Could not save this text.")
+                ClipSaveResult.Saved(note.name, alreadySaved = existing != null, readPage = null)
+            }
+            else -> saveLongText(text)
+        }
+    }
+
+    private suspend fun saveImageClip(clip: ClipEntity): ClipSaveResult {
+        val filename = clip.imageFilename ?: return ClipSaveResult.Failed("The image is not on this phone.")
+        val file = imageFileFor(filename).takeIf { it.isFile } ?: return ClipSaveResult.Failed("The image is not on this phone.")
+        val extension = file.extension
+        val name = displayTitle(clip).replace('/', '-').takeCharacters(SavedRecord.MAX_NAME_CHARACTERS)
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: OCTET_STREAM
+        return fileResult(saved.saveLocalFile(file, "$name.$extension", mime, SavedRecord.ORIGIN_SAVE, kept = true))
+    }
+
+    private suspend fun saveLongText(text: String): ClipSaveResult {
+        val staged = File(stagingDirectory(), "long_text_${SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH))}.txt")
+        return try {
+            staged.writeText(text, Charsets.UTF_8)
+            val name = SavedContent.nameFor(text).replace('/', '-')
+            fileResult(saved.saveLocalFile(staged, "$name.txt", TEXT_PLAIN, SavedRecord.ORIGIN_SAVE, kept = true))
+        } finally {
+            staged.delete()
+        }
+    }
+
+    private fun fileResult(result: SaveFileResult): ClipSaveResult = when (result) {
+        is SaveFileResult.Saved -> ClipSaveResult.Saved(result.item.name, alreadySaved = false, readPage = null)
+        is SaveFileResult.AlreadySaved -> ClipSaveResult.Saved(result.item.name, alreadySaved = true, readPage = null)
+        is SaveFileResult.Failed -> ClipSaveResult.Failed(result.message)
     }
 
     /** Adds a text item or a link to Saved, whichever [text] is. It waits for upload. */
@@ -750,6 +804,8 @@ class ClipRepository(
         private const val STAGING_DIR_NAME = "sync_staging"
         private const val MILLIS_PER_DAY = 86_400_000L
         private const val MAX_TITLE_LENGTH = 120
+        private const val OCTET_STREAM = "application/octet-stream"
+        private const val TEXT_PLAIN = "text/plain"
         private const val MAX_COLOR_TEXT_LENGTH = 48
 
         private val HEX_COLOR_REGEX = Regex("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")

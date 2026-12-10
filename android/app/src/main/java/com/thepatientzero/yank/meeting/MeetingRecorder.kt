@@ -20,8 +20,10 @@ import com.thepatientzero.yank.speech.SPEECH_SAMPLE_RATE
 import com.thepatientzero.yank.speech.SpeechFailure
 import com.thepatientzero.yank.speech.SpeechRuntime
 import com.thepatientzero.yank.speech.TranscriptSegment
+import com.thepatientzero.yank.speech.VoiceMemoEncoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -30,7 +32,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.Date
 
 /** What the meeting recorder is doing. */
@@ -78,13 +82,6 @@ class MeetingRecorder(
     private var recordingEnded = false
 
     private val directory: File get() = File(context.filesDir, DIRECTORY).also { it.mkdirs() }
-
-    /** The audio of a saved meeting, or null when this phone does not hold it. */
-    fun audioOf(itemId: String): File? = File(directory, "$itemId.$EXTENSION").takeIf { it.isFile }
-
-    fun deleteAudio(itemId: String) {
-        audioOf(itemId)?.delete()
-    }
 
     /** Recordings that never became meetings. */
     fun unfinished(): List<UnfinishedRecording> =
@@ -229,6 +226,7 @@ class MeetingRecorder(
         }
         mutableState.value = MeetingState.Processing(title, 0f)
         val jobNumber = speech.newJob()
+        val audio = File(directory, "${file.nameWithoutExtension}.${VoiceMemoEncoder.EXTENSION}")
         try {
             val words = live?.words.orEmpty() + when (
                 val result = speech.transcribeRecording(recording, jobNumber, from = live?.coveredSamples ?: 0L) { done ->
@@ -250,6 +248,13 @@ class MeetingRecorder(
             val segments = MeetingTranscript.segments(words, turns)
             val speakers = MeetingTranscript.speakers(segments)
             val written = writeNotes(segments, speakers, startedAtMs)
+            try {
+                withContext(Dispatchers.IO) { VoiceMemoEncoder.encode(recording, audio) }
+            } catch (error: IOException) {
+                Log.w(TAG, "Could not keep the recording as audio: ${error.message}")
+                mutableState.value = MeetingState.Failed("The recording could not be stored. It is still on this phone.")
+                return
+            }
             val entity = saved.createMeeting(
                 name = title,
                 startedAtMs = startedAtMs,
@@ -259,14 +264,13 @@ class MeetingRecorder(
                 summary = written?.summary.orEmpty(),
                 decisions = written?.decisions.orEmpty(),
                 todos = written?.todos.orEmpty(),
+                audio = audio,
             )
             if (entity == null) {
                 mutableState.value = MeetingState.Failed("The transcript is too long to save. The recording is still on this phone.")
                 return
             }
-            if (!file.renameTo(File(directory, "${entity.id}.$EXTENSION"))) {
-                Log.w(TAG, "The recording could not be filed under the meeting; it stays as it is")
-            }
+            file.delete()
             mutableState.value = MeetingState.Saved(entity.id)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -274,6 +278,7 @@ class MeetingRecorder(
             Log.w(TAG, "Turning the recording into a meeting failed: ${error.message}", error)
             mutableState.value = MeetingState.Failed("The meeting could not be written down. The recording is still on this phone.")
         } finally {
+            audio.delete()
             activeFile = null
         }
     }

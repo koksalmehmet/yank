@@ -126,6 +126,7 @@ fun SpeechScreen(
                     modifier = Modifier.padding(YankSpace.s4),
                 )
             }
+            SpeechModelSetup(models)
             GroupTitle("Microphone")
             GroupCard {
                 GroupRow(

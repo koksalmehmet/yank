@@ -145,6 +145,10 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
             report("No voice for your language is installed. Add one in the phone's text-to-speech settings.")
             return
         }
+        if (!useOnDeviceVoice(tts, language?.takeIf { textVoice } ?: Locale.getDefault())) {
+            report("No on-device voice for this language is installed. Add one in the phone's text-to-speech settings.")
+            return
+        }
         for (index in start until parts.size) {
             val pieces = speakable(parts[index])
             pieces.forEachIndexed { piece, text ->
@@ -152,6 +156,20 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
             }
         }
         mutableState.value = ReadAloudState.Speaking(start, parts.size)
+    }
+
+    private fun useOnDeviceVoice(tts: TextToSpeech, locale: Locale): Boolean {
+        val current = tts.voice
+        if (current != null && !current.isNetworkConnectionRequired) return true
+        val voices = tts.voices.orEmpty()
+        if (current == null && voices.isEmpty()) return true
+        val best = voices
+            .filter { voice ->
+                !voice.isNetworkConnectionRequired && voice.locale.language == locale.language &&
+                    TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in voice.features.orEmpty()
+            }
+            .maxByOrNull { it.quality } ?: return false
+        return tts.setVoice(best) == TextToSpeech.SUCCESS
     }
 
     private fun progress(utteranceId: String?, finished: Boolean) {

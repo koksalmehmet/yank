@@ -80,6 +80,7 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         )
     }
     val hasTranscript: Boolean get() = bool(HAS_TRANSCRIPT) ?: false
+    val hasAudio: Boolean get() = bool(HAS_AUDIO) ?: false
 
     // File
     val fileName: String? get() = attribute("fileName")
@@ -87,6 +88,13 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
     val size: Long? get() = longAttribute("size")
     val sha256: String? get() = attribute("sha256")
     val origin: String? get() = attribute("origin")
+
+    val durationMs: Long? get() = longAttribute(DURATION_MS)
+    val audioMime: String? get() = attribute(MIME)
+    val voiceTranscript: String? get() = string(VOICE_TRANSCRIPT)?.ifBlank { null }
+
+    val openedAtMs: Long? get() = long(OPENED_AT)
+    val dismissedAtMs: Long? get() = long(DISMISSED_AT)
 
     /** A Saved file stays. A file clip is deleted by "Keep clips for". */
     val isKept: Boolean get() = bool(KEPT) ?: false
@@ -97,8 +105,11 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
             if (isDeleted) return emptySet()
             return when (kind) {
                 KIND_PAGE -> if (hasText) setOf(FILE_TEXT) else emptySet()
-                KIND_MEETING -> if (hasTranscript) setOf(FILE_TRANSCRIPT) else emptySet()
-                KIND_FILE -> setOf(FILE_CONTENT)
+                KIND_MEETING -> buildSet {
+                    if (hasTranscript) add(FILE_TRANSCRIPT)
+                    if (hasAudio) add(FILE_CONTENT)
+                }
+                KIND_FILE, KIND_VOICE -> setOf(FILE_CONTENT)
                 else -> emptySet()
             }
         }
@@ -146,6 +157,15 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         with(GROUP, group?.trim()?.ifEmpty { null }?.let { JsonPrimitive(it) } ?: JsonNull, nowMs)
 
     fun withReadIndex(index: Int, nowMs: Long): SavedRecord = with(READ_INDEX, JsonPrimitive(maxOf(index, 0)), nowMs)
+
+    fun withoutAudio(nowMs: Long): SavedRecord = if (hasAudio) with(HAS_AUDIO, JsonPrimitive(false), nowMs) else this
+
+    fun withOpened(nowMs: Long): SavedRecord = if (openedAtMs != null) this else with(OPENED_AT, JsonPrimitive(nowMs), nowMs)
+
+    fun withDismissed(nowMs: Long): SavedRecord = if (dismissedAtMs != null) this else with(DISMISSED_AT, JsonPrimitive(nowMs), nowMs)
+
+    fun withTranscript(text: String, nowMs: Long): SavedRecord =
+        with(VOICE_TRANSCRIPT, JsonPrimitive(cutToBytes(text, MAX_VOICE_TRANSCRIPT_BYTES)), nowMs)
 
     /** Deleting keeps every change time and empties the values. A deleted record names no files. */
     fun deleted(nowMs: Long): SavedRecord {
@@ -216,13 +236,20 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         const val DECISIONS = "decisions"
         const val TODOS = "todos"
         const val HAS_TRANSCRIPT = "hasTranscript"
+        const val HAS_AUDIO = "hasAudio"
         const val KEPT = "kept"
+        const val OPENED_AT = "openedAt"
+        const val DISMISSED_AT = "dismissedAt"
+        const val VOICE_TRANSCRIPT = "transcript"
+        const val DURATION_MS = "durationMs"
+        const val MIME = "mime"
 
         const val KIND_NOTE = "note"
         const val KIND_PAGE = "page"
         const val KIND_MEETING = "meeting"
         const val KIND_FILE = "file"
-        val KINDS = setOf(KIND_NOTE, KIND_PAGE, KIND_MEETING, KIND_FILE)
+        const val KIND_VOICE = "voice"
+        val KINDS = setOf(KIND_NOTE, KIND_PAGE, KIND_MEETING, KIND_FILE, KIND_VOICE)
 
         const val FILE_TEXT = "text"
         const val FILE_TRANSCRIPT = "transcript"
@@ -237,6 +264,7 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         const val MAX_SUMMARY_BYTES = 64 * 1024
         const val MAX_PAGE_TEXT_BYTES = 2 * 1024 * 1024
         const val MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
+        const val MAX_VOICE_TRANSCRIPT_BYTES = 256 * 1024
         const val MAX_ADDRESS_CHARACTERS = 2048
 
         /** True for an address that opens a web page: http or https, and nothing else. */
@@ -393,6 +421,23 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
                 ),
             )
             item[KEPT] = field(JsonPrimitive(kept), nowMs)
+            return SavedRecord(id, JsonObject(item))
+        }
+
+        fun voice(
+            id: String,
+            name: String,
+            durationMs: Long,
+            mimeType: String,
+            nowMs: Long,
+            group: String? = null,
+            deviceOrigin: String? = null,
+            deviceName: String? = null,
+        ): SavedRecord {
+            val item = start(
+                KIND_VOICE, name.takeCharacters(MAX_NAME_CHARACTERS), group, null, nowMs, deviceOrigin, deviceName,
+                attributes = mapOf(DURATION_MS to JsonPrimitive(durationMs), MIME to JsonPrimitive(mimeType)),
+            )
             return SavedRecord(id, JsonObject(item))
         }
 

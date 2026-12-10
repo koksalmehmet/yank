@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -94,10 +95,12 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.thepatientzero.yank.R
+import com.thepatientzero.yank.YankApplication
 import com.thepatientzero.yank.capture.ClipboardCapture
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipKind
 import com.thepatientzero.yank.data.ClipRepository
+import com.thepatientzero.yank.data.ClipSaveResult
 import com.thepatientzero.yank.data.ClipTimeGroup
 import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.QuicklinkEntity
@@ -144,6 +147,8 @@ import kotlinx.coroutines.withContext
 private const val CLIPS_TAG = "YankClipsScreen"
 private const val TOAST_DURATION_MS = 1500L
 private const val QUERY_BLANK = "{query}"
+private const val SAVED_ACTION_ROWS = 2
+private const val SAVED_ACTION_ROWS_WITH_ASK = 3
 private val SEARCH_HEIGHT = 48.dp
 private val SEARCH_ICON = 20.dp
 private val SEARCH_PADDING = 18.dp
@@ -197,6 +202,7 @@ private fun libraryIcon(item: SavedItemEntity) = when (item.kind) {
     SavedRecord.KIND_PAGE -> Icons.Outlined.Public
     SavedRecord.KIND_MEETING -> Icons.Outlined.Groups
     SavedRecord.KIND_FILE -> Icons.AutoMirrored.Outlined.InsertDriveFile
+    SavedRecord.KIND_VOICE -> Icons.Outlined.Mic
     else -> Icons.Outlined.Description
 }
 
@@ -204,7 +210,8 @@ private fun libraryMatches(item: SavedItemEntity, needle: String): Boolean =
     item.name.lowercase().contains(needle) ||
         item.group?.lowercase()?.contains(needle) == true ||
         item.keyword?.lowercase()?.contains(needle) == true ||
-        item.address?.lowercase()?.contains(needle) == true
+        item.address?.lowercase()?.contains(needle) == true ||
+        item.record()?.let { it.voiceTranscript?.lowercase()?.contains(needle) == true || it.summary.lowercase().contains(needle) } == true
 
 private fun readClipboardText(context: Context): String {
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
@@ -233,6 +240,8 @@ fun ClipsScreen(
     onOpenSettings: () -> Unit,
     onOpenSaved: (String) -> Unit,
     onNewNote: () -> Unit,
+    onNewVoice: () -> Unit,
+    onAskLibrary: (() -> Unit)?,
     digestCard: DigestCard?,
     onOpenDigest: () -> Unit,
     onDismissDigest: () -> Unit,
@@ -381,6 +390,35 @@ fun ClipsScreen(
             syncEngine.requestBackgroundSync()
             performYankHaptic(view, YankHaptic.CONFIRM)
             showToast("Saved")
+        }
+    }
+
+    fun saveClipNow(clip: ClipEntity) {
+        scope.launch {
+            val result = try {
+                repository.saveClip(clip.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(CLIPS_TAG, "Could not save clip: ${error.message}", error)
+                ClipSaveResult.Failed("Could not save clip.")
+            }
+            when (result) {
+                is ClipSaveResult.Saved -> {
+                    syncEngine.requestBackgroundSync()
+                    performYankHaptic(view, YankHaptic.CONFIRM)
+                    showToast(if (result.alreadySaved) "Already in Saved" else "Saved")
+                    result.readPage?.let { address ->
+                        (context.applicationContext as YankApplication).applicationScope.launch {
+                            if (repository.saved.readPage(address, null)) syncEngine.requestBackgroundSync()
+                        }
+                    }
+                }
+                is ClipSaveResult.Failed -> {
+                    performYankHaptic(view, YankHaptic.REJECT)
+                    showToast(result.message, isError = true)
+                }
+            }
         }
     }
 
@@ -647,17 +685,14 @@ fun ClipsScreen(
                                             performYankHaptic(view, YankHaptic.LONG_PRESS)
                                             actionsClip = row.clip
                                         },
-                                        onSave = {
-                                            saveProblem = null
-                                            savingClip = row.clip
-                                        },
+                                        onSave = { saveClipNow(row.clip) },
                                         onDelete = { deleteClip(row.clip) },
                                         modifier = itemModifier.listCardRow(row.first, row.last),
                                     )
                                 }
                             }
                         }
-                        else -> ClipCardList(cardRanges = listOf(0..savedRows.size)) {
+                        else -> ClipCardList(cardRanges = listOf(0 until (if (onAskLibrary != null) SAVED_ACTION_ROWS_WITH_ASK else SAVED_ACTION_ROWS) + savedRows.size)) {
                             item(key = "new_note") {
                                 YankRow(
                                     leading = { ClipGlyph(Icons.Outlined.Add) },
@@ -665,12 +700,42 @@ fun ClipsScreen(
                                     titleMono = false,
                                     trailing = "",
                                     trailingMono = false,
-                                    showDivider = savedRows.isNotEmpty(),
+                                    showDivider = true,
                                     onClick = onNewNote,
                                     onLongClick = null,
                                     modifier = (if (reduceMotion) Modifier else Modifier.animateItem())
-                                        .listCardRow(first = true, last = savedRows.isEmpty()),
+                                        .listCardRow(first = true, last = false),
                                 )
+                            }
+                            item(key = "new_voice") {
+                                YankRow(
+                                    leading = { ClipGlyph(Icons.Outlined.Mic) },
+                                    title = "Voice memo",
+                                    titleMono = false,
+                                    trailing = "",
+                                    trailingMono = false,
+                                    showDivider = onAskLibrary != null || savedRows.isNotEmpty(),
+                                    onClick = onNewVoice,
+                                    onLongClick = null,
+                                    modifier = (if (reduceMotion) Modifier else Modifier.animateItem())
+                                        .listCardRow(first = false, last = onAskLibrary == null && savedRows.isEmpty()),
+                                )
+                            }
+                            if (onAskLibrary != null) {
+                                item(key = "ask_library") {
+                                    YankRow(
+                                        leading = { ClipGlyph(Icons.Outlined.Search) },
+                                        title = "Ask your library",
+                                        titleMono = false,
+                                        trailing = "",
+                                        trailingMono = false,
+                                        showDivider = savedRows.isNotEmpty(),
+                                        onClick = onAskLibrary,
+                                        onLongClick = null,
+                                        modifier = (if (reduceMotion) Modifier else Modifier.animateItem())
+                                            .listCardRow(first = false, last = savedRows.isEmpty()),
+                                    )
+                                }
                             }
                             itemsIndexed(items = savedRows, key = { _, row -> row.key }) { index, row ->
                                 val showDivider = index < savedRows.lastIndex
@@ -787,6 +852,10 @@ fun ClipsScreen(
                 copyClip(actionTarget)
             },
             onSave = {
+                actionsClip = null
+                saveClipNow(actionTarget)
+            },
+            onSaveAsSnippet = {
                 actionsClip = null
                 saveProblem = null
                 savingClip = actionTarget
@@ -1188,7 +1257,7 @@ private fun SwipeableClipRow(
     SwipeToDismissBox(
         state = dismissState,
         modifier = modifier,
-        enableDismissFromStartToEnd = SavedContent.textOf(clip) != null,
+        enableDismissFromStartToEnd = !clip.isPinned,
         onDismiss = { direction ->
             when (direction) {
                 SwipeToDismissBoxValue.StartToEnd -> scope.launch {
@@ -1222,7 +1291,7 @@ private fun SwipeableClipRow(
                 if (saving) {
                     Icon(
                         imageVector = Icons.Outlined.BookmarkBorder,
-                        contentDescription = "Save…",
+                        contentDescription = "Save",
                         tint = colors.ink,
                     )
                 } else if (deleting) {

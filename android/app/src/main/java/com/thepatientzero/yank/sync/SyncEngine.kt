@@ -2916,7 +2916,7 @@ class SyncEngine(
                 SyncCrypto.sealFileStreaming(plainTemp, sealedTemp)
             }
             val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(descriptor.id))
-            http.uploadFile(config.serverAddress, config.accountKeys, fileIdHex, sealedTemp)
+            uploadSealedFile(config, info, fileIdHex, sealedTemp)
             return descriptor
         } finally {
             plainTemp.delete()
@@ -3600,8 +3600,9 @@ class SyncEngine(
                 return stagedDescObj
             }
             val sealedFile = stagedSealedFile(staged.fileIdHex)
+            if (info.resumableUpload && (!sealedFile.exists() || sealedFile.length() != sealedSize)) resealStagedFile(staged, stagedDescObj, localFile, sealedFile)
             if (sealedFile.exists() && sealedFile.length() == sealedSize) {
-                http.uploadFile(config.serverAddress, config.accountKeys, staged.fileIdHex, sealedFile)
+                uploadSealedFile(config, info, staged.fileIdHex, sealedFile)
                 stagedUploadDao.upsert(staged.copy(uploaded = true))
                 sealedFile.delete()
                 return stagedDescObj
@@ -3613,6 +3614,8 @@ class SyncEngine(
             stagedSealedFile(staged.fileIdHex).delete()
             if (staged.uploaded) {
                 pendingFileRemovalDao.insert(PendingFileRemovalEntity(config.accountIdHex, staged.fileIdHex))
+            } else if (info.resumableUpload) {
+                abandonPendingUpload(config, staged.fileIdHex)
             }
             stagedUploadDao.deleteField(config.accountIdHex, clipId, fieldName)
         }
@@ -3635,10 +3638,40 @@ class SyncEngine(
             uploaded = false,
         )
         stagedUploadDao.upsert(newStaged)
-        http.uploadFile(config.serverAddress, config.accountKeys, fileIdHex, sealedFile)
+        uploadSealedFile(config, info, fileIdHex, sealedFile)
         stagedUploadDao.upsert(newStaged.copy(uploaded = true))
         sealedFile.delete()
         return descObj
+    }
+
+    private suspend fun uploadSealedFile(config: StoredSyncConfig, info: ServerInfo, fileIdHex: String, sealedFile: File) {
+        if (info.resumableUpload) {
+            http.uploadFileResumable(config.serverAddress, config.accountKeys, fileIdHex, sealedFile)
+        } else {
+            http.uploadFile(config.serverAddress, config.accountKeys, fileIdHex, sealedFile)
+        }
+    }
+
+    private suspend fun resealStagedFile(staged: StagedUploadEntity, descriptorObj: JsonObject, plainFile: File, sealedFile: File) {
+        val descriptor = parseFileDescriptor(descriptorObj) ?: return
+        withContext(Dispatchers.IO) {
+            SyncCrypto.sealFileStreaming(
+                plainFile = plainFile,
+                sealedOutFile = sealedFile,
+                fileId = SyncCrypto.hexDecode(staged.fileIdHex),
+                fileKey = SyncCrypto.base64UrlDecode(descriptor.key),
+            )
+        }
+    }
+
+    private suspend fun abandonPendingUpload(config: StoredSyncConfig, fileIdHex: String) {
+        try {
+            http.abandonUpload(config.serverAddress, config.accountKeys, fileIdHex)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: IOException) {
+            Log.w(TAG, "Could not drop the pending upload $fileIdHex: ${error.message}")
+        }
     }
 
     private suspend fun deleteRemovedFiles(config: StoredSyncConfig) {

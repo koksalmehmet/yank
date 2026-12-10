@@ -90,7 +90,7 @@ class MeetingService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
                 builder.setContentTitle("Recording ${state.name}")
-                    .setContentText("The audio stays on this phone.")
+                    .setContentText("Tap Stop when it is over.")
                     .setUsesChronometer(true)
                     .setWhen(state.startedAtMs)
                     .addAction(0, "Stop", stop)

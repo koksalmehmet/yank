@@ -19,6 +19,8 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 
+data class LibraryText(val id: String, val title: String, val text: String)
+
 /** What the provider wrote down about a meeting: a summary, the decisions, and the to-dos with who owns each. */
 data class MeetingNotes(val summary: String, val decisions: List<String>, val todos: List<SavedTodo>)
 
@@ -52,6 +54,12 @@ class LibraryAi(private val provider: AiProvider) {
             "Answer this question from these notes only. If they do not say, say so.\nQuestion: $question",
             useful.joinToString("\n\n").ifEmpty { NONE },
         )
+    }
+
+    suspend fun answerFromItems(items: List<LibraryText>, question: String): String {
+        if (items.isEmpty()) throw AiProviderException("There is nothing saved to answer from.")
+        val text = items.joinToString("\n\n") { "Item: ${it.title}\n${it.text}" }
+        return answer(text, "$question\nName the item the answer comes from.")
     }
 
     /**
