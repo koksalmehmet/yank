@@ -5,6 +5,9 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
+using Windows.Media.MediaProperties;
+using Windows.Media.Transcoding;
+using Windows.Storage;
 
 namespace Yank.Windows;
 
@@ -20,6 +23,7 @@ internal sealed partial class Host
     private const int CalendarLookAheadMinutes = 5;
     private const string MeetingsFolder = "meetings";
     private const string AudioExtension = ".wav";
+    private const string EncodedAudioExtension = ".m4a";
     private const string SpeakerPrefix = "S";
     private const string MeetingToast = "meeting";
     private const string NotTranscribed = "Not transcribed";
@@ -224,6 +228,7 @@ internal sealed partial class Host
                 AfterLocalChange();
             });
             AfterLocalChange();
+            _ = AttachMeetingAudioAsync(record.Id);
             if (ChosenAgent is not null)
             {
                 _ = WriteMeetingNotesQuietlyAsync(record.Id);
@@ -341,14 +346,89 @@ internal sealed partial class Host
             return;
         }
 
-        var live = SavedItems.All().Where(static record => record.Kind == SavedRecord.KindMeeting).Select(static record => record.Id).ToHashSet(StringComparer.Ordinal);
+        var meetings = SavedItems.All().Where(static record => record.Kind == SavedRecord.KindMeeting).ToDictionary(static record => record.Id, StringComparer.Ordinal);
+        var unencoded = new List<string>();
         foreach (var file in Directory.EnumerateFiles(folder, "*" + AudioExtension))
         {
-            if (!live.Contains(Path.GetFileNameWithoutExtension(file)))
+            var id = Path.GetFileNameWithoutExtension(file);
+            if (!meetings.TryGetValue(id, out var meeting) || meeting.HasAudio)
             {
-                DeleteMeetingAudio(Path.GetFileNameWithoutExtension(file));
+                DeleteMeetingAudio(id);
+            }
+            else if (!meeting.IsDeleted)
+            {
+                unencoded.Add(id);
             }
         }
+
+        if (unencoded.Count > 0)
+        {
+            _ = AttachMeetingAudioAsync(unencoded);
+        }
+    }
+
+    private Task AttachMeetingAudioAsync(string id) => AttachMeetingAudioAsync([id]);
+
+    /// <summary>
+    /// Encodes the recording of each meeting as AAC in MP4, keeps it as the meeting's content file so it syncs, and deletes the WAV once the meeting is written.
+    /// A WAV that cannot be encoded stays and is tried again at the next start.
+    /// </summary>
+    private async Task AttachMeetingAudioAsync(IReadOnlyList<string> ids)
+    {
+        foreach (var id in ids)
+        {
+            var wav = MeetingAudioPath(id);
+            var encoded = Path.ChangeExtension(wav, EncodedAudioExtension);
+            try
+            {
+                if (!File.Exists(wav))
+                {
+                    continue;
+                }
+
+                await EncodeAacAsync(wav, encoded).ConfigureAwait(true);
+                if (Quitting)
+                {
+                    return;
+                }
+
+                if (SavedItems.SetMeetingAudio(id, encoded) is not null)
+                {
+                    AfterLocalChange();
+                    DeleteMeetingAudio(id);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Meeting audio", ex);
+                ShowHud("Yank couldn’t keep the meeting recording.", undo: false);
+            }
+            finally
+            {
+                try
+                {
+                    File.Delete(encoded);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Write("Meeting audio", ex);
+                }
+            }
+        }
+    }
+
+    private static async Task EncodeAacAsync(string sourcePath, string targetPath)
+    {
+        var source = await StorageFile.GetFileFromPathAsync(sourcePath);
+        var folder = await StorageFolder.GetFolderFromPathAsync(Path.GetDirectoryName(targetPath)!);
+        var target = await folder.CreateFileAsync(Path.GetFileName(targetPath), CreationCollisionOption.ReplaceExisting);
+        var prepared = await new MediaTranscoder().PrepareFileTranscodeAsync(source, target, MediaEncodingProfile.CreateM4a(AudioEncodingQuality.Medium));
+        if (!prepared.CanTranscode)
+        {
+            throw new InvalidOperationException("Windows cannot encode the meeting recording: " + prepared.FailureReason);
+        }
+
+        await prepared.TranscodeAsync();
     }
 
     /// <summary>A meeting's transcript as lines to read: the time, the speaker's name when there is one, and what was said.</summary>

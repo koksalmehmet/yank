@@ -1669,8 +1669,11 @@ public sealed partial class SyncEngine
                 {
                     await _client.UploadFile(descriptor.IdHex, sealedFile, info.ResumableUpload, cancellationToken).ConfigureAwait(false);
                 }
-                catch (SyncException ex) when (ex.Status == 409 && ex.Code == "exists")
+                catch (SyncException ex) when (ex.Status == 409)
                 {
+                    var rest = targetFiles.Where(pair => pair.Value.IdHex != descriptor.IdHex).ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
+                    SavePending(ClipSync.Clips, current.Id, recordState, activePending with { EnvelopeDigest = "", WriteSalt = "", Ciphertext = "", Files = rest });
+                    throw new InvalidOperationException("Your server already holds a different file with this id.", ex);
                 }
 
                 pendingUploaded.Add(descriptor.IdHex);

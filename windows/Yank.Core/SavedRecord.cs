@@ -319,6 +319,8 @@ public sealed class SavedRecord
             .With(DecisionsKey, DecisionsJson(decisions), nowMs)
             .With(TodosKey, TodosJson(todos), nowMs);
 
+    public SavedRecord WithAudio(long nowMs) => With(HasAudioKey, JsonValue.Create(true), nowMs);
+
     public SavedRecord WithKept(bool kept, long nowMs) => With(KeptKey, JsonValue.Create(kept), nowMs);
 
     public SavedRecord WithReadIndex(int index, long nowMs) => With(ReadIndexKey, JsonValue.Create(Math.Max(index, 0)), nowMs);
