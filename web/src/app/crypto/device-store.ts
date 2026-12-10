@@ -5,10 +5,11 @@ import { base64UrlDecode, toBuffer, utf8Encode } from './bytes';
 import type { GrantScope } from '../models/sync.models';
 
 const dbName = 'yank-sync';
-const dbVersion = 2;
+const dbVersion = 3;
 const keyStore = 'keys';
 const grantStore = 'grants';
 const libraryCheckpointStore = 'library-checkpoints';
+const pendingUploadStore = 'pending-uploads';
 const sealedKeyBits = 256;
 const sealedNonceBytes = 12;
 
@@ -40,6 +41,19 @@ interface StoredSealed {
   readonly key: CryptoKey;
   readonly nonce: Uint8Array<ArrayBuffer>;
   readonly sealed: Uint8Array<ArrayBuffer>;
+}
+
+/** The file an unfinished upload reads from, and what to make of it when the upload ends. */
+interface StoredPendingUpload {
+  readonly source: Blob;
+  readonly item: string;
+}
+
+export interface PendingUpload {
+  readonly fileIdHex: string;
+  readonly descriptor: Uint8Array<ArrayBuffer>;
+  readonly source: Blob;
+  readonly item: string;
 }
 
 export interface StoredLibraryCheckpoint {
@@ -171,6 +185,64 @@ function unconfirmedRecoveryAad(accountId: string): Uint8Array<ArrayBuffer> {
   return utf8Encode(`yank-web/1/unconfirmed-recovery:${accountId}`);
 }
 
+export async function savePendingUpload(
+  address: string,
+  accountId: string,
+  fileIdHex: string,
+  descriptor: Uint8Array,
+  source: Blob,
+  item: string
+): Promise<void> {
+  const name = pendingUploadName(address, accountId, fileIdHex);
+  await saveSealed(name, pendingUploadAad(accountId, fileIdHex), descriptor);
+  await putRecord(pendingUploadStore, name, { source, item });
+}
+
+/** The uploads this account left unfinished on this server, whose descriptors can still be opened. */
+export async function loadPendingUploads(address: string, accountId: string): Promise<readonly PendingUpload[]> {
+  const prefix = pendingUploadName(address, accountId, '');
+  const db = await database();
+  const tx = db.transaction(pendingUploadStore, 'readonly');
+  const done = transactionDone(tx);
+  const store = tx.objectStore(pendingUploadStore);
+  const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+  const [keys, values] = await Promise.all([requestResult(store.getAllKeys(range)), requestResult(store.getAll(range))]);
+  await done;
+  if (!Array.isArray(keys) || !Array.isArray(values)) {
+    return [];
+  }
+  const found: PendingUpload[] = [];
+  for (let index = 0; index < keys.length; index++) {
+    const key: unknown = keys[index];
+    const value: unknown = values[index];
+    if (typeof key !== 'string') {
+      continue;
+    }
+    const fileIdHex = key.slice(prefix.length);
+    const descriptor = isPendingUpload(value) ? await loadSealed(key, pendingUploadAad(accountId, fileIdHex)) : null;
+    if (descriptor === null || !isPendingUpload(value)) {
+      await deleteRecord(pendingUploadStore, key);
+      continue;
+    }
+    found.push({ fileIdHex, descriptor, source: value.source, item: value.item });
+  }
+  return found;
+}
+
+export async function deletePendingUpload(address: string, accountId: string, fileIdHex: string): Promise<void> {
+  const name = pendingUploadName(address, accountId, fileIdHex);
+  await deleteRecord(keyStore, name);
+  await deleteRecord(pendingUploadStore, name);
+}
+
+function pendingUploadName(address: string, accountId: string, fileIdHex: string): string {
+  return `pending-upload:${address}:${accountId}:${fileIdHex}`;
+}
+
+function pendingUploadAad(accountId: string, fileIdHex: string): Uint8Array<ArrayBuffer> {
+  return utf8Encode(`yank-web/1/pending-upload:${accountId}:${fileIdHex}`);
+}
+
 async function saveSealed(name: string, aad: Uint8Array<ArrayBuffer>, plain: Uint8Array): Promise<void> {
   const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: sealedKeyBits }, false, ['encrypt', 'decrypt']);
   const nonce = crypto.getRandomValues(new Uint8Array(sealedNonceBytes));
@@ -279,6 +351,9 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(libraryCheckpointStore)) {
         db.createObjectStore(libraryCheckpointStore);
       }
+      if (!db.objectStoreNames.contains(pendingUploadStore)) {
+        db.createObjectStore(pendingUploadStore);
+      }
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -320,7 +395,7 @@ async function getRecord(storeName: string, key: string): Promise<unknown> {
 async function putRecord(
   storeName: string,
   key: string,
-  value: StoredDeviceKey | StoredGrant | StoredHeldChain | StoredSealed
+  value: StoredDeviceKey | StoredGrant | StoredHeldChain | StoredSealed | StoredPendingUpload
 ): Promise<void> {
   const db = await database();
   const tx = db.transaction(storeName, 'readwrite');
@@ -365,6 +440,10 @@ function isHeldChain(value: unknown): value is StoredHeldChain {
     Number.isInteger(value['length']) &&
     value['length'] > 0
   );
+}
+
+function isPendingUpload(value: unknown): value is StoredPendingUpload {
+  return isRecord(value) && value['source'] instanceof Blob && typeof value['item'] === 'string';
 }
 
 function isSealed(value: unknown): value is StoredSealed {

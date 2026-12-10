@@ -3,15 +3,13 @@
 
 import { Component, ElementRef, ViewEncapsulation, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { SavedPage, Sentence, splitSentences } from '../models/saved.models';
-import { ReadAloudService, languageOfText } from '../services/read-aloud.service';
+import { ReadAloudService, languageOfTextSoon } from '../services/read-aloud.service';
 import { SavedRecordsService } from '../services/saved-records.service';
 import { IconComponent } from './icon.component';
 import { SavedAiComponent } from './saved-ai.component';
 import { SavedMoreComponent } from './saved-more.component';
 
 const WORDS_PER_MINUTE = 230;
-/** How long reading waits for the language guess before it starts with the browser's default voice. */
-const LANGUAGE_WAIT_MS = 300;
 
 interface Paragraph {
   readonly sentences: readonly { readonly index: number; readonly text: string }[];
@@ -157,7 +155,7 @@ export class SavedReaderComponent {
     this.starting.set(true);
     let language: string | null;
     try {
-      language = await Promise.race([languageOfText(this.text()), new Promise<null>((resolve) => setTimeout(() => resolve(null), LANGUAGE_WAIT_MS))]);
+      language = await languageOfTextSoon(this.text());
     } finally {
       this.starting.set(false);
     }

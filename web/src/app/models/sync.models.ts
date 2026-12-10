@@ -120,6 +120,7 @@ export interface ServerInfo {
   readonly maxFileBytes: number;
   readonly maxWaitSeconds: number;
   readonly push: boolean;
+  readonly resumableUpload?: boolean;
   readonly oidc?: OidcServerConfig;
   /** What this server can do, such as `key-rotation`. Missing on a server from before the feature list. */
   readonly features?: readonly string[];

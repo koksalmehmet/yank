@@ -4,6 +4,7 @@
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { SavedMeeting, SavedRecordEntry } from '../models/saved.models';
 import { AuthService } from './auth.service';
+import { ClipStoreService } from './clip-store.service';
 import { NoticesService } from './notices.service';
 import { SavedRecordsService } from './saved-records.service';
 import { SettingsSyncService } from './settings-sync.service';
@@ -11,14 +12,19 @@ import { SettingsSyncService } from './settings-sync.service';
 const MS_PER_DAY = 86_400_000;
 const MINUTES_PER_HOUR = 60;
 const REFRESH_MS = 60_000;
-const BACK_LIMIT = 3;
+const RESURFACE_LIMIT = 3;
 const TODO_MEETING_LIMIT = 3;
 const BACK_AFTER_DAYS = [1, 7] as const;
+const RESURFACED_KINDS: ReadonlySet<SavedRecordEntry['kind']> = new Set(['page', 'note', 'file', 'voice']);
+const RELATED_MIN_SHARED_WORDS = 3;
+const WORD_MIN_CHARS = 3;
+const WORD_PATTERN = /[\p{L}\p{N}]+/gu;
+const LEADING_WWW = /^www\./;
 const BACK_STORAGE_PREFIX = 'yank.back.';
 const DISMISSED_STORAGE_KEY = 'yank.digest.dismissed';
 const YOU = 'you';
 
-export type DigestRowKind = 'finished' | 'stalled' | 'todos' | 'back';
+export type DigestRowKind = 'finished' | 'stalled' | 'todos' | 'back' | 'related';
 
 export interface DigestRow {
   readonly key: string;
@@ -64,18 +70,39 @@ function writeBack(id: string, state: BackState): void {
   }
 }
 
+function wordsOf(text: string): ReadonlySet<string> {
+  return new Set((text.toLowerCase().match(WORD_PATTERN) ?? []).filter((word) => word.length >= WORD_MIN_CHARS));
+}
+
+function hostOf(address: string | null): string | null {
+  if (address === null) {
+    return null;
+  }
+  try {
+    const url = new URL(address.trim());
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname.toLowerCase().replace(LEADING_WWW, '') : null;
+  } catch {
+    return null;
+  }
+}
+
+function startOfDay(time: number): number {
+  const date = new Date(time);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
 function isYours(owner: string | null): boolean {
   return owner === null || owner.trim().toLowerCase() === YOU;
 }
 
 /**
  * The "This morning" card, built here from what has synced: agent runs that ended overnight, meeting to-dos that are
- * yours and still open, and a few saved things to come back to. The "come back" choice uses only this browser's own
- * record of what it has shown; nothing about what you read leaves it.
+ * yours and still open, and a few saved things to come back to.
  */
 @Injectable({ providedIn: 'root' })
 export class DigestService {
   private readonly auth = inject(AuthService);
+  private readonly clips = inject(ClipStoreService);
   private readonly notices = inject(NoticesService);
   private readonly saved = inject(SavedRecordsService);
   private readonly settings = inject(SettingsSyncService);
@@ -104,6 +131,13 @@ export class DigestService {
         this.shownToday.set(new Map());
       }
     });
+  }
+
+  async stopBringingBack(row: DigestRow): Promise<void> {
+    const item = row.savedId === null ? null : this.saved.find(row.savedId);
+    if (item !== null) {
+      await this.saved.dismiss(item);
+    }
   }
 
   dismissToday(): void {
@@ -189,29 +223,60 @@ export class DigestService {
 
   private backRows(now: number): DigestRow[] {
     const today = dayKey(now);
-    const due: { readonly item: SavedRecordEntry; readonly age: number }[] = [];
+    const related = this.relatedIds(now);
+    const rows: { readonly row: DigestRow; readonly related: boolean; readonly age: number }[] = [];
     for (const item of this.saved.library()) {
-      const readable = (item.kind === 'page' && item.readIndex === 0) || item.kind === 'file';
-      if (!readable) {
+      if (!RESURFACED_KINDS.has(item.kind) || item.openedAt !== null || item.dismissedAt !== null) {
+        continue;
+      }
+      const age = (now - item.createdAt) / MS_PER_DAY;
+      if (related.has(item.id)) {
+        rows.push({ row: this.backRow(item, 'related', 'related'), related: true, age });
         continue;
       }
       const state = readBack(item.id);
-      const age = (now - item.createdAt) / MS_PER_DAY;
       const showing = state !== null && state.day === today;
       const next = BACK_AFTER_DAYS[state?.count ?? 0];
       if (showing || (next !== undefined && age >= next)) {
-        due.push({ item, age });
+        rows.push({ row: this.backRow(item, 'back', `saved ${new Date(item.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`), related: false, age });
       }
     }
-    return due
-      .sort((a, b) => b.age - a.age)
-      .slice(0, BACK_LIMIT)
-      .map(({ item }) => ({
-        key: `back:${item.id}`,
-        kind: 'back' as const,
-        title: item.name,
-        meta: `saved ${new Date(item.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`,
-        savedId: item.id,
-      }));
+    return rows
+      .sort((a, b) => Number(b.related) - Number(a.related) || b.age - a.age)
+      .slice(0, RESURFACE_LIMIT)
+      .map(({ row }) => row);
+  }
+
+  private backRow(item: SavedRecordEntry, kind: 'back' | 'related', meta: string): DigestRow {
+    return { key: `${kind}:${item.id}`, kind, title: item.name, meta, savedId: item.id };
+  }
+
+  private relatedIds(now: number): ReadonlySet<string> {
+    const since = startOfDay(now);
+    const hosts = new Set<string>();
+    const words: ReadonlySet<string>[] = [];
+    for (const clip of this.clips.liveClips()) {
+      if (clip.timestamp < since) {
+        continue;
+      }
+      const host = hostOf(clip.sourceAddress ?? (clip.displayKind === 'link' ? clip.textContent : null));
+      if (host !== null) {
+        hosts.add(host);
+      }
+      words.push(wordsOf(clip.title));
+    }
+    const ids = new Set<string>();
+    for (const item of this.saved.library()) {
+      if (item.createdAt >= since) {
+        continue;
+      }
+      const host = item.kind === 'page' ? hostOf(item.address) : null;
+      const itemWords = wordsOf(item.name);
+      const sharesWords = words.some((copied) => [...itemWords].filter((word) => copied.has(word)).length >= RELATED_MIN_SHARED_WORDS);
+      if ((host !== null && hosts.has(host)) || sharesWords) {
+        ids.add(item.id);
+      }
+    }
+    return ids;
   }
 }

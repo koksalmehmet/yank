@@ -46,7 +46,7 @@ import { ActiveSession, AuthService } from './auth.service';
 import { KeyRotationService } from './key-rotation.service';
 import { NoticesService } from './notices.service';
 import { CollectionSink, SinkRecord } from './record-writer.service';
-import { BROWSER_PAGE_TEXT_ATTACHMENT } from '../models/saved.models';
+import { BROWSER_PAGE_TEXT_ATTACHMENT, noteNameFromText } from '../models/saved.models';
 import { SavedFormError, SavedRecordsService } from './saved-records.service';
 import { ServerConfigService } from './server-config.service';
 import { SettingsSyncService } from './settings-sync.service';
@@ -819,6 +819,22 @@ export class ClipStoreService {
       this.savedMap.set(next);
     }
     return entry;
+  }
+
+  async saveClip(clip: ClipEntry): Promise<void> {
+    if (clip.type === 'image') {
+      const image = await this.ensureImageLoaded(clip);
+      if (!image) {
+        throw new Error('Image data is not available.');
+      }
+      const name = clip.title.endsWith(`.${image.ext}`) ? clip.title : `clip.${image.ext}`;
+      await this.savedRecords.saveFile(new File([image.bytes], name, { type: image.mime, lastModified: clip.timestamp }), null);
+      return;
+    }
+    const text = await this.ensureTextLoaded(clip);
+    if (!this.savedItems().some((item) => item.content === text)) {
+      await this.saveClipText(clip, clip.title || noteNameFromText(text), '');
+    }
   }
 
   private async putNewRecord(

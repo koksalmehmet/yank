@@ -6,6 +6,7 @@ import { FILE_CHUNK_SIZE, FileDescriptor, GCM_TAG_SIZE, PROTOCOL_VERSION, fileCh
 import { aesGcmOpen, aesGcmSeal } from './primitives';
 import { Sha256Stream } from './sha256-stream';
 
+export const SEALED_CHUNK_BYTES = FILE_CHUNK_SIZE + GCM_TAG_SIZE;
 const FILE_ID_BYTES = 16;
 const FILE_KEY_BYTES = 32;
 const SEAL_CHUNKS_PER_READ = 4;
@@ -31,10 +32,11 @@ function sealedChunkLength(plainLength: number): number {
  */
 export async function sealFileBlob(
   source: Blob,
-  onProgress?: (doneBytes: number, totalBytes: number) => void
+  onProgress?: (doneBytes: number, totalBytes: number) => void,
+  existing?: FileDescriptor
 ): Promise<SealedFileBlob> {
-  const fileId = randomBytes(FILE_ID_BYTES);
-  const fileKey = randomBytes(FILE_KEY_BYTES);
+  const fileId = existing ? base64UrlDecode(existing.id) : randomBytes(FILE_ID_BYTES);
+  const fileKey = existing ? base64UrlDecode(existing.key) : randomBytes(FILE_KEY_BYTES);
   const aad = frame(utf8Encode('yank-sync/1/file-chunk'), fileId);
   const chunks = fileChunkCount(source.size);
   const hash = new Sha256Stream();
