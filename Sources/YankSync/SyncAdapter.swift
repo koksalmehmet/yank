@@ -22,9 +22,11 @@ public struct SyncLocalItem: Equatable, Sendable {
     public let newestChange: Date
     public let needsRemoteItemForUpload: Bool
     let deferredFile: DeferredFile?
+    let sealedNotice: SealedSyncRecord?
 
     public init(id: Data, json: Data, fileNames: Set<String> = [], newestChange: Date,
-                needsRemoteItemForUpload: Bool = false, deferredFile: DeferredFile? = nil) throws(SyncError) {
+                needsRemoteItemForUpload: Bool = false, deferredFile: DeferredFile? = nil,
+                sealedNotice: SealedSyncRecord? = nil) throws(SyncError) {
         guard id.count == Wire.idSize, newestChange.timeIntervalSinceReferenceDate.isFinite else {
             throw .invalidRecord
         }
@@ -34,6 +36,7 @@ public struct SyncLocalItem: Equatable, Sendable {
         self.newestChange = newestChange
         self.needsRemoteItemForUpload = needsRemoteItemForUpload
         self.deferredFile = deferredFile
+        self.sealedNotice = sealedNotice
     }
 
     func deferringFile() throws(SyncError) -> Self {

@@ -8,6 +8,7 @@ struct ChatCompletionsLauncherAI: LauncherAIProvider {
     var sendsOffDevice: Bool { true }
 
     struct Endpoint: Equatable, Sendable {
+        let base: URL
         let url: URL
         let isLoopback: Bool
 
@@ -32,6 +33,9 @@ struct ChatCompletionsLauncherAI: LauncherAIProvider {
             }
             var path = parts.percentEncodedPath
             while path.last == "/" { path.removeLast() }
+            parts.percentEncodedPath = path
+            guard let baseURL = parts.url else { return nil }
+            self.base = baseURL
             parts.percentEncodedPath = path + "/chat/completions"
             guard let endpoint = parts.url else { return nil }
             url = endpoint

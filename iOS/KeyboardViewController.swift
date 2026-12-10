@@ -48,6 +48,8 @@ final class KeyboardViewController: UIInputViewController {
     private var selectedTab: KeyboardTab = .recent
     private var isShowingList = false
     private let dictation = KeyboardDictationClient()
+    private let typingLAN = IOSTypedTextLANBrowser()
+    private var keyboardIsVisible = false
     private lazy var typingEngine = KeyboardTypingEngine { [unowned self] in self.textDocumentProxy }
     private var typingView: KeyboardTypingView?
 
@@ -99,6 +101,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        keyboardIsVisible = true
         AppGroupContainer.keyboardSeen = true
         dictation.reportFullAccess()
         dictation.resume()
@@ -116,6 +119,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        keyboardIsVisible = false
+        typingLAN.stop()
         dictation.pause()
         typingView?.stopDeleteRepeat()
         stopDeleteRepeat()
@@ -351,6 +356,14 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func applyMode() {
+        if keyboardIsVisible, !isShowingList, !isAppLocked, hasFullAccess, !dictation.destinations.isEmpty {
+            typingLAN.start { sightings in
+                do { try KeyboardDictationBridge().setLANSightings(sightings) }
+                catch { Self.log.error("Could not share local-network typing destinations.") }
+            }
+        } else {
+            typingLAN.stop()
+        }
         typingView?.isHidden = isShowingList
         identityBar.isHidden = !isShowingList || isAppLocked
         updateKeyboardHeight()

@@ -8,7 +8,7 @@ import Observation
 /// changes; an expired one is deleted for good, by whichever device finds it first.
 @MainActor
 @Observable
-final class IOSNoticeStore: NoticeSyncStore {
+final class IOSNoticeStore: NoticeSyncStore, SealedNoticeStore {
     private struct StoredEntry: Codable {
         let id: UUID
         let deletedAt: Date?
@@ -23,16 +23,19 @@ final class IOSNoticeStore: NoticeSyncStore {
         let detail: ItemJSON?
         let unknown: [String: ItemJSON]?
 
-        init(_ entry: NoticeEntry) {
+        let sealed: SealedSyncRecord?
+
+        init(_ entry: NoticeEntry, sealed: SealedSyncRecord?) {
             switch entry {
             case .deleted(let id, let at):
-                self.init(id: id, deletedAt: at, notice: nil)
+                self.init(id: id, deletedAt: at, notice: nil, sealed: nil)
             case .live(let notice):
-                self.init(id: notice.id, deletedAt: nil, notice: notice)
+                self.init(id: notice.id, deletedAt: nil, notice: notice, sealed: sealed)
             }
         }
 
-        private init(id: UUID, deletedAt: Date?, notice: Notice?) {
+        private init(id: UUID, deletedAt: Date?, notice: Notice?, sealed: SealedSyncRecord?) {
+            self.sealed = sealed
             self.id = id
             self.deletedAt = deletedAt
             typeName = notice?.typeName
@@ -65,6 +68,7 @@ final class IOSNoticeStore: NoticeSyncStore {
     private let directory: URL?
     private(set) var noticesForSync: [NoticeEntry] = []
     private(set) var isReady = false
+    @ObservationIgnored private var seals: [UUID: SealedSyncRecord] = [:]
 
     init(container: AppGroupContainer?) {
         directory = container?.noticesDirectory
@@ -77,6 +81,7 @@ final class IOSNoticeStore: NoticeSyncStore {
         if FileManager.default.fileExists(atPath: file.path) {
             let stored = try JSONDecoder().decode(StoredFile.self, from: Data(contentsOf: file))
             noticesForSync = stored.entries.compactMap(\.entry)
+            for row in stored.entries { seals[row.id] = row.sealed }
         }
         isReady = true
     }
@@ -89,10 +94,10 @@ final class IOSNoticeStore: NoticeSyncStore {
     }
 
     /// Writes a notice for the other devices and tells the sync.
-    func add(_ notice: Notice) throws {
+    func add(_ notice: Notice, sealed: SealedSyncRecord? = nil) throws {
         try loadIfNeeded()
         let next = noticesForSync + [.live(notice)]
-        try write(next)
+        try write(next, adding: sealed.map { (notice.id, $0) })
         noticesForSync = next
         NotificationCenter.default.post(name: .yankNoticesChanged, object: self)
     }
@@ -112,7 +117,16 @@ final class IOSNoticeStore: NoticeSyncStore {
         NotificationCenter.default.post(name: .yankNoticesChanged, object: self)
     }
 
-    private func write(_ entries: [NoticeEntry]) throws {
+    func sealedNotice(id: UUID) -> SealedSyncRecord? { seals[id] }
+
+    private func write(_ entries: [NoticeEntry], adding: (UUID, SealedSyncRecord)? = nil) throws {
+        var nextSeals = seals
+        if let (id, record) = adding { nextSeals[id] = record }
+        let liveIDs = Set(entries.compactMap { entry -> UUID? in
+            guard case .live = entry else { return nil }
+            return entry.id
+        })
+        nextSeals = nextSeals.filter { liveIDs.contains($0.key) }
         guard let directory else { throw CocoaError(.fileWriteNoPermission) }
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
@@ -122,10 +136,12 @@ final class IOSNoticeStore: NoticeSyncStore {
         attributes.isExcludedFromBackup = true
         try excluded.setResourceValues(attributes)
         let file = directory.appendingPathComponent(Self.filename)
-        try JSONEncoder().encode(StoredFile(entries: entries.map(StoredEntry.init))).write(to: file, options: .atomic)
+        let stored = StoredFile(entries: entries.map { StoredEntry($0, sealed: nextSeals[$0.id]) })
+        try JSONEncoder().encode(stored).write(to: file, options: .atomic)
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o600, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
             ofItemAtPath: file.path
         )
+        seals = nextSeals
     }
 }

@@ -101,20 +101,21 @@ final class Dictation {
     func finish() {
         guard listening else { return }
         let heard = stopListening()
-        guard heard.count >= Self.minimumSamples, let model = speech.chosen?.id else {
+        guard heard.count >= Self.minimumSamples else {
             hud.hide()
             return
         }
         hud.show(.writing)
-        let vocabulary = settings.speechVocabulary
-        let language = speech.languageHint(forModel: model)
-        let style = settings.writingStyle(forApp: target?.bundleIdentifier)
+        let language = speech.onDeviceModel.map(speech.languageHint(forModel:)) ?? speech.language
+        let receivingApp = target
+        let style = settings.writingStyle(forApp: receivingApp?.bundleIdentifier)
         let replacements = settings.wordReplacements
-        Task { [weak self, engine = speech.engine] in
+        Task { [weak self, speech] in
             do throws(SpeechError) {
-                let raw = try await engine.transcribe(heard, model: model, language: language, vocabulary: vocabulary).text
+                let raw = try await speech.transcribe(heard, onFallback: speech.showProviderFallback).text
                 let english = SpokenLanguage.isEnglish(hint: language, text: raw)
-                self?.insert(DictationCleanup.clean(raw, style: style, replacements: replacements, english: english))
+                let cleaned = DictationCleanup.clean(raw, style: style, replacements: replacements, english: english)
+                self?.insert(cleaned, into: receivingApp)
             } catch {
                 self?.hud.show(.message(error.message))
             }
@@ -136,7 +137,7 @@ final class Dictation {
         PasteController.pasteText(lastText, axPermission: axPermission)
     }
 
-    private func insert(_ text: String) {
+    private func insert(_ text: String, into app: NSRunningApplication?) {
         guard !text.allSatisfy(\.isWhitespace) else {
             hud.show(.message("Nothing heard"))
             return
@@ -144,7 +145,7 @@ final class Dictation {
         hud.hide()
         lastText = text
         clips.add(ClipboardItem.text(text, sourceApp: Self.source))
-        PasteController.pasteText(text, axPermission: axPermission, previousApp: target)
+        PasteController.pasteText(text, axPermission: axPermission, previousApp: app)
     }
 
     private func stopListening() -> [Float] {

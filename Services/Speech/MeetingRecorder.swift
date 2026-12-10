@@ -50,7 +50,7 @@ final class MeetingRecorder {
     private var startedAt = Date()
     /// When the person pressed Stop, so the call's end time is that moment even if the app quits while it finishes.
     private var stoppedAt: Date?
-    private var modelID: String?
+    private var fellBackFromProvider = false
     /// Whether the speaker model hears the microphone, which then goes through it without a gap.
     private var followsSpeakers = false
     private var segments: [MeetingTranscript.Segment] = []
@@ -90,7 +90,7 @@ final class MeetingRecorder {
         isStarting = true
         defer { isStarting = false }
         message = nil
-        guard speech.isReady, let model = speech.chosen?.id else {
+        guard speech.isReady else {
             message = SpeechError.noModel.message
             return false
         }
@@ -141,7 +141,7 @@ final class MeetingRecorder {
         }
         startedAt = started
         stoppedAt = nil
-        modelID = model
+        fellBackFromProvider = false
         followsSpeakers = speakerModel != nil
         title = name
         segments = []
@@ -313,18 +313,18 @@ final class MeetingRecorder {
         guard !samples.isEmpty else { return begin }
         let length = Double(samples.count) / AudioCapture.sampleRate
         // The speaker model needs the microphone without a gap; otherwise silence is not sent to the engine.
-        guard let modelID, (isMicrophone && followsSpeakers) || hasSpeech else { return begin + length }
+        guard (isMicrophone && followsSpeakers) || hasSpeech else { return begin + length }
         let startMs = Self.milliseconds(begin)
-        let vocabulary = settings.speechVocabulary
-        let language = speech.languageHint(forModel: modelID)
         let heard: [SpokenSegment]
         do throws(SpeechError) {
+            let spoken = try await speech.transcribe(samples, meetingStart: isMicrophone ? startMs : nil,
+                                                    usesProvider: !fellBackFromProvider) {
+                self.fellBackFromProvider = true
+                self.speech.showProviderFallback()
+            }
             if isMicrophone {
-                heard = try await speech.engine.transcribeChunk(samples, startMs: startMs, model: modelID,
-                                                                 language: language, vocabulary: vocabulary)
+                heard = spoken.segments
             } else {
-                let spoken = try await speech.engine.transcribe(samples, model: modelID, language: language,
-                                                                vocabulary: vocabulary)
                 let endMs = Int64(length * Self.millisecondsPerSecond)
                 let pieces = spoken.segments.isEmpty
                     ? [SpokenSegment(speaker: nil, startMs: 0, endMs: endMs, text: spoken.text)] : spoken.segments
@@ -333,7 +333,8 @@ final class MeetingRecorder {
                 }
             }
         } catch {
-            if error != .tooShort { message = "Some of the call could not be written down" }
+            if error == .providerFailed { message = error.message }
+            else if error != .tooShort { message = "Some of the call could not be written down" }
             return begin + length
         }
         for piece in heard {

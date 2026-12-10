@@ -50,3 +50,80 @@ struct IOSDictationReadyView: View {
         return catalogue.entry(catalogue.defaults.phone)
     }
 }
+
+struct IOSDictateToComputerView: View {
+    let runtime: IOSAppRuntime
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedID = ""
+    @State private var recordingHere = false
+    @State private var starting = false
+    @State private var startingTask: Task<Void, Never>?
+    @State private var openedMicrophone = false
+
+    private var computers: [SyncDeviceRecord] { runtime.serverSync?.computers ?? [] }
+    private var session: IOSDictationSession { runtime.dictation }
+    private var recording: Bool { recordingHere && session.phase == .recording }
+    private var writing: Bool { recordingHere && session.phase == .writing }
+    private var canDiscover: Bool { runtime.isForeground && !computers.isEmpty }
+
+    var body: some View {
+        Form {
+            Picker("Type on", selection: $selectedID) {
+                ForEach(computers, id: \.id) { device in
+                    Text(device.name.value).tag(Wire.hex(device.id))
+                }
+            }
+            .disabled(starting || recording || writing)
+            if writing {
+                ProgressView("Writing…")
+            } else if recording {
+                Button("Stop and send", action: session.stop)
+            } else {
+                Button("Record", action: record)
+                    .disabled(starting || selectedID.isEmpty || session.phase == .recording || session.phase == .writing)
+            }
+            if let message = session.message {
+                Text(message).foregroundStyle(.secondary)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.yankSurface)
+        .navigationTitle("Dictate to a computer")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(writing) }
+        }
+        .interactiveDismissDisabled(starting || recording || writing)
+        .onChange(of: computers.map(\.id), initial: true) { _, devices in
+            if !devices.contains(where: { Wire.hex($0) == selectedID }) {
+                selectedID = devices.first.map(Wire.hex) ?? ""
+            }
+        }
+        .onChange(of: canDiscover, initial: true) { _, active in
+            runtime.updateTypingDiscovery(visible: active)
+        }
+        .onDisappear {
+            runtime.updateTypingDiscovery(visible: false)
+            startingTask?.cancel()
+            if recording || writing { session.cancel() }
+            if openedMicrophone { session.shutDown() }
+        }
+    }
+
+    private func record() {
+        starting = true
+        let shouldOpenMicrophone = session.phase == .off
+        let target = selectedID
+        startingTask = Task {
+            defer { starting = false }
+            guard await session.warmUp() else { return }
+            guard !Task.isCancelled else {
+                if shouldOpenMicrophone { session.shutDown() }
+                return
+            }
+            if shouldOpenMicrophone { openedMicrophone = true }
+            recordingHere = true
+            session.start(job: UUID(), to: target)
+        }
+    }
+}

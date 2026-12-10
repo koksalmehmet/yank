@@ -1096,6 +1096,11 @@ private struct YankMainView: View {
             }
             .sheet(isPresented: $showDictationReady) {
                 IOSDictationReadyView(session: runtime.dictation)
+                    .onChange(of: runtime.isForeground && settings.syncRoute == .yourServer
+                              && !(runtime.serverSync?.computers.isEmpty ?? true), initial: true) { _, active in
+                        runtime.updateTypingDiscovery(visible: active)
+                    }
+                    .onDisappear { runtime.updateTypingDiscovery(visible: false) }
             }
             .font(.yank(.body))
             .tint(settings.theme.foreground)

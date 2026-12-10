@@ -12,8 +12,8 @@ import YankSync
 @MainActor
 public final class NoticesCollectionAdapter: SyncCollectionAdapter {
     public nonisolated let collection: RecordCollection = .notices
-    private static let created = "createdAt"
-    private static let deleted = "deletedAt"
+    private nonisolated static let created = "createdAt"
+    private nonisolated static let deleted = "deletedAt"
     private let store: any NoticeSyncStore
     private let metadata: SyncMetadata
 
@@ -23,23 +23,23 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
     }
 
     public func localItems() throws(SyncError) -> [SyncLocalItem] {
-        try store.noticesForSync.map { entry throws(SyncError) in try localItem(entry) }
+        try store.noticesForSync.map { entry throws(SyncError) in try uploadItem(entry) }
     }
 
     public func localItem(id: Data) throws(SyncError) -> SyncLocalItem? {
         let uuid = try UUID(syncBytes: id)
-        return try store.noticesForSync.first { $0.id == uuid }.map { entry throws(SyncError) in try localItem(entry) }
+        return try store.noticesForSync.first { $0.id == uuid }.map { entry throws(SyncError) in try uploadItem(entry) }
     }
 
     public func newestChange(in item: SyncIncomingItem) throws(SyncError) -> Date {
-        switch try parse(item) {
+        switch try Self.parse(item) {
         case .live(let notice): notice.createdAt
         case .deleted(_, let at): at
         }
     }
 
     public func merge(_ items: [SyncIncomingItem]) throws(SyncError) -> SyncMergeResult {
-        let remote = try items.map { item throws(SyncError) in try parse(item) }
+        let remote = try items.map { item throws(SyncError) in try Self.parse(item) }
         let local = byID(store.noticesForSync)
         var combined = local
         var entries = metadata.entries
@@ -52,18 +52,18 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
         try replace(combined)
         let affected = Set(items.map(\.id))
         let result = try combined.values.filter { affected.contains($0.id.syncBytes) }
-            .map { entry throws(SyncError) in try localItem(entry) }
+            .map { entry throws(SyncError) in try uploadItem(entry) }
         return SyncMergeResult(items: result)
     }
 
     public func acknowledge(_ item: SyncIncomingItem, at position: UInt64) throws(SyncError) {
         var entries = metadata.entries
-        entries[item.id, default: .init()].settle(try versions(parse(item)))
+        entries[item.id, default: .init()].settle(try versions(Self.parse(item)))
         try metadata.save(entries)
     }
 
     public func rebase(on items: [SyncIncomingItem], baselines: [Data: SyncRebaseBaseline]) throws(SyncError) {
-        let remote = try items.map { item throws(SyncError) in try parse(item) }
+        let remote = try items.map { item throws(SyncError) in try Self.parse(item) }
         var next = byID(remote)
         for local in store.noticesForSync {
             let id = local.id.syncBytes
@@ -93,7 +93,7 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
         throw .invalidFileDescriptor
     }
 
-    private func parse(_ item: SyncIncomingItem) throws(SyncError) -> NoticeEntry {
+    nonisolated static func parse(_ item: SyncIncomingItem) throws(SyncError) -> NoticeEntry {
         guard item.files.isEmpty else { throw .invalidFileDescriptor }
         let id = try UUID(syncBytes: item.id)
         let object = try decodeItem(ItemObject.self, item.json)
@@ -117,7 +117,7 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
                             title: title, body: body, text: text, detail: detail, unknown: fields))
     }
 
-    private func optionalString(_ key: String, in fields: inout ItemObject) throws(SyncError) -> String? {
+    private nonisolated static func optionalString(_ key: String, in fields: inout ItemObject) throws(SyncError) -> String? {
         switch fields.removeValue(forKey: key) {
         case nil, .null?: nil
         case .string(let value)?: value
@@ -125,7 +125,11 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
         }
     }
 
-    private func localItem(_ entry: NoticeEntry) throws(SyncError) -> SyncLocalItem {
+    private func uploadItem(_ entry: NoticeEntry) throws(SyncError) -> SyncLocalItem {
+        try Self.localItem(entry, sealed: (store as? any SealedNoticeStore)?.sealedNotice(id: entry.id))
+    }
+
+    nonisolated static func localItem(_ entry: NoticeEntry, sealed: SealedSyncRecord? = nil) throws(SyncError) -> SyncLocalItem {
         let id = entry.id.syncBytes
         switch entry {
         case .deleted(_, let at):
@@ -143,7 +147,7 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
             fields["text"] = notice.text.map(ItemJSON.string)
             fields["detail"] = notice.detail
             let json = try encodeItem(["notice": ItemJSON.object(fields)])
-            return try SyncLocalItem(id: id, json: json, newestChange: notice.createdAt)
+            return try SyncLocalItem(id: id, json: json, newestChange: notice.createdAt, sealedNotice: sealed)
         }
     }
 
@@ -167,4 +171,10 @@ public final class NoticesCollectionAdapter: SyncCollectionAdapter {
     private func byID(_ entries: [NoticeEntry]) -> [UUID: NoticeEntry] {
         Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
     }
+}
+
+
+@MainActor
+protocol SealedNoticeStore {
+    func sealedNotice(id: UUID) -> SealedSyncRecord?
 }

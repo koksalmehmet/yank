@@ -52,11 +52,7 @@ final class SavedPanelPresenter {
 
     func voiceRecorder() -> some View {
         SavedVoiceMemo(deviceName: ThisMac.name, transcribe: { [speechLibrary] file in
-            guard speechLibrary.isReady, let model = speechLibrary.chosen else { return nil }
-            return try await speechLibrary.engine.transcribe(
-                fileAt: file, model: model.id, language: speechLibrary.languageHint(forModel: model.id),
-                vocabulary: SettingsManager.shared.speechVocabulary
-            ).text
+            try await speechLibrary.transcribeMemo(at: file)
         }, save: { [library] file, record in
             try library.store.receiveSavedFile(at: file, id: record.id, name: .content)
             try library.store.save(record)

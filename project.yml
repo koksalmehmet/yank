@@ -48,7 +48,9 @@ targets:
         NSAppleEventsUsageDescription: Yank uses Automation to list and run your shortcuts, list and switch browser tabs, read the files selected in Finder, empty the Trash, restart, shut down, or log out.
         NSCalendarsFullAccessUsageDescription: Yank shows your upcoming meetings when you ask for them.
         NSHumanReadableCopyright: Copyright © 2026 koksalmehmet. Licensed under AGPL-3.0.
-        NSMicrophoneUsageDescription: Yank listens while you hold the Yank key to dictate and while you record a call. The audio is turned into text on this Mac.
+        NSMicrophoneUsageDescription: Yank uses the microphone for dictation, meetings and voice memos. If you turn on provider transcription, Yank sends the audio to the provider you configured.
+        NSLocalNetworkUsageDescription: Yank uses the local network to receive text you send from your paired phone.
+        NSBonjourServices: ["_yank._tcp"]
         NSPrincipalClass: NSApplication
         NSRemindersFullAccessUsageDescription: Yank adds the reminders you type.
         NSScreenCaptureUsageDescription: Yank uses Screen Recording to recognize text in a screen area you select, to record the sound of a call you choose to record, and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.
@@ -230,6 +232,8 @@ targets:
       - iOS/IOSSpeechModels.swift
       - iOS/IOSSpeechSettingsPage.swift
       - iOS/IOSTypeOnComputer.swift
+      - iOS/IOSTypedTextLANDelivery.swift
+      - iOS/IOSTypedTextLANBrowser.swift
       - iOS/KeyboardDictationBridge.swift
       - iOS/KeyboardDictationClient.swift
       - iOS/Widgets/YankMicrophoneLiveActivity.swift
@@ -323,6 +327,7 @@ targets:
       - iOS/YankIOSDesignSystem.swift
       - iOS/AppGroupContainer.swift
       - iOS/KeyboardAccents.swift
+      - iOS/IOSTypedTextLANBrowser.swift
       - iOS/KeyboardDictationBridge.swift
       - iOS/KeyboardDictationClient.swift
       - iOS/KeyboardKeyHaptics.swift

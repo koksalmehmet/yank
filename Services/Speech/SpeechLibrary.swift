@@ -29,6 +29,7 @@ final class SpeechLibrary {
     private(set) var activity: [String: Activity] = [:]
     private let store: SpeechModelStore
     private let settings: SettingsManager
+    @ObservationIgnored private let speechFeedback = YankActionHUD()
     @ObservationIgnored private var downloads: [String: Task<Void, Never>] = [:]
 
     init(directory: URL, settings: SettingsManager) {
@@ -94,9 +95,81 @@ final class SpeechLibrary {
         installed.contains { $0.id == entry.id }
     }
 
-    /// Whether dictation can run: the chosen model is on this Mac.
-    var isReady: Bool {
-        chosen.map(isInstalled) ?? false
+    var isReady: Bool { onDeviceModel != nil || cloudProvider != nil }
+
+    var onDeviceModel: String? {
+        if let chosen, isInstalled(chosen) { return chosen.id }
+        guard settings.launcherAI.useProviderForSpeech else { return nil }
+        return installed.first(where: \.transcribes)?.id
+    }
+
+    private var cloudProvider: SpeechProvider? {
+        guard settings.launcherAI.useProviderForSpeech else { return nil }
+        return settings.launcherAI.speechProvider
+    }
+
+    func transcribe(_ samples: [Float], meetingStart: Int64? = nil, usesProvider: Bool = true,
+                    onFallback: @MainActor () -> Void) async throws(SpeechError) -> SpokenText {
+        let model = onDeviceModel
+        let hint = model.map(languageHint(forModel:)) ?? language
+        let vocabulary = settings.speechVocabulary
+        if usesProvider, let provider = cloudProvider {
+            guard samples.count >= SpeechEngine.minimumSamples else { throw .tooShort }
+            let providerText: String?
+            do {
+                providerText = try await provider.transcribe(samples, language: language, vocabulary: vocabulary)
+            } catch {
+                guard !Task.isCancelled else { throw .failed }
+                speechLog.warning("The speech provider could not transcribe the recording.")
+                guard model != nil else { throw .providerFailed }
+                onFallback()
+                providerText = nil
+            }
+            guard !Task.isCancelled else { throw .failed }
+            if let providerText {
+                let spoken = SpokenText(text: providerText, segments: [])
+                if let meetingStart {
+                    try await engine.followMeetingSpeakers(samples)
+                    let segments = await engine.meetingSegments(spoken, sampleCount: samples.count, startMs: meetingStart)
+                    return SpokenText(text: providerText, segments: segments)
+                }
+                return spoken
+            }
+        }
+        guard let model else { throw .noModel }
+        if let meetingStart {
+            let segments = try await engine.transcribeChunk(samples, startMs: meetingStart, model: model,
+                                                            language: hint, vocabulary: vocabulary)
+            return SpokenText(text: "", segments: segments)
+        }
+        return try await engine.transcribe(samples, model: model, language: hint, vocabulary: vocabulary)
+    }
+
+    func transcribeMemo(at file: URL) async throws(SpeechError) -> String? {
+        let model = onDeviceModel
+        let vocabulary = settings.speechVocabulary
+        if let provider = cloudProvider {
+            do {
+                let text = try await provider.transcribe(file: file, language: language, vocabulary: vocabulary)
+                guard !Task.isCancelled else { throw SpeechError.failed }
+                return text
+            } catch {
+                guard !Task.isCancelled else { throw .failed }
+                speechLog.warning("The speech provider could not transcribe the voice memo.")
+                guard model != nil else {
+                    speechFeedback.show(.init(message: SpeechError.providerFailed.message), on: nil)
+                    throw .providerFailed
+                }
+                showProviderFallback()
+            }
+        }
+        guard let model else { return nil }
+        return try await engine.transcribe(fileAt: file, model: model, language: languageHint(forModel: model),
+                                           vocabulary: vocabulary).text
+    }
+
+    func showProviderFallback() {
+        speechFeedback.show(.init(message: SpeechProvider.fallbackMessage), on: nil)
     }
 
     var speakerModelID: String? {

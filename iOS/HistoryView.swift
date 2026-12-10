@@ -228,6 +228,7 @@ struct HistoryView: View {
         }
         .modifier(IOSAdditionsModifier(
             addition: $addition, history: store, saved: syncRuntime?.saved, meeting: syncRuntime?.meeting, calls: syncRuntime?.calls,
+            typingRuntime: syncRuntime,
             announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) }
         ))
         .sheet(isPresented: $showSettings) {
@@ -264,7 +265,8 @@ struct HistoryView: View {
                 .accessibilityAddTraits(.isHeader)
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            IOSAddMenu(addition: $addition)
+            IOSAddMenu(addition: $addition,
+                       canTypeOnComputer: settings.syncRoute == .yourServer && !(syncRuntime?.serverSync?.computers.isEmpty ?? true))
             Button {
                 syncSettingsRequest = 0
                 showSettings = true
@@ -320,7 +322,8 @@ struct HistoryView: View {
                     history: store,
                     query: appliedQuery,
                     filesStayLocal: settings.syncRoute != .yourServer,
-                    announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) },
+                    typingRuntime: syncRuntime,
+            announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) },
                     editor: $editor
                 )
             } else {
@@ -464,7 +467,7 @@ struct HistoryView: View {
                 Label(readAloud.state == .idle ? "Read aloud" : "Stop reading", systemImage: "speaker.wave.2")
             }
         }
-        if let text = item.snippetClipboardText, text.count <= Notice.maxTypedTextCharacters, let runtime = syncRuntime {
+        if let text = item.snippetClipboardText, text.unicodeScalars.count <= Notice.maxTypedTextCharacters, let runtime = syncRuntime {
             ForEach(runtime.serverSync?.computers ?? [], id: \.id) { computer in
                 Button {
                     sendClip(text, to: computer, using: runtime)
@@ -518,12 +521,14 @@ struct HistoryView: View {
     }
 
     private func sendClip(_ text: String, to computer: SyncDeviceRecord, using runtime: IOSAppRuntime) {
-        if runtime.send(text, to: computer) {
-            IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-            showCapsule("Sent to \(computer.name.value)", symbol: "arrow.up.forward.app")
-        } else {
-            IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
-            showCapsule("Yank couldn’t send this.", symbol: "exclamationmark.triangle", isError: true)
+        Task {
+            if await runtime.send(text, to: computer) != .failed {
+                IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+                showCapsule("Sent to \(computer.name.value)", symbol: "arrow.up.forward.app")
+            } else {
+                IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
+                showCapsule("Yank couldn’t send this.", symbol: "exclamationmark.triangle", isError: true)
+            }
         }
     }
 
