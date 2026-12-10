@@ -59,7 +59,7 @@ internal static class SpeechProvider
 
     public static async Task<string> TranscribeAsync(
         SpeechProviderSettings provider,
-        byte[] audio,
+        HttpContent file,
         string fileName,
         string contentType,
         string? language,
@@ -67,7 +67,6 @@ internal static class SpeechProvider
         CancellationToken cancellationToken)
     {
         using var form = new MultipartFormDataContent();
-        var file = new ByteArrayContent(audio);
         file.Headers.ContentType = new MediaTypeHeaderValue(contentType);
         form.Add(file, "file", fileName);
         form.Add(new StringContent(provider.Model), "model");

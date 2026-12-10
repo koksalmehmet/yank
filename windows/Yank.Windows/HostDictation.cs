@@ -151,6 +151,12 @@ internal sealed partial class Host
             return;
         }
 
+        if (VoiceMemoRecording)
+        {
+            ShowHud(StopVoiceMemoFirst, undo: false);
+            return;
+        }
+
         if (!SpeechAvailable)
         {
             ShowSettingsOnVoice();
@@ -183,6 +189,12 @@ internal sealed partial class Host
     {
         if (_dictating || _dictationStarting)
         {
+            return;
+        }
+
+        if (VoiceMemoRecording)
+        {
+            ShowHud(StopVoiceMemoFirst, undo: false);
             return;
         }
 

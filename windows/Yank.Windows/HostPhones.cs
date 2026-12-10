@@ -20,7 +20,6 @@ internal sealed partial class Host
     private bool? _phonesMayType;
     private Task? _phoneWatch;
     private readonly SemaphoreSlim _phoneTyping = new(1, 1);
-    private readonly Dictionary<string, long> _actedNotices = new(StringComparer.Ordinal);
     private LanListener? _lan;
 
     /// <summary>Whether phones may type on this computer. Not synced.</summary>
@@ -37,7 +36,7 @@ internal sealed partial class Host
 
     private void UpdateLan()
     {
-        if (Quitting || !PhonesMayType || _client is not { } client || _engine is not { } engine)
+        if (Quitting || AccountRemoved || !PhonesMayType || _client is not { } client || _engine is not { } engine)
         {
             _lan?.Stop();
             return;
@@ -55,14 +54,22 @@ internal sealed partial class Host
         _lan = null;
     }
 
-    private Task<bool> AcceptLanNoticeAsync(Notice notice)
+    private Task<bool> AcceptLanNoticeAsync(Notice notice, AccountKeys keys, CancellationToken token)
     {
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var queued = _queue.TryEnqueue(async () =>
         {
             try
             {
-                done.SetResult(await AcceptLanNoticeOnUiAsync(notice));
+                await _phoneTyping.WaitAsync();
+                try
+                {
+                    done.SetResult(await TypeNoticeOnceAsync(notice, keys, token));
+                }
+                finally
+                {
+                    _phoneTyping.Release();
+                }
             }
             catch (Exception ex)
             {
@@ -78,64 +85,62 @@ internal sealed partial class Host
         return done.Task;
     }
 
-    private async Task<bool> AcceptLanNoticeOnUiAsync(Notice notice)
-    {
-        if (_engine is not { } engine)
-        {
-            return false;
-        }
+    private bool CanTypePhoneNotice(Notice notice, AccountKeys keys, CancellationToken token, long now) =>
+        !token.IsCancellationRequested && !Quitting && !AccountRemoved && PhonesMayType
+        && _client is { } client && ReferenceEquals(client.Keys, keys) && ReferenceEquals(_keys, keys)
+        && _engine is { } engine && notice.To == SyncCrypto.Hex(engine.DeviceId)
+        && notice.Type == Notice.TypedText && !notice.IsExpired(now) && notice.IsFreshTypedText(now);
 
+    private async Task<bool> TypeNoticeOnceAsync(Notice notice, AccountKeys keys, CancellationToken token)
+    {
         var now = NowMillis();
-        if (notice.Type != Notice.TypedText || notice.To != SyncCrypto.Hex(engine.DeviceId) || notice.IsExpired(now))
+        if (!CanTypePhoneNotice(notice, keys, token, now) || notice.Text is not { Length: > 0 } text)
         {
             return false;
         }
 
-        await _phoneTyping.WaitAsync();
+        var safeText = WithoutControlCharacters(text);
+        if (safeText.Length == 0)
+        {
+            return false;
+        }
+
+        var accountId = SyncCrypto.Hex(keys.AccountId);
         try
         {
-            return await TypeNoticeOnceAsync(notice, now);
-        }
-        finally
-        {
-            _phoneTyping.Release();
-        }
-    }
+            if (Database.PhoneNoticeWasTyped(accountId, notice.Id, now) is { } typed)
+            {
+                return typed;
+            }
 
-    private async Task<bool> TypeNoticeOnceAsync(Notice notice, long now)
-    {
-        foreach (var stale in _actedNotices.Where(pair => pair.Value <= now).Select(static pair => pair.Key).ToArray())
-        {
-            _actedNotices.Remove(stale);
-        }
+            if (await Task.Run(() => UiAutomation.FocusIsPassword()))
+            {
+                ShowHud("Yank did not type your phone’s text into a password box.", undo: false);
+                return false;
+            }
 
-        if (_actedNotices.ContainsKey(notice.Id))
-        {
-            return true;
-        }
+            now = NowMillis();
+            if (!CanTypePhoneNotice(notice, keys, token, now)
+                || !Database.TryClaimPhoneNotice(accountId, notice.Id, notice.Expires, now))
+            {
+                return false;
+            }
 
-        if (!PhonesMayType || !notice.IsFreshTypedText(now) || notice.Text is not { Length: > 0 } text)
-        {
-            return false;
-        }
-
-        if (await Task.Run(() => UiAutomation.FocusIsPassword()))
-        {
-            ShowHud("Yank did not type your phone’s text into a password box.", undo: false);
-            return false;
-        }
-
-        _actedNotices[notice.Id] = notice.Expires;
-        try
-        {
             Native.ReleaseModifiers();
-            Native.TypeText(WithoutControlCharacters(text));
+            Native.TypeText(safeText);
+            Database.MarkPhoneNoticeTyped(accountId, notice.Id);
             return true;
         }
         catch (InvalidOperationException ex)
         {
             Log.Write("PhoneType", ex);
             ShowHud("Yank couldn’t type what your phone sent.", undo: false);
+            return false;
+        }
+        catch (SqliteException ex)
+        {
+            Log.Write("PhoneType", ex);
+            ShowHud("Yank couldn’t keep track of what your phone sent.", undo: false);
             return false;
         }
     }
@@ -185,21 +190,31 @@ internal sealed partial class Host
     /// </summary>
     private void TypePhoneText()
     {
-        if (_engine is { } engine)
+        if (_engine is { } engine && _client is { } client && _syncCts is { } run)
         {
-            _ = TypePhoneTextAsync(engine);
+            _ = TypePhoneTextAsync(engine, client.Keys, run.Token);
         }
     }
 
-    private async Task TypePhoneTextAsync(SyncEngine engine)
+    private async Task TypePhoneTextAsync(SyncEngine engine, AccountKeys keys, CancellationToken token)
     {
         await _phoneTyping.WaitAsync();
         try
         {
+            if (token.IsCancellationRequested || Quitting || AccountRemoved)
+            {
+                return;
+            }
+
             var own = SyncCrypto.Hex(engine.DeviceId);
             var now = NowMillis();
             foreach (var notice in engine.LiveNotices(now).Where(item => item.Type == Notice.TypedText && item.To == own).OrderBy(static item => item.CreatedAt))
             {
+                if (token.IsCancellationRequested || Quitting || AccountRemoved)
+                {
+                    return;
+                }
+
                 try
                 {
                     engine.DeleteNotice(notice.Id);
@@ -215,8 +230,13 @@ internal sealed partial class Host
                     continue;
                 }
 
-                await TypeNoticeOnceAsync(notice, now);
+                await TypeNoticeOnceAsync(notice, keys, token);
             }
+        }
+        catch (SqliteException ex)
+        {
+            Log.Write("PhoneType", ex);
+            ShowHud("Yank couldn’t read what your phone sent.", undo: false);
         }
         finally
         {

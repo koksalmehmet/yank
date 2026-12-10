@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -16,11 +17,14 @@ internal sealed partial class Host
     private const string BadProviderKey = "Enter an API key without spaces or line breaks.";
     private const string KeyNotKept = "Windows could not keep the API key.";
     private const string FallbackNotice = "Your speech provider did not answer, so Yank used this PC’s speech model.";
+    private const long MaxProviderMemoBytes = 25_000_000;
+    private const string ProviderMemoTooLarge = "This voice memo exceeds the speech provider’s 25 MB limit.";
     private const int VoiceSliceSeconds = 50;
     private const int VoiceQuietSearchSeconds = 4;
     private const int VoiceQuietWindowMilliseconds = 200;
     private const float PcmShortScale = 32768f;
 
+    private readonly object _providerGate = new();
     private int _providerFallbackNoted;
 
     public string ProviderAddress => Database.GetSetting(KeyProviderAddress) ?? "";
@@ -48,17 +52,33 @@ internal sealed partial class Host
 
     public string? SaveSpeechProvider(string address, string model, string key)
     {
+        string? error;
+        lock (_providerGate)
+        {
+            error = StoreSpeechProvider(address, model, key);
+        }
+
+        if (error is null)
+        {
+            Interlocked.Exchange(ref _providerFallbackNoted, 0);
+            Changed?.Invoke();
+        }
+
+        return error;
+    }
+
+    private string? StoreSpeechProvider(string address, string model, string key)
+    {
         var trimmed = address.Trim();
         if (trimmed.Length == 0)
         {
             Database.DeleteSetting(KeyProviderAddress);
             Database.DeleteSetting(KeyProviderModel);
             Database.DeleteSetting(KeyProviderKey);
-            Changed?.Invoke();
             return null;
         }
 
-        if (SpeechProvider.ParseAddress(trimmed) is null)
+        if (SpeechProvider.ParseAddress(trimmed) is not { } nextAddress)
         {
             return BadProviderAddress;
         }
@@ -69,11 +89,12 @@ internal sealed partial class Host
             return BadProviderKey;
         }
 
+        string? protectedKey = null;
         if (secret.Length > 0)
         {
             try
             {
-                Database.SetSetting(KeyProviderKey, Secrets.Protect(Encoding.UTF8.GetBytes(secret)));
+                protectedKey = Secrets.Protect(Encoding.UTF8.GetBytes(secret));
             }
             catch (InvalidOperationException ex)
             {
@@ -82,7 +103,19 @@ internal sealed partial class Host
             }
         }
 
+        if (SpeechProvider.ParseAddress(ProviderAddress) is not { } previousAddress
+            || Uri.Compare(new Uri(previousAddress.Base), new Uri(nextAddress.Base), UriComponents.SchemeAndServer,
+                UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) != 0)
+        {
+            Database.DeleteSetting(KeyProviderKey);
+        }
+
         Database.SetSetting(KeyProviderAddress, trimmed);
+        if (protectedKey is not null)
+        {
+            Database.SetSetting(KeyProviderKey, protectedKey);
+        }
+
         if (model.Trim().Length == 0)
         {
             Database.DeleteSetting(KeyProviderModel);
@@ -92,36 +125,37 @@ internal sealed partial class Host
             Database.SetSetting(KeyProviderModel, model.Trim());
         }
 
-        Interlocked.Exchange(ref _providerFallbackNoted, 0);
-        Changed?.Invoke();
         return null;
     }
 
     private SpeechProviderSettings? ProviderForSpeech()
     {
-        if (!UseProviderSpeech || SpeechProvider.ParseAddress(ProviderAddress) is not { } address)
+        lock (_providerGate)
         {
-            return null;
-        }
-
-        string? key = null;
-        if (Database.GetSetting(KeyProviderKey) is { Length: > 0 } stored)
-        {
-            try
+            if (!ProviderSwitchOn || SpeechProvider.ParseAddress(ProviderAddress) is not { } address)
             {
-                key = Encoding.UTF8.GetString(Secrets.Unprotect(stored));
+                return null;
             }
-            catch (Exception ex) when (ex is CryptographicException or FormatException or InvalidOperationException)
-            {
-                Log.Write("SpeechProvider", ex);
-            }
-        }
 
-        var model = ProviderModelEntry;
-        return new SpeechProviderSettings(address, model.Length > 0 ? model : SpeechProvider.DefaultModel, key);
+            string? key = null;
+            if (Database.GetSetting(KeyProviderKey) is { Length: > 0 } stored)
+            {
+                try
+                {
+                    key = Encoding.UTF8.GetString(Secrets.Unprotect(stored));
+                }
+                catch (Exception ex) when (ex is CryptographicException or FormatException or InvalidOperationException)
+                {
+                    Log.Write("SpeechProvider", ex);
+                }
+            }
+
+            var model = ProviderModelEntry;
+            return new SpeechProviderSettings(address, model.Length > 0 ? model : SpeechProvider.DefaultModel, key);
+        }
     }
 
-    private async Task<string?> TryProviderAsync(SpeechProviderSettings provider, byte[] audio, string fileName, string contentType, string? language, IReadOnlyList<VocabularyTerm> vocabulary)
+    private async Task<string?> TryProviderAsync(SpeechProviderSettings provider, HttpContent audio, string fileName, string contentType, string? language, IReadOnlyList<VocabularyTerm> vocabulary)
     {
         try
         {
@@ -156,7 +190,7 @@ internal sealed partial class Host
         var vocabulary = Synced.Vocabulary;
         if (ProviderForSpeech() is { } provider)
         {
-            var text = await TryProviderAsync(provider, SpeechProvider.EncodeWav(pcm), "speech.wav", SpeechProvider.WavContentType, language, vocabulary).ConfigureAwait(true);
+            var text = await TryProviderAsync(provider, new ByteArrayContent(SpeechProvider.EncodeWav(pcm)), "speech.wav", SpeechProvider.WavContentType, language, vocabulary).ConfigureAwait(true);
             if (text is not null)
             {
                 return new SpokenText(text, []);
@@ -170,11 +204,16 @@ internal sealed partial class Host
 
     private async Task<IReadOnlyList<SpokenSegment>> TranscribeMeetingChunkAsync(float[] pcm, long startMs, bool tellSpeakers)
     {
+        if (pcm.Length < SpeechEngine.MinimumSamples)
+        {
+            return [];
+        }
+
         var language = SpokenLanguage();
         var vocabulary = Synced.Vocabulary;
-        if (pcm.Length >= SpeechEngine.MinimumSamples && ProviderForSpeech() is { } provider)
+        if (ProviderForSpeech() is { } provider)
         {
-            var text = await TryProviderAsync(provider, SpeechProvider.EncodeWav(pcm), "speech.wav", SpeechProvider.WavContentType, language, vocabulary).ConfigureAwait(false);
+            var text = await TryProviderAsync(provider, new ByteArrayContent(SpeechProvider.EncodeWav(pcm)), "speech.wav", SpeechProvider.WavContentType, language, vocabulary).ConfigureAwait(false);
             if (text is not null)
             {
                 if (tellSpeakers)
@@ -183,7 +222,8 @@ internal sealed partial class Host
                 }
 
                 var endMs = startMs + ((long)pcm.Length * 1000 / SpeechEngine.SampleRate);
-                return text.Length == 0 ? [] : [new SpokenSegment(null, startMs, endMs, text)];
+                var speaker = tellSpeakers ? Engine.SpeakerAt(startMs, endMs) : null;
+                return text.Length == 0 ? [] : [new SpokenSegment(speaker, startMs, endMs, text)];
             }
         }
 
@@ -192,17 +232,24 @@ internal sealed partial class Host
         return await Task.Run(() => Engine.TranscribeChunk(pcm, startMs, model.Id, path, language, vocabulary, tellSpeakers)).ConfigureAwait(false);
     }
 
-    private async Task<string?> TranscribeMemoAsync(string audioPath, short[]? pcm)
+    private async Task<string?> TranscribeMemoAsync(string audioPath, FileStream? pcm)
     {
         var language = SpokenLanguage();
         var vocabulary = Synced.Vocabulary;
         if (ProviderForSpeech() is { } provider)
         {
-            var audio = await File.ReadAllBytesAsync(audioPath).ConfigureAwait(true);
-            var text = await TryProviderAsync(provider, audio, "memo.m4a", SpeechProvider.Mp4ContentType, language, vocabulary).ConfigureAwait(true);
-            if (text is not null)
+            using var audio = File.OpenRead(audioPath);
+            if (audio.Length > MaxProviderMemoBytes)
             {
-                return text;
+                ShowHud(ProviderMemoTooLarge, undo: false);
+            }
+            else
+            {
+                var text = await TryProviderAsync(provider, new StreamContent(audio), "memo.m4a", SpeechProvider.Mp4ContentType, language, vocabulary).ConfigureAwait(true);
+                if (text is not null)
+                {
+                    return text;
+                }
             }
         }
 
@@ -211,39 +258,45 @@ internal sealed partial class Host
             return null;
         }
 
-        var pieces = new List<string>();
-        foreach (var slice in VoiceSlices(pcm))
+        var engine = Engine;
+        return await Task.Run(() =>
         {
-            var spoken = await Task.Run(() => Engine.Transcribe(slice, model.Id, path, language, vocabulary)).ConfigureAwait(true);
-            if (spoken.Text.Trim().Length > 0)
+            var pieces = new List<string>();
+            foreach (var slice in VoiceSlices(pcm))
             {
-                pieces.Add(spoken.Text.Trim());
+                var text = engine.Transcribe(slice, model.Id, path, language, vocabulary).Text.Trim();
+                if (text.Length > 0)
+                {
+                    pieces.Add(text);
+                }
             }
-        }
 
-        return string.Join(' ', pieces);
+            return string.Join(' ', pieces);
+        }).ConfigureAwait(true);
     }
 
-    private static IEnumerable<float[]> VoiceSlices(short[] pcm)
+    private static IEnumerable<float[]> VoiceSlices(FileStream pcm)
     {
         var sliceSamples = VoiceSliceSeconds * SpeechEngine.SampleRate;
         var searchSamples = VoiceQuietSearchSeconds * SpeechEngine.SampleRate;
         var windowSamples = VoiceQuietWindowMilliseconds * SpeechEngine.SampleRate / 1000;
-        var start = 0;
-        while (start < pcm.Length)
+        var buffer = new short[sliceSamples];
+        pcm.Position = 0;
+        while (pcm.Position < pcm.Length)
         {
-            var end = Math.Min(pcm.Length, start + sliceSamples);
-            if (end < pcm.Length)
+            var bytes = MemoryMarshal.AsBytes(buffer.AsSpan());
+            var count = pcm.ReadAtLeast(bytes, bytes.Length, throwIfEndOfStream: false) / sizeof(short);
+            var end = count;
+            if (pcm.Position < pcm.Length)
             {
-                end = QuietestPoint(pcm, end - searchSamples, end, windowSamples);
+                end = QuietestPoint(buffer, count - searchSamples, count, windowSamples);
+                pcm.Position -= (count - end) * sizeof(short);
             }
 
-            if (end - start >= SpeechEngine.MinimumSamples)
+            if (end >= SpeechEngine.MinimumSamples)
             {
-                yield return PcmToFloats(pcm, start, end);
+                yield return PcmToFloats(buffer, end);
             }
-
-            start = end;
         }
     }
 
@@ -269,12 +322,12 @@ internal sealed partial class Host
         return quietest;
     }
 
-    private static float[] PcmToFloats(short[] pcm, int start, int end)
+    private static float[] PcmToFloats(short[] pcm, int count)
     {
-        var samples = new float[end - start];
+        var samples = new float[count];
         for (var index = 0; index < samples.Length; index++)
         {
-            samples[index] = pcm[start + index] / PcmShortScale;
+            samples[index] = pcm[index] / PcmShortScale;
         }
 
         return samples;

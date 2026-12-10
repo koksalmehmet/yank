@@ -3,15 +3,15 @@
 
 using System.Globalization;
 using System.Net;
-using System.Net.Sockets;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Windows.Networking;
-using Windows.Networking.Connectivity;
 using Windows.Networking.ServiceDiscovery.Dnssd;
 using Windows.Networking.Sockets;
 using Windows.Storage.Streams;
+using WindowsNetworkInformation = Windows.Networking.Connectivity.NetworkInformation;
 
 namespace Yank.Windows;
 
@@ -20,6 +20,7 @@ internal sealed record LanIdentity(AccountKeys Keys, byte[] DeviceId);
 internal sealed class LanListener : IDisposable
 {
     private const int MaxConnections = 4;
+    private const int MaxSources = 256;
     private const int MaxFramesPerMinute = 30;
     private const int RateWindowSeconds = 60;
     private const int ReadTimeoutMilliseconds = 2000;
@@ -30,18 +31,9 @@ internal sealed class LanListener : IDisposable
     private const string VersionAttribute = "v";
     private const string TokenAttribute = "t";
     private const string AnyPort = "";
-    private const byte UniqueLocalMask = 0xFE;
-    private const byte UniqueLocalPrefix = 0xFC;
-    private const byte PrivateTenBlock = 10;
-    private const byte PrivateOneSevenTwoBlock = 172;
-    private const byte PrivateOneSevenTwoLow = 16;
-    private const byte PrivateOneSevenTwoHigh = 31;
-    private const byte PrivateOneNineTwoBlock = 192;
-    private const byte PrivateOneNineTwoSecond = 168;
-    private const byte LinkLocalBlock = 169;
-    private const byte LinkLocalSecond = 254;
+    private static readonly IPNetwork LinkLocalV4 = IPNetwork.Parse("169.254.0.0/16");
 
-    private readonly Func<Notice, Task<bool>> _accept;
+    private readonly Func<Notice, AccountKeys, CancellationToken, Task<bool>> _accept;
     private readonly Action<string, Exception> _log;
     private readonly string _instanceName = LanKey.InstancePrefix + Convert.ToHexString(SyncCrypto.Random(LanKey.InstanceSuffixBytes)).ToLowerInvariant();
     private readonly object _gate = new();
@@ -50,7 +42,18 @@ internal sealed class LanListener : IDisposable
     private int _open;
     private bool _disposed;
 
-    public LanListener(Func<Notice, Task<bool>> accept, Action<string, Exception> log)
+    private sealed class Advertisement(StreamSocketListener listener, DnssdServiceInstance service) : IDisposable
+    {
+        private readonly DnssdServiceInstance _service = service;
+
+        public void Dispose()
+        {
+            listener.Dispose();
+            GC.KeepAlive(_service);
+        }
+    }
+
+    public LanListener(Func<Notice, AccountKeys, CancellationToken, Task<bool>> accept, Action<string, Exception> log)
     {
         _accept = accept;
         _log = log;
@@ -69,7 +72,8 @@ internal sealed class LanListener : IDisposable
             _run?.Dispose();
             var run = new CancellationTokenSource();
             _run = run;
-            _ = Task.Run(() => RunAsync(identity, run.Token));
+            var token = run.Token;
+            _ = Task.Run(() => RunAsync(identity, token));
         }
     }
 
@@ -100,11 +104,11 @@ internal sealed class LanListener : IDisposable
         {
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var window = LanKey.WindowOf(now);
-            StreamSocketListener? listener = null;
+            Advertisement? advertisement = null;
             var wait = RetrySeconds;
             try
             {
-                listener = await AdvertiseAsync(identity, lanKey, window, token).ConfigureAwait(false);
+                advertisement = await AdvertiseAsync(identity, lanKey, window, token).ConfigureAwait(false);
                 wait = (int)(((window + 1) * LanKey.WindowSeconds) - now) + WindowMarginSeconds;
             }
             catch (OperationCanceledException)
@@ -126,12 +130,12 @@ internal sealed class LanListener : IDisposable
             }
             finally
             {
-                listener?.Dispose();
+                advertisement?.Dispose();
             }
         }
     }
 
-    private async Task<StreamSocketListener> AdvertiseAsync(LanIdentity identity, byte[] lanKey, long window, CancellationToken token)
+    private async Task<Advertisement> AdvertiseAsync(LanIdentity identity, byte[] lanKey, long window, CancellationToken token)
     {
         var listener = new StreamSocketListener();
         try
@@ -151,7 +155,7 @@ internal sealed class LanListener : IDisposable
                 throw new InvalidOperationException("The local network did not accept Yank's service (" + result.Status + ").");
             }
 
-            return listener;
+            return new Advertisement(listener, service);
         }
         catch
         {
@@ -161,7 +165,7 @@ internal sealed class LanListener : IDisposable
     }
 
     private static HostName LocalHostName() =>
-        NetworkInformation.GetHostNames().FirstOrDefault(static name => name.CanonicalName.EndsWith(LocalSuffix, StringComparison.OrdinalIgnoreCase))
+        WindowsNetworkInformation.GetHostNames().FirstOrDefault(static name => name.CanonicalName.EndsWith(LocalSuffix, StringComparison.OrdinalIgnoreCase))
         ?? new HostName(Environment.MachineName + LocalSuffix);
 
     private async Task HandleAsync(StreamSocket socket, LanIdentity identity, byte[] lanKey, CancellationToken token)
@@ -177,7 +181,7 @@ internal sealed class LanListener : IDisposable
         {
             using (socket)
             {
-                if (!SourceMayDeliver(socket))
+                if (token.IsCancellationRequested || !SourceMayDeliver(socket))
                 {
                     return;
                 }
@@ -185,8 +189,8 @@ internal sealed class LanListener : IDisposable
                 using var reading = CancellationTokenSource.CreateLinkedTokenSource(token);
                 reading.CancelAfter(ReadTimeoutMilliseconds);
                 if (await ReadFrameAsync(socket, reading.Token).ConfigureAwait(false) is not { } body
-                    || !TryOpen(body, identity, out var notice, out var recordId)
-                    || !await _accept(notice).ConfigureAwait(false))
+                    || !TryOpen(body, identity.Keys, out var notice, out var recordId)
+                    || !await _accept(notice, identity.Keys, token).WaitAsync(token).ConfigureAwait(false))
                 {
                     return;
                 }
@@ -198,6 +202,7 @@ internal sealed class LanListener : IDisposable
         }
         catch (OperationCanceledException)
         {
+            // The listener stopped or the frame timed out.
         }
         catch (Exception ex)
         {
@@ -237,6 +242,11 @@ internal sealed class LanListener : IDisposable
 
             if (!_frames.TryGetValue(key, out var times))
             {
+                if (_frames.Count >= MaxSources)
+                {
+                    return false;
+                }
+
                 times = new Queue<long>();
                 _frames[key] = times;
             }
@@ -275,21 +285,28 @@ internal sealed class LanListener : IDisposable
 
     private static bool IsLocalNetwork(IPAddress address)
     {
-        if (IPAddress.IsLoopback(address))
+        if (address.IsIPv6LinkLocal || LinkLocalV4.Contains(address))
         {
             return true;
         }
 
-        var bytes = address.GetAddressBytes();
-        if (address.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            return address.IsIPv6LinkLocal || (bytes[0] & UniqueLocalMask) == UniqueLocalPrefix;
-        }
+        return NetworkInterface.GetAllNetworkInterfaces()
+            .Where(static network => network.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(static network => network.GetIPProperties().UnicastAddresses)
+            .Any(local => local.Address.AddressFamily == address.AddressFamily
+                && local.PrefixLength > 0 && SameSubnet(address, local.Address, local.PrefixLength));
+    }
 
-        return bytes[0] == PrivateTenBlock
-            || (bytes[0] == PrivateOneSevenTwoBlock && bytes[1] >= PrivateOneSevenTwoLow && bytes[1] <= PrivateOneSevenTwoHigh)
-            || (bytes[0] == PrivateOneNineTwoBlock && bytes[1] == PrivateOneNineTwoSecond)
-            || (bytes[0] == LinkLocalBlock && bytes[1] == LinkLocalSecond);
+    private static bool SameSubnet(IPAddress remote, IPAddress local, int prefixLength)
+    {
+        const int BitsPerByte = 8;
+        var remoteBytes = remote.GetAddressBytes().AsSpan();
+        var localBytes = local.GetAddressBytes().AsSpan();
+        var wholeBytes = prefixLength / BitsPerByte;
+        var remaining = prefixLength % BitsPerByte;
+        return remoteBytes[..wholeBytes].SequenceEqual(localBytes[..wholeBytes])
+            && (remaining == 0
+                || ((remoteBytes[wholeBytes] ^ localBytes[wholeBytes]) >> (BitsPerByte - remaining)) == 0);
     }
 
     private static async Task<byte[]?> ReadFrameAsync(StreamSocket socket, CancellationToken token)
@@ -340,7 +357,7 @@ internal sealed class LanListener : IDisposable
         }
     }
 
-    private static bool TryOpen(byte[] body, LanIdentity identity, out Notice notice, out byte[] recordId)
+    private static bool TryOpen(byte[] body, AccountKeys keys, out Notice notice, out byte[] recordId)
     {
         notice = null!;
         recordId = [];
@@ -363,7 +380,7 @@ internal sealed class LanListener : IDisposable
             }
 
             var idBytes = SyncCrypto.FromHex(id);
-            var plain = Sealing.OpenRecord(identity.Keys, ClipSync.Notices, idBytes, salt, SyncCrypto.FromBase64Url(cipherText));
+            var plain = Sealing.OpenRecord(keys.DataKey, keys.AccountId, ClipSync.Notices, idBytes, salt, SyncCrypto.FromBase64Url(cipherText));
             var envelope = SyncRecordEnvelope.Decode(plain);
             if (Notice.IsDeleted(envelope.Item) || Notice.Decode(SyncCrypto.Hex(idBytes), envelope.Item) is not { } opened)
             {

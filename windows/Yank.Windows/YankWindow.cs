@@ -575,6 +575,8 @@ internal sealed partial class YankWindow
         _host.ProviderConfigured ? "1" : "0",
         _host.ProviderSwitchOn ? "1" : "0",
         _host.ProviderKeyKept ? "1" : "0",
+        _host.ProviderAddress,
+        _host.ProviderModelEntry,
         _host.OfferCalls ? "1" : "0",
         _host.DigestEnabled ? "1" : "0",
         _host.DigestMinutes.ToString(CultureInfo.InvariantCulture),
