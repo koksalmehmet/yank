@@ -101,7 +101,7 @@ impl AppContext {
         let meetings = adw::SwitchRow::builder()
             .title(INCLUDE_MEETINGS_TITLE)
             .subtitle(INCLUDE_MEETINGS_SUBTITLE)
-            .visible(!self.meeting_notes_for_agent().is_empty())
+            .visible(self.has_meetings())
             .build();
         group.add(&meetings);
         form.append(&group);
@@ -154,6 +154,16 @@ impl AppContext {
             flush: Rc::new(|| {}),
             focus: question.upcast(),
         })
+    }
+
+    fn has_meetings(&self) -> bool {
+        match self.storage.borrow().live_saved() {
+            Ok(records) => records.iter().any(|record| record.kind == KIND_MEETING),
+            Err(err) => {
+                eprintln!("yank: could not read the meetings to ask about: {err}");
+                false
+            }
+        }
     }
 
     /// The summary, decisions and to-dos of the past meetings, newest first, cut to what one request holds. Empty

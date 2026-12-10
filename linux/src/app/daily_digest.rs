@@ -5,8 +5,10 @@
 //! shows them any time.
 
 use super::*;
+use crate::config::ResurfacedShown;
 use crate::digest::{self, Digest, MINUTES_PER_HOUR};
 use crate::meeting::MILLIS_PER_SECOND;
+use std::collections::HashSet;
 
 const DIGEST_NOTIFICATION: &str = "digest";
 const SHOW_DIGEST_ACTION: &str = "show-digest";
@@ -41,16 +43,26 @@ impl AppContext {
             eprintln!("yank: could not read the notices for the digest: {err}");
             Vec::new()
         });
-        digest::build(&saved, &notices, &self.copied_today(), now_millis())
+        let today = glib::DateTime::now_local().ok().and_then(|now| now.format(DAY_FORMAT).ok()).unwrap_or_default();
+        let shown = self.settings.borrow().resurfaced_shown.clone();
+        digest::build(&saved, &notices, &self.copied_today(), now_millis(), &shown, today.as_str())
     }
 
     /// The text of the clips copied since this morning began.
     fn copied_today(&self) -> Vec<String> {
-        let Ok(now) = glib::DateTime::now_local() else {
-            return Vec::new();
+        let now = match glib::DateTime::now_local() {
+            Ok(now) => now,
+            Err(err) => {
+                eprintln!("yank: could not read the local time for the digest: {err}");
+                return Vec::new();
+            }
         };
-        let Ok(midnight) = glib::DateTime::from_local(now.year(), now.month(), now.day_of_month(), 0, 0, 0.0) else {
-            return Vec::new();
+        let midnight = match glib::DateTime::from_local(now.year(), now.month(), now.day_of_month(), 0, 0, 0.0) {
+            Ok(midnight) => midnight,
+            Err(err) => {
+                eprintln!("yank: could not find this morning for the digest: {err}");
+                return Vec::new();
+            }
         };
         let since_ms = midnight.to_unix() * MILLIS_PER_SECOND;
         match self.storage.borrow().list_live_clips_page(CLIPS_LOOKED_THROUGH, 0) {
@@ -105,8 +117,20 @@ impl AppContext {
             return;
         }
         let today = today.to_string();
-        self.update_settings(|settings| settings.last_digest_day = today);
         let digest = self.build_digest();
+        let live_ids: Option<HashSet<String>> =
+            self.storage.borrow().live_saved().ok().map(|saved| saved.into_iter().map(|record| record.id).collect());
+        self.update_settings(|settings| {
+            settings.last_digest_day = today.clone();
+            for item in &digest.resurfaced {
+                settings
+                    .resurfaced_shown
+                    .insert(item.id.clone(), ResurfacedShown { stage: item.stage, day: today.clone() });
+            }
+            if let Some(live) = &live_ids {
+                settings.resurfaced_shown.retain(|id, _| live.contains(id));
+            }
+        });
         if digest.is_empty() {
             return;
         }

@@ -170,6 +170,7 @@ impl AppContext {
             return;
         }
         if !self.dictation_ready() {
+            self.speech.borrow_mut().declined_download = false;
             self.offer_model_download();
             return;
         }

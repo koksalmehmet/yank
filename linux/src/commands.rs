@@ -320,7 +320,7 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::ReadQr,
         title: "Read QR code",
-        icon_name: "view-barcode-qr-symbolic",
+        icon_name: "view-grid-symbolic",
         keywords: &["qr", "code", "scan", "barcode", "link", "screen", "capture"],
     },
     CommandSpec {

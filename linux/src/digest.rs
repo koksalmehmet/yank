@@ -5,14 +5,19 @@
 //! the meetings that still have open to-dos for you, and a few saved things to come back to. It is built on this
 //! computer from what has synced, never from a server.
 
+use crate::config::ResurfacedShown;
 use crate::sync::notices::{Notice, TYPE_KEEP_AWAKE};
 use crate::sync::saved::{KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, KIND_VOICE, SavedRecord};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub const MINUTES_PER_HOUR: i64 = 60;
 const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
-/// A saved item that was never opened comes back this many days after it was saved.
-const RESURFACE_DAYS: [i64; 2] = [1, 7];
+/// A saved item that was never opened comes back once after this many days.
+const DAY_STAGE_DAYS: i64 = 1;
+/// And once more after this many.
+const WEEK_STAGE_DAYS: i64 = 7;
+const DAY_STAGE: u8 = 1;
+const WEEK_STAGE: u8 = 2;
 const MAX_RESURFACED: usize = 3;
 /// A saved item is related to what was copied when its title shares this many words with it.
 const SHARED_WORDS_FOR_RELATED: usize = 3;
@@ -35,6 +40,8 @@ const OWNER_YOU: &str = "you";
 pub struct Resurfaced {
     pub id: String,
     pub related: bool,
+    /// The step of coming back it is on: after a day, or after a week.
+    pub stage: u8,
 }
 
 /// A meeting with to-dos still open for the person.
@@ -87,9 +94,17 @@ fn count(number: usize, noun: &str) -> String {
 }
 
 /// Builds the digest. `saved` and `notices` are the live records, and `copied_today` the text of what was copied
-/// today; the same day gives the same saved items.
-pub fn build(saved: &[SavedRecord], notices: &[Notice], copied_today: &[String], now_ms: i64) -> Digest {
-    let resurfaced = resurfaced(saved, copied_today, now_ms);
+/// today; the same day gives the same saved items. `shown` is what the digest already brought back, and `today`
+/// the current day.
+pub fn build(
+    saved: &[SavedRecord],
+    notices: &[Notice],
+    copied_today: &[String],
+    now_ms: i64,
+    shown: &BTreeMap<String, ResurfacedShown>,
+    today: &str,
+) -> Digest {
+    let resurfaced = resurfaced(saved, copied_today, now_ms, shown, today);
 
     let mut meetings: Vec<&SavedRecord> = saved.iter().filter(|record| record.kind == KIND_MEETING).collect();
     meetings.sort_by_key(|record| std::cmp::Reverse(started_ms(record)));
@@ -131,28 +146,37 @@ pub fn build(saved: &[SavedRecord], notices: &[Notice], copied_today: &[String],
     Digest { resurfaced, meetings, runs }
 }
 
-/// The saved items to come back to: those never opened or put aside that were saved a day or a week ago, and those
-/// that share a link host or some title words with what was copied today. Related ones come first.
-fn resurfaced(saved: &[SavedRecord], copied_today: &[String], now_ms: i64) -> Vec<Resurfaced> {
+/// The saved items to come back to: those never opened or put aside that are a day old and not yet brought back,
+/// and those a week old and not yet brought back again, and those that share a link host or some title words with
+/// what was copied today. Related ones come first.
+fn resurfaced(
+    saved: &[SavedRecord],
+    copied_today: &[String],
+    now_ms: i64,
+    shown: &BTreeMap<String, ResurfacedShown>,
+    today: &str,
+) -> Vec<Resurfaced> {
     let copied_hosts: HashSet<String> = copied_today.iter().flat_map(|text| hosts_in(clipped(text))).collect();
     let copied_words: HashSet<String> = copied_today.iter().flat_map(|text| words_in(clipped(text))).collect();
-    let mut candidates: Vec<(&SavedRecord, bool)> = saved
+    let mut candidates: Vec<(&SavedRecord, bool, u8)> = saved
         .iter()
         .filter(|record| can_resurface(record))
         .filter_map(|record| {
             let age_days = (now_ms - record.created_at_ms) / MILLIS_PER_DAY;
-            if age_days < RESURFACE_DAYS[0] {
+            if age_days < DAY_STAGE_DAYS {
                 return None;
             }
+            let stage = if age_days >= WEEK_STAGE_DAYS { WEEK_STAGE } else { DAY_STAGE };
             let related = is_related(record, &copied_hosts, &copied_words);
-            (related || RESURFACE_DAYS.contains(&age_days)).then_some((record, related))
+            let due = shown.get(&record.id).is_none_or(|seen| seen.stage < stage || seen.day == today);
+            (related || due).then_some((record, related, stage))
         })
         .collect();
-    candidates.sort_by_key(|(record, related)| (!*related, record.created_at_ms));
+    candidates.sort_by_key(|(record, related, _)| (!*related, record.created_at_ms));
     candidates
         .into_iter()
         .take(MAX_RESURFACED)
-        .map(|(record, related)| Resurfaced { id: record.id.clone(), related })
+        .map(|(record, related, stage)| Resurfaced { id: record.id.clone(), related, stage })
         .collect()
 }
 

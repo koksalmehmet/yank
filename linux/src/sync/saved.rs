@@ -39,6 +39,7 @@ const TODO_DONE: &str = "done";
 const TODO_OWNER: &str = "owner";
 const TODO_DUE: &str = "due";
 pub const HAS_TRANSCRIPT: &str = "hasTranscript";
+pub const HAS_AUDIO: &str = "hasAudio";
 pub const KEPT: &str = "kept";
 pub const TRANSCRIPT: &str = "transcript";
 pub const OPENED_AT: &str = "openedAt";
@@ -221,6 +222,7 @@ impl SavedRecord {
         record.put(DECISIONS, Value::Array(Vec::new()), now_ms);
         record.put(TODOS, Value::Array(Vec::new()), now_ms);
         record.put(HAS_TRANSCRIPT, Value::Bool(false), now_ms);
+        record.put(HAS_AUDIO, Value::Bool(false), now_ms);
         record
     }
 
@@ -355,6 +357,10 @@ impl SavedRecord {
         self.bool_field(HAS_TRANSCRIPT).unwrap_or(false)
     }
 
+    pub fn has_audio(&self) -> bool {
+        self.bool_field(HAS_AUDIO).unwrap_or(false)
+    }
+
     pub fn file_name(&self) -> Option<String> {
         self.attribute_string(ATTR_FILE_NAME)
     }
@@ -440,7 +446,16 @@ impl SavedRecord {
         }
         match self.kind.as_str() {
             KIND_PAGE if self.has_text() => vec![FILE_TEXT],
-            KIND_MEETING if self.has_transcript() => vec![FILE_TRANSCRIPT],
+            KIND_MEETING => {
+                let mut names = Vec::new();
+                if self.has_transcript() {
+                    names.push(FILE_TRANSCRIPT);
+                }
+                if self.has_audio() {
+                    names.push(FILE_CONTENT);
+                }
+                names
+            }
             KIND_FILE | KIND_VOICE => vec![FILE_CONTENT],
             _ => Vec::new(),
         }
@@ -554,14 +569,26 @@ impl SavedRecord {
         merged.created_at_ms = first.created_at_ms.min(second.created_at_ms);
         if first_deleted == second_deleted {
             for (key, field) in &second.fields {
-                let kept = match first.fields.get(key) {
-                    Some(mine) if mine.wins_over(field) || mine == field => mine.clone(),
-                    _ => field.clone(),
+                let (kept, source) = match first.fields.get(key) {
+                    Some(mine) if mine.wins_over(field) || mine == field => (mine.clone(), first),
+                    _ => (field.clone(), second),
                 };
                 merged.fields.insert(key.clone(), kept);
+                match source.extras.nested.get(key) {
+                    Some(extra) => merged.extras.nested.insert(key.clone(), extra.clone()),
+                    None => merged.extras.nested.remove(key),
+                };
             }
             for (key, field) in &first.fields {
-                merged.fields.entry(key.clone()).or_insert_with(|| field.clone());
+                if !merged.fields.contains_key(key) {
+                    merged.fields.insert(key.clone(), field.clone());
+                    if let Some(extra) = first.extras.nested.get(key) {
+                        merged.extras.nested.insert(key.clone(), extra.clone());
+                    }
+                }
+            }
+            for (key, value) in first.extras.item.iter().chain(second.extras.item.iter()) {
+                merged.extras.item.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
         for (key, value) in &second.attributes {
