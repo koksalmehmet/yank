@@ -81,8 +81,12 @@ public final class SavedCollectionAdapter: SyncCollectionAdapter {
         var next = byID(remote.map(\.record))
         for local in store.savedForSync {
             let id = local.id.syncBytes
-            let changes = try (metadata.entries[id] ?? .init()).localChanges(versions(local), baseline: baselines[id])
+            var changes = try (metadata.entries[id] ?? .init()).localChanges(versions(local), baseline: baselines[id])
             if let successor = next[local.id] {
+                let audio = SavedField.hasAudio.rawValue
+                if local.kind == .meeting, local.hasAudio, successor.fields[audio] == nil {
+                    changes.insert(audio)
+                }
                 next[local.id] = local.rebasing(onto: successor, changes: changes)
             } else if changes.contains("createdAt") {
                 next[local.id] = local
@@ -180,10 +184,35 @@ public final class SavedCollectionAdapter: SyncCollectionAdapter {
         let entry = metadata.entries[id]
         let deletion = try versions(record)[SavedField.deleted.rawValue]
         let isNewDeletion = record.isDeleted && entry?.settled[SavedField.deleted.rawValue] != deletion
-        let extras = isNewDeletion ? [:] : entry?.extras ?? [:]
+        var extras = isNewDeletion ? [:] : entry?.extras ?? [:]
+        var fieldExtras: ItemObject = [:]
+        if case .object(let nested)? = extras["saved"] {
+            fieldExtras = nested
+            for (old, key) in [("opened", SavedField.openedAt.rawValue), ("dismissed", SavedField.dismissedAt.rawValue)] {
+                if case .object(let previous)? = fieldExtras.removeValue(forKey: old) {
+                    if case .object(let canonical)? = fieldExtras[key] {
+                        fieldExtras[key] = .object(canonical.addingUnknown(previous))
+                    } else {
+                        fieldExtras[key] = .object(previous)
+                    }
+                }
+            }
+            extras["saved"] = .object(fieldExtras)
+        }
         let json = try encodeItem(Self.object(record).addingUnknown(extras))
+        let deferredFile: SyncLocalItem.DeferredFile?
+        if let withoutAudio = record.deferringMeetingAudio() {
+            if fieldExtras.removeValue(forKey: SavedField.hasAudio.rawValue) != nil {
+                extras["saved"] = .object(fieldExtras)
+            }
+            let jsonWithoutAudio = try encodeItem(Self.object(withoutAudio).addingUnknown(extras))
+            deferredFile = .init(name: SavedRecord.FileName.content.rawValue, json: jsonWithoutAudio,
+                                 newestChange: withoutAudio.newestChange)
+        } else {
+            deferredFile = nil
+        }
         return try SyncLocalItem(id: id, json: json, fileNames: Set(record.fileNames.map(\.rawValue)),
-                                 newestChange: record.newestChange)
+                                 newestChange: record.newestChange, deferredFile: deferredFile)
     }
 
     /// The record as the `saved` item the envelope carries.

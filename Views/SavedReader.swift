@@ -377,7 +377,7 @@ struct SavedReaderView: View {
             if model.record.hasAudio {
                 Group {
                     if let file = model.savedFile {
-                        SavedAudioPlayer(file: file, type: .wav)
+                        SavedAudioPlayer(file: file, allowsDownload: true)
                     } else {
                         Text("Recording not downloaded").foregroundStyle(.secondary)
                     }

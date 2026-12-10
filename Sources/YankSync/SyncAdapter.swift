@@ -4,14 +4,27 @@
 import Foundation
 
 public struct SyncLocalItem: Equatable, Sendable {
+    public struct DeferredFile: Equatable, Sendable {
+        let name: String
+        let json: Data
+        let newestChange: Date
+
+        public init(name: String, json: Data, newestChange: Date) {
+            self.name = name
+            self.json = json
+            self.newestChange = newestChange
+        }
+    }
+
     public let id: Data
     public let json: Data
     public let fileNames: Set<String>
     public let newestChange: Date
     public let needsRemoteItemForUpload: Bool
+    let deferredFile: DeferredFile?
 
     public init(id: Data, json: Data, fileNames: Set<String> = [], newestChange: Date,
-                needsRemoteItemForUpload: Bool = false) throws(SyncError) {
+                needsRemoteItemForUpload: Bool = false, deferredFile: DeferredFile? = nil) throws(SyncError) {
         guard id.count == Wire.idSize, newestChange.timeIntervalSinceReferenceDate.isFinite else {
             throw .invalidRecord
         }
@@ -20,6 +33,13 @@ public struct SyncLocalItem: Equatable, Sendable {
         self.fileNames = fileNames
         self.newestChange = newestChange
         self.needsRemoteItemForUpload = needsRemoteItemForUpload
+        self.deferredFile = deferredFile
+    }
+
+    func deferringFile() throws(SyncError) -> Self {
+        guard let deferredFile else { return self }
+        return try Self(id: id, json: deferredFile.json, fileNames: fileNames.subtracting([deferredFile.name]),
+                        newestChange: deferredFile.newestChange, needsRemoteItemForUpload: needsRemoteItemForUpload)
     }
 }
 

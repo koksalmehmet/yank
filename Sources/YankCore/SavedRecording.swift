@@ -1,10 +1,23 @@
 import Foundation
+#if canImport(AVFoundation)
+import AVFoundation
+#endif
 
 enum SavedRecording {
     static let waveHeaderSize = 44
     static let bitsPerSample: UInt16 = 16
     static let bytesPerSample = Int(bitsPerSample / 8)
     static let maximumWavePayload = UInt32.max - UInt32(waveHeaderSize - 8)
+
+    #if canImport(AVFoundation)
+    static func openAAC(at url: URL, sampleRate: Double, channels: AVAudioChannelCount) throws -> AVAudioFile {
+        try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: channels
+        ], commonFormat: .pcmFormatFloat32, interleaved: false)
+    }
+    #endif
 
     static func waveHeader(dataBytes: UInt32, sampleRate: UInt32) -> Data {
         var bytes = Data(capacity: waveHeaderSize)

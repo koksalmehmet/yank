@@ -46,15 +46,11 @@ nonisolated enum MeetingAudio {
             }
             return buffer
         }
-        let channels = AVAudioChannelCount(inputs.count)
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: AudioCapture.sampleRate, channels: channels),
-              let storage = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: AudioCapture.sampleRate,
-                                          channels: channels, interleaved: true),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCapacity),
+        let url = folder.appendingPathComponent("\(UUID().uuidString).m4a")
+        let output = try SavedRecording.openAAC(at: url, sampleRate: AudioCapture.sampleRate,
+                                                channels: AVAudioChannelCount(inputs.count))
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: output.processingFormat, frameCapacity: frameCapacity),
               let outputChannels = buffer.floatChannelData else { throw CocoaError(.fileWriteUnknown) }
-        let url = folder.appendingPathComponent("\(UUID().uuidString).wav")
-        let output = try AVAudioFile(forWriting: url, settings: storage.settings,
-                                     commonFormat: .pcmFormatFloat32, interleaved: false)
         while true {
             if Task.isCancelled { throw CancellationError() }
             for (input, inputBuffer) in zip(inputs, inputBuffers) {

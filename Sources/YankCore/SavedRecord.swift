@@ -50,7 +50,7 @@ public enum SavedField: String, CaseIterable, Sendable {
     case address, title, readIndex, hasText
     case startedAt, endedAt, speakers, summary, decisions, todos, hasTranscript, hasAudio
     case kept
-    case opened, dismissed
+    case openedAt, dismissedAt, transcript
 }
 
 /// One Saved item that is a note, a page, a meeting or a file. Text and link items stay snippets and
@@ -83,8 +83,8 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
     public var isDeleted: Bool { bool(.deleted) ?? false }
     public var deviceOrigin: String? { attributeString("deviceOrigin") }
     public var deviceName: String? { attributeString("deviceName") }
-    public var opened: Date? { integer(.opened).map(Self.date) }
-    public var dismissed: Date? { integer(.dismissed).map(Self.date) }
+    public var opened: Date? { integer(.openedAt).map(Self.date) }
+    public var dismissed: Date? { integer(.dismissedAt).map(Self.date) }
 
     // Note
     public var text: String { string(.text) ?? "" }
@@ -129,7 +129,7 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
     public var hasAudio: Bool { bool(.hasAudio) ?? false }
     public var durationMs: Int64? { attributeInteger("durationMs") }
     public var voiceMIME: String? { attributeString("mime") }
-    public var voiceTranscript: String? { attributeString("transcript") }
+    public var voiceTranscript: String? { string(.transcript) }
 
     // File
     public var fileName: String? { attributeString("fileName") }
@@ -155,6 +155,14 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
         }
     }
 
+    public func deferringMeetingAudio() -> Self? {
+        guard kind == .meeting, !isDeleted, hasAudio else { return nil }
+        var copy = self
+        copy.fields.removeValue(forKey: SavedField.hasAudio.rawValue)
+        copy.attributes.removeValue(forKey: SavedField.hasAudio.rawValue)
+        return copy
+    }
+
     /// When the record last changed anywhere.
     public var newestChange: Date { fields.values.map(\.changedAt).reduce(createdAt, max) }
 
@@ -166,6 +174,19 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
         self.createdAt = createdAt
         self.fields = fields
         self.attributes = attributes
+        for (old, field) in [("opened", SavedField.openedAt), ("dismissed", .dismissedAt)] {
+            if let previous = self.fields.removeValue(forKey: old) {
+                let key = field.rawValue
+                self.fields[key] = self.fields[key].map {
+                    LauncherField.reconcile($0, previous, orderedBy: savedValuePrecedes)
+                } ?? previous
+            }
+        }
+        if kindName == Kind.voice.rawValue,
+           case .string(let transcript)? = self.attributes.removeValue(forKey: SavedField.transcript.rawValue),
+           self.fields[SavedField.transcript.rawValue] == nil {
+            put(.transcript, isDeleted ? .null : .string(transcript), createdAt)
+        }
     }
 
     private init(id: UUID, kind: Kind, name: String, group: String?, keyword: String?, now: Date,
@@ -241,7 +262,7 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
                           now: now, deviceOrigin: nil, deviceName: deviceName)
         record.attributes["durationMs"] = .integer(durationMs)
         record.attributes["mime"] = .string(mime)
-        if let transcript, !transcript.isEmpty { record.attributes["transcript"] = .string(transcript) }
+        if let transcript, !transcript.isEmpty { record.put(.transcript, .string(transcript), now) }
         return record
     }
 
@@ -286,12 +307,12 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
 
     public mutating func markOpened(now: Date) {
         guard opened == nil else { return }
-        set(.opened, .integer(Self.milliseconds(now)), now: now)
+        set(.openedAt, .integer(Self.milliseconds(now)), now: now)
     }
 
     public mutating func markDismissed(now: Date) {
         guard dismissed == nil else { return }
-        set(.dismissed, .integer(Self.milliseconds(now)), now: now)
+        set(.dismissedAt, .integer(Self.milliseconds(now)), now: now)
     }
 
     public mutating func setEnded(_ date: Date?, now: Date) {

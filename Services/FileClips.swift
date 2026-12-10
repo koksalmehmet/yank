@@ -9,6 +9,11 @@ import UniformTypeIdentifiers
 /// it, "Keep clips for" deletes it like any other clip.
 @MainActor
 final class FileClips {
+    struct DropResult {
+        var added = false
+        var failed = false
+    }
+
     private static let dropOrigin = "shelf"
     private static let minutesToSeconds: TimeInterval = 60
     private static let sweepInterval: Duration = .seconds(60)
@@ -30,17 +35,22 @@ final class FileClips {
         shelfDirectory = applicationSupport.appendingPathComponent("Yank/Shelf", isDirectory: true)
     }
 
-    /// Takes each regular file into history as a file clip. Returns whether any was taken.
-    func add(_ urls: [URL]) async -> Bool {
-        var added = false
-        for url in ClipboardWatcher.droppableFiles(urls) {
+    func add(_ urls: [URL]) async -> DropResult {
+        let files = ClipboardWatcher.droppableFiles(urls)
+        var result = DropResult(failed: files.count != urls.count)
+        for url in files {
             do {
-                added = try await library.takeFile(url, kept: false, origin: Self.dropOrigin) != nil || added
+                if try await library.takeFile(url, kept: false, origin: Self.dropOrigin) != nil {
+                    result.added = true
+                } else {
+                    result.failed = true
+                }
             } catch {
+                result.failed = true
                 Log.store.warning("Could not take a dropped file into history.")
             }
         }
-        return added
+        return result
     }
 
     /// Moves what the old file shelf held into clips, once. A file the shelf copied stays as a kept file clip.

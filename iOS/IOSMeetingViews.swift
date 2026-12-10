@@ -216,7 +216,7 @@ struct IOSMeetingView: View {
                     Section {
                         if store.hasFile(id: recordID, name: .content),
                            let file = store.fileURL(id: recordID, name: .content) {
-                            SavedAudioPlayer(file: file, type: .wav)
+                            SavedAudioPlayer(file: file, allowsDownload: true)
                         } else if record.hasAudio {
                             Text("Recording not downloaded").foregroundStyle(.secondary)
                         } else if audioExists {

@@ -25,7 +25,7 @@ extension SyncEngine {
         do { present = try await adapter.hasFile(recordID: id.id, name: name, content: content) }
         catch { throw .adapter(error) }
         if present { return }
-        guard let size = sealedSize(length: descriptor.length), size <= info.maxFileBytes else {
+        guard let size = YankSync.sealedFileSize(length: descriptor.length), size <= info.maxFileBytes else {
             throw .fileTooLarge
         }
         let folder = try makeStagingFolder()
@@ -129,30 +129,60 @@ extension SyncEngine {
 
     func pushItem(_ original: SyncLocalItem, id: SyncRecordID, adapter: any SyncCollectionAdapter,
                   info: SyncServerInfo) async throws(SyncEngineError) {
-        let maxAttempts = 3
         var item = original
+        if item.deferredFile != nil {
+            try await pushItemWrites(item, id: id, adapter: adapter, info: info, deferringFile: true)
+            guard let current = try await currentItem(id, adapter: adapter) else { return }
+            item = current
+        }
+        try await pushItemWrites(item, id: id, adapter: adapter, info: info, deferringFile: false)
+    }
+
+    private func pushItemWrites(_ original: SyncLocalItem, id: SyncRecordID, adapter: any SyncCollectionAdapter,
+                                info: SyncServerInfo, deferringFile: Bool) async throws(SyncEngineError) {
+        let maxAttempts = 3
+        var current = original
         if adapter is SyncDevices {
             guard let refreshed = try await refreshDeviceBeforeWrite(original, id: id, adapter: adapter, info: info) else {
                 return
             }
-            item = refreshed
+            current = refreshed
         }
         for _ in 0..<maxAttempts {
-            let wasPending = await state.snapshot().pending[id] != nil
+            let snapshot = await state.snapshot()
+            let pending = snapshot.pending[id]
+            if deferringFile {
+                guard let name = current.deferredFile?.name, snapshot.records[id]?.agreement?.files[name] == nil else {
+                    return
+                }
+                if let pending, let descriptor = pending.files[name] {
+                    if YankSync.sealedFileSize(length: descriptor.length).map({ $0 <= info.maxFileBytes }) == true { return }
+                    try await discardPending(pending, id: id)
+                    continue
+                }
+            }
+            let item = try writeItem(current, deferringFile: deferringFile)
+            let wasPending = pending != nil
             if !wasPending {
                 guard try await prepareWrite(item, id: id, adapter: adapter, info: info) else { return }
             }
-            guard let merged = try await pushPending(id: id, adapter: adapter, info: info) else {
+            guard let merged = try await pushPending(id: id, adapter: adapter, info: info, deferringFile: deferringFile) else {
                 if wasPending { continue }
                 return
             }
-            if let replacement = merged.first(where: { $0.id == id.id }) { item = replacement }
+            if let replacement = merged.first(where: { $0.id == id.id }) { current = replacement }
             else {
                 guard let replacement = try await currentItem(id, adapter: adapter) else { return }
-                item = replacement
+                current = replacement
             }
         }
         throw .conflictsExhausted
+    }
+
+    private func writeItem(_ item: SyncLocalItem, deferringFile: Bool) throws(SyncEngineError) -> SyncLocalItem {
+        guard deferringFile else { return item }
+        do { return try item.deferringFile() }
+        catch { throw .record(error) }
     }
 
     private func refreshDeviceBeforeWrite(_ item: SyncLocalItem, id: SyncRecordID,
@@ -196,13 +226,15 @@ extension SyncEngine {
     private func prepareWrite(_ item: SyncLocalItem, id: SyncRecordID, adapter: any SyncCollectionAdapter,
                               info: SyncServerInfo) async throws(SyncEngineError) -> Bool {
         let upload = try await uploadItem(item, id: id, adapter: adapter)
+        let agreedFiles = item.deferredFile == nil ? nil : await state.agreement(for: id)?.files
         var localFiles: [String: LocalFile] = [:]
         for name in item.fileNames.sorted() {
             try checkCancellation()
             let url: URL
             do { url = try await adapter.fileForUpload(named: name, in: item) }
             catch { throw .adapter(error) }
-            localFiles[name] = LocalFile(url: url, content: try hashFile(at: url, limit: info.maxFileBytes))
+            let limit = name == item.deferredFile?.name && agreedFiles?[name] != nil ? UInt64.max : info.maxFileBytes
+            localFiles[name] = LocalFile(url: url, content: try hashFile(at: url, limit: limit))
         }
 
         let localDigest: Data
@@ -239,17 +271,16 @@ extension SyncEngine {
                     reused.insert(old.id)
                     continue
                 }
-                guard let bytes = sealedSize(length: file.content.length), bytes <= info.maxFileBytes else {
+                guard let bytes = YankSync.sealedFileSize(length: file.content.length), bytes <= info.maxFileBytes else {
                     throw SyncEngineError.fileTooLarge
                 }
                 if !createdFolder {
                     try createStagingFolder(folder)
                     createdFolder = true
                 }
-                let fileID = try sync.crypto.randomBytes(count: Wire.idSize)
-                let descriptor = try sealFile(file, id: fileID, in: folder)
+                let descriptor = try stageFile(file, in: folder, info: info)
                 files[name] = descriptor
-                uploads.append(fileID)
+                uploads.append(descriptor.id)
             }
 
             let envelope = try SyncRecordEnvelope(item: upload.json, files: files).encoded()
@@ -309,9 +340,10 @@ extension SyncEngine {
         catch { throw .state(.inputOutput) }
     }
 
-    private func refreshedPending(_ item: SyncLocalItem, id: SyncRecordID, pending: SyncState.PendingWrite,
-                                  adapter: any SyncCollectionAdapter, info: SyncServerInfo)
+    private func refreshedPending(_ current: SyncLocalItem, id: SyncRecordID, pending: SyncState.PendingWrite,
+                                  adapter: any SyncCollectionAdapter, info: SyncServerInfo, deferringFile: Bool)
         async throws(SyncEngineError) -> SyncState.PendingWrite? {
+        let item = try writeItem(current, deferringFile: deferringFile)
         guard item.fileNames == Set(pending.files.keys) else { return nil }
         let upload = try await uploadItem(item, id: id, adapter: adapter)
         let envelope: Data
@@ -326,10 +358,11 @@ extension SyncEngine {
             let url: URL
             do { url = try await adapter.fileForUpload(named: name, in: item) }
             catch { throw .adapter(error) }
-            guard try hashFile(at: url, limit: info.maxFileBytes) == SyncFileContent(descriptor) else { return nil }
+            let limit = pending.uploads.contains(descriptor.id) ? info.maxFileBytes : UInt64.max
+            guard try hashFile(at: url, limit: limit) == SyncFileContent(descriptor) else { return nil }
         }
         if !pending.files.isEmpty || item.needsRemoteItemForUpload {
-            guard try await currentItem(id, adapter: adapter) == item else { return nil }
+            guard try await currentItem(id, adapter: adapter) == current else { return nil }
         }
         if same { return pending }
         do {
@@ -349,12 +382,13 @@ extension SyncEngine {
     }
 
     private func changedPending(_ pending: SyncState.PendingWrite, id: SyncRecordID,
-                                adapter: any SyncCollectionAdapter, info: SyncServerInfo)
+                                adapter: any SyncCollectionAdapter, info: SyncServerInfo, deferringFile: Bool)
         async throws(SyncEngineError) -> [SyncLocalItem]? {
         let current = try await currentItem(id, adapter: adapter)
         if let current {
             do {
-                if let refreshed = try await refreshedPending(current, id: id, pending: pending, adapter: adapter, info: info) {
+                if let refreshed = try await refreshedPending(current, id: id, pending: pending, adapter: adapter,
+                                                              info: info, deferringFile: deferringFile) {
                     if refreshed.digest == pending.digest { return nil }
                     try await save { $0.pending[id] = refreshed }
                     return [current]
@@ -373,32 +407,52 @@ extension SyncEngine {
     }
 
     private func pushPending(id: SyncRecordID, adapter: any SyncCollectionAdapter,
-                     info: SyncServerInfo) async throws(SyncEngineError) -> [SyncLocalItem]? {
+                             info: SyncServerInfo, deferringFile: Bool) async throws(SyncEngineError) -> [SyncLocalItem]? {
         guard let pending = await state.snapshot().pending[id] else { return nil }
         let folder = stagingFolder(pending.folder)
         try await checkWritable()
-        if let changed = try await changedPending(pending, id: id, adapter: adapter, info: info) {
+        if let changed = try await changedPending(pending, id: id, adapter: adapter, info: info, deferringFile: deferringFile) {
             return changed
         }
         do {
             guard UInt64(pending.ciphertext.count) <= info.maxRecordBytes else { throw SyncEngineError.recordTooLarge }
-            let files = pending.files.values.filter { pending.uploads.contains($0.id) }
-            guard files.allSatisfy({ descriptor in
-                sealedSize(length: descriptor.length).map { $0 <= info.maxFileBytes } ?? false
-            }) else { throw SyncEngineError.fileTooLarge }
             for (index, fileID) in pending.uploads.enumerated() {
                 if index != 0 {
                     try await checkWritable()
-                    if let changed = try await changedPending(pending, id: id, adapter: adapter, info: info) {
+                    if let changed = try await changedPending(pending, id: id, adapter: adapter, info: info,
+                                                              deferringFile: deferringFile) {
                         return changed
                     }
                 }
-                let file = folder.appendingPathComponent(Wire.hex(fileID))
-                try await client.uploadFile(keys, id: fileID, from: file, info: info)
+                guard let (name, descriptor) = pending.files.first(where: { $0.value.id == fileID }) else {
+                    throw SyncEngineError.file(.invalidFileDescriptor)
+                }
+                guard let bytes = YankSync.sealedFileSize(length: descriptor.length), bytes <= info.maxFileBytes else {
+                    throw SyncEngineError.fileTooLarge
+                }
+                let sealed = folder.appendingPathComponent(Wire.hex(fileID))
+                if info.resumableUpload != true, FileManager.default.fileExists(atPath: sealed.path) {
+                    try await client.putFile(keys, id: fileID, from: sealed)
+                    continue
+                }
+                guard let current = try await currentItem(id, adapter: adapter) else { return [] }
+                let item = try writeItem(current, deferringFile: deferringFile)
+                let plaintext: URL
+                do throws(SyncError) { plaintext = try await adapter.fileForUpload(named: name, in: item) }
+                catch { throw SyncEngineError.adapter(error) }
+                if info.resumableUpload == true {
+                    let manifest = sealed.appendingPathExtension("hashes")
+                    let hashes = try fileChunkHashes(at: manifest, plaintext: plaintext, descriptor: descriptor)
+                    try await client.uploadFile(keys, descriptor: descriptor, from: plaintext, hashes: hashes, info: info)
+                } else {
+                    try sealFile(from: plaintext, to: sealed, descriptor: descriptor)
+                    try await client.putFile(keys, id: fileID, from: sealed)
+                }
             }
             if !pending.uploads.isEmpty {
                 try await checkWritable()
-                if let changed = try await changedPending(pending, id: id, adapter: adapter, info: info) {
+                if let changed = try await changedPending(pending, id: id, adapter: adapter, info: info,
+                                                          deferringFile: deferringFile) {
                     return changed
                 }
             }
@@ -549,7 +603,7 @@ extension SyncEngine {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
             let fileLength = try handle.seekToEnd()
-            guard sealedSize(length: fileLength).map({ $0 <= limit }) ?? false else {
+            guard YankSync.sealedFileSize(length: fileLength).map({ $0 <= limit }) ?? false else {
                 return SyncFileContent(length: fileLength, sha256: Data())
             }
             try handle.seek(toOffset: 0)
@@ -567,30 +621,49 @@ extension SyncEngine {
         catch { throw .file(.inputOutput) }
     }
 
-    private func sealFile(_ file: LocalFile, id: Data, in folder: URL) throws(SyncEngineError) -> SyncFileDescriptor {
+    private func stageFile(_ file: LocalFile, in folder: URL, info: SyncServerInfo) throws(SyncEngineError) -> SyncFileDescriptor {
         do {
             try checkCancellation()
-            let url = folder.appendingPathComponent(Wire.hex(id))
-            try SyncDisk.emptyFile(url)
-            let input = try FileHandle(forReadingFrom: file.url)
-            defer { try? input.close() }
-            let output = try FileHandle(forWritingTo: url)
-            defer { try? output.close() }
-            let key = try sync.crypto.randomBytes(count: Wire.keySize)
-            let descriptor = try sync.sealFile(from: input, to: output, fileID: id, fileKey: key)
-            guard SyncFileContent(descriptor) == file.content else { throw SyncError.fileHashMismatch }
-            try checkCancellation()
-            try output.synchronize()
-            try output.close()
+            let descriptor = try sync.makeFileDescriptor(length: file.content.length, sha256: file.content.sha256)
+            let sealed = folder.appendingPathComponent(Wire.hex(descriptor.id))
+            if info.resumableUpload == true {
+                _ = try fileChunkHashes(at: sealed.appendingPathExtension("hashes"), plaintext: file.url,
+                                        descriptor: descriptor)
+            } else {
+                try sealFile(from: file.url, to: sealed, descriptor: descriptor)
+            }
             return descriptor
         } catch let error as SyncError { throw .file(error) }
         catch let error as SyncEngineError { throw error }
         catch { throw .file(.inputOutput) }
     }
 
-    private func sealedSize(length: UInt64) -> UInt64? {
-        let overhead = 1 + YankSync.fileChunkCount(length) * UInt64(Wire.tagSize)
-        let (size, overflow) = length.addingReportingOverflow(overhead)
-        return overflow ? nil : size
+    private func sealFile(from plaintext: URL, to sealed: URL, descriptor: SyncFileDescriptor) throws(SyncEngineError) {
+        let temporary = sealed.appendingPathExtension("tmp")
+        do {
+            try SyncDisk.emptyFile(temporary)
+            let input = try FileHandle(forReadingFrom: plaintext)
+            let output = try FileHandle(forWritingTo: temporary)
+            guard try sync.sealFile(from: input, to: output, fileID: descriptor.id, fileKey: descriptor.key) == descriptor else {
+                throw SyncError.fileHashMismatch
+            }
+            try output.synchronize()
+            try output.close()
+            try FileManager.default.moveItem(at: temporary, to: sealed)
+        } catch SyncError.cancelled { throw .cancelled }
+        catch let error as SyncError { throw .file(error) }
+        catch { throw .file(.inputOutput) }
+    }
+
+    private func fileChunkHashes(at manifest: URL, plaintext: URL, descriptor: SyncFileDescriptor) throws(SyncEngineError) -> Data {
+        do {
+            if FileManager.default.fileExists(atPath: manifest.path) { return try Data(contentsOf: manifest) }
+            let input = try FileHandle(forReadingFrom: plaintext)
+            let hashes = try sync.fileChunkHashes(from: input, descriptor: descriptor)
+            try SyncDisk.write(hashes, to: manifest)
+            return hashes
+        } catch SyncError.cancelled { throw .cancelled }
+        catch let error as SyncError { throw .file(error) }
+        catch { throw .file(.inputOutput) }
     }
 }

@@ -591,7 +591,7 @@ final class LauncherModel {
     }
     var presentLauncher: (@MainActor () -> Void)?
     var savedPanel: SavedPanelPresenter?
-    var dropFileClips: (@MainActor ([URL]) async -> Bool)?
+    var dropFileClips: (@MainActor ([URL]) async -> FileClips.DropResult)?
     var meetingPanel: MeetingPanelPresenter?
     var meetingIsVisible: Bool { meetingPanel.map { $0.recorder.phase != .idle } ?? false }
     /// The saved pages brought back in this opening of the panel.
@@ -1167,6 +1167,9 @@ final class LauncherModel {
             let agent = settings.launcherAI.requestAgents.first { Self.askAction(for: $0) == action }
             startAI(for: item, title: action.title, question: question, provider: { [settings] in
                 if let agent { return try settings.launcherAI.makeAgentProvider(agent) }
+                if settings.launcherAI.provider == .ownService, settings.launcherAI.serviceKind == .endpoint {
+                    return try settings.launcherAI.makeProvider()
+                }
                 if let reason = MacLauncherAI.unavailableReason { throw LauncherAIError(reason) }
                 return MacLauncherAI()
             }) { [weak self] in
@@ -2903,7 +2906,14 @@ final class LauncherModel {
                     aiRow(name: "selection", title: "Selected text", action: .showAIActions, content: .aiSelection)
                 ]
             }
-            let subtitle = question.isEmpty ? "Type a question after ask." : "On this Mac"
+            let subtitle: String
+            if question.isEmpty {
+                subtitle = "Type a question after ask."
+            } else if settings.launcherAI.provider == .ownService, settings.launcherAI.serviceKind == .endpoint {
+                subtitle = "Sends the request to your provider"
+            } else {
+                subtitle = "On this Mac"
+            }
             let agents = question.isEmpty ? [] : settings.launcherAI.requestAgents.map { agent in
                 aiRow(name: Self.askAction(for: agent).id, title: Self.askAction(for: agent).title,
                       subtitle: "Sends the request to \(agent.title)", action: Self.askAction(for: agent),

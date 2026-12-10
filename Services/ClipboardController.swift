@@ -116,7 +116,7 @@ final class ClipboardController {
         if dependencies.settings.capturePaused { watcher.pause() }
         if !DebugSyncSettings.usesFixture { watcher.startWatching() }
         clipboardWatcher = watcher
-        dependencies.hub.onFilesDropped = { [weak self] urls in await self?.fileClips?.add(urls) ?? false }
+        dependencies.hub.onFilesDropped = { [weak self] urls in await self?.fileClips?.add(urls).added ?? false }
 
         observerTokens.append(
             NotificationCenter.default.addObserver(forName: .yankCaptureSettingsChanged,
@@ -229,7 +229,9 @@ final class ClipboardController {
             showHistoryClip: { [weak self] id in self?.openPanel(focusing: id) }
         )
         launcherModel = launcher
-        launcher.dropFileClips = { [weak self] urls in await self?.fileClips?.add(urls) ?? false }
+        launcher.dropFileClips = { [weak self] urls in
+            await self?.fileClips?.add(urls) ?? .init(failed: true)
+        }
         launcher.noticeStore = noticeStore
         launcher.keepsAgentsAwake = { [weak agentAwake] in agentAwake?.isOn == true }
         if let savedLibrary {

@@ -17,6 +17,7 @@ struct LauncherView: View {
     let onAnchor: (CGRect) -> Void
     let onRowFrame: (LauncherCommand.ID, CGRect?) -> Void
     let onActionsChange: () -> Void
+    let onFileDropFailure: (String) -> Void
     let onTranslated: @MainActor @Sendable () -> Void
     let onReplaceTone: () -> Void
     let onCopyTone: () -> Void
@@ -94,9 +95,14 @@ struct LauncherView: View {
             if let panel = model.savedPanel { panel.voiceRecorder() }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            let files = ClipboardWatcher.droppableFiles(urls)
+            let files = urls.filter(\.isFileURL)
             guard !AppLockController.shared.isLocked, !files.isEmpty, let drop = model.dropFileClips else { return false }
-            Task { _ = await drop(files) }
+            Task {
+                let result = await drop(files)
+                if result.failed {
+                    onFileDropFailure(result.added ? "Couldn’t add some files" : "Couldn’t add the dropped files")
+                }
+            }
             return true
         }
     }
