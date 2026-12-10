@@ -26,7 +26,7 @@ internal sealed partial class Host
 
     private MeetingSession? _meeting;
     private MeetingSession? _finishingMeeting;
-    private MeetingLiveWindow? _meetingLive;
+    private MeetingLiveView? _meetingLive;
     private bool _meetingStarting;
     private string _meetingId = "";
     private string _meetingTitle = "";
@@ -96,11 +96,32 @@ internal sealed partial class Host
             return;
         }
 
+        var fromPanel = _panel.IsOpen;
         HidePanels();
-        _ = StartMeetingAsync();
+        _ = StartMeetingAsync(fromPanel);
     }
 
-    private async Task StartMeetingAsync()
+    /// <summary>The "meeting" command while a meeting is recorded: shows the live transcript in the panel.</summary>
+    private void ShowLiveMeeting()
+    {
+        if (_meeting is not null && _meetingLive is { } live)
+        {
+            ShowPage(live.Page(_meetingTitle));
+        }
+    }
+
+    private void EndLiveMeeting()
+    {
+        if (_meetingLive is not { } live)
+        {
+            return;
+        }
+
+        live.Close();
+        _panel.EndPage(live.Body);
+    }
+
+    private async Task StartMeetingAsync(bool fromPanel)
     {
         _meetingStarting = true;
         try
@@ -133,9 +154,19 @@ internal sealed partial class Host
 
             _meeting = session;
             _meetingStartedAt = started;
-            var live = _meetingLive ??= new MeetingLiveWindow(this, ToggleMeeting);
+            var live = _meetingLive ??= new MeetingLiveView(ToggleMeeting);
             session.Heard += segments => _queue.TryEnqueue(() => live.Add(segments));
-            live.Open(_meetingTitle, started);
+            live.Open(started);
+            _tray.SetRecording(true);
+            if (fromPanel)
+            {
+                ShowLiveMeeting();
+            }
+            else
+            {
+                ShowHud("Recording “" + ShortTitle(_meetingTitle) + "”", undo: false);
+            }
+
             Changed?.Invoke();
         }
         catch (SpeechException ex)
@@ -163,7 +194,8 @@ internal sealed partial class Host
 
         _meeting = null;
         _finishingMeeting = session;
-        _meetingLive?.Close();
+        _tray.SetRecording(false);
+        EndLiveMeeting();
         _hud.ShowStatus("Writing up the meeting…");
         var id = _meetingId;
         var title = _meetingTitle;
@@ -192,6 +224,10 @@ internal sealed partial class Host
                 AfterLocalChange();
             });
             AfterLocalChange();
+            if (ChosenAgent is not null)
+            {
+                SummariseSaved(record.Id);
+            }
         }
         catch (Exception ex) when (ex is SpeechException or IOException or InvalidOperationException)
         {
@@ -369,7 +405,7 @@ internal sealed partial class Host
     /// Asks the agent for the notes of a meeting's transcript, as the Mac does, and keeps its summary, decisions and to-dos on the meeting.
     /// A long transcript is condensed part by part first.
     /// </summary>
-    private void WriteMeetingNotes(string id, string title, string transcript, long meetingMs) =>
+    private void WriteMeetingNotes(string id, string title, string transcript, long meetingMs, AgentTool? choice = null) =>
         StartAgent("Summarise “" + ShortTitle(title) + "”", async (tool, command, token) =>
         {
             var chunks = Chunks(transcript);
@@ -390,7 +426,7 @@ internal sealed partial class Host
             var notes = NotesReply.Parse(AgentCard.Parse(reply).PlainText, meetingMs);
             _queue.TryEnqueue(() => KeepMeetingNotes(id, notes));
             return notes.Summary;
-        });
+        }, choice);
 
     private void KeepMeetingNotes(string id, WrittenNotes notes)
     {

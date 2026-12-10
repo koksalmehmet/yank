@@ -24,6 +24,8 @@ internal sealed partial class Host
 {
     private const int HotkeyPanel = 1;
     private const int HotkeySettings = 3;
+
+    private const int HotkeyCommandBase = 100;
     private const int HotkeyTaken = 1409;
     private const int PairingMinutes = 10;
     private const int ShareDefaultDays = 7;
@@ -71,7 +73,6 @@ internal sealed partial class Host
     private MenuWindow _menu = null!;
     private YankWindow _yank = null!;
     private PickerWindow _picker = null!;
-    private AgentCardWindow _agentCard = null!;
     private Window _anchor = null!;
     private UISettings _ui = null!;
     private readonly CngDeviceKeyStore _deviceKeys = new();
@@ -184,7 +185,6 @@ internal sealed partial class Host
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
         _picker = new PickerWindow(this);
-        _agentCard = new AgentCardWindow(this);
         _hook = new MessageHook(Chrome.Handle(_anchor), this, _queue);
         Lock.Changed += () =>
         {
@@ -325,7 +325,18 @@ internal sealed partial class Host
         _panel.Hide();
         _menu.Hide();
         _picker.Hide();
-        _agentCard.Hide();
+    }
+
+    private void ShowPage(PanelPageContent page)
+    {
+        _menu.Hide();
+        _picker.Hide();
+        if (!_panel.IsOpen)
+        {
+            RememberForeground();
+        }
+
+        _panel.ShowPage(page);
     }
 
     public void FinishWelcome()
@@ -394,6 +405,10 @@ internal sealed partial class Host
         else if (id == HotkeySaveToLibrary)
         {
             Run("save");
+        }
+        else if (id >= HotkeyCommandBase && id - HotkeyCommandBase < CommandCatalog.GlobalKeyed.Count)
+        {
+            Run(CommandCatalog.GlobalKeyed[id - HotkeyCommandBase].Id);
         }
     }
 
@@ -485,7 +500,7 @@ internal sealed partial class Host
         EndAwake();
         FlushNote();
         EndSpeech();
-        foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary })
+        foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary }.Concat(Enumerable.Range(HotkeyCommandBase, CommandCatalog.GlobalKeyed.Count)))
         {
             Native.UnregisterHotKey(_hook.Handle, id);
         }
@@ -662,11 +677,11 @@ internal sealed partial class Host
         PasteText(SavedText.Fill(snippet.Body, argument, forAddress: false));
     }
 
-    /// Only a clip that is text or a link and not yet Saved can be saved under a name.
+    /// Any clip that is not already pinned can be saved to the library.
     public bool CanSave(Entry entry)
     {
         var clip = entry.Kind == EntryKind.Clip ? Database.FindClip(entry.Payload) : null;
-        return clip is { Pinned: false, Kind: "text" or "link" };
+        return clip is { Pinned: false, Deleted: false, Kind: "text" or "link" or "image" or "files" };
     }
 
     public IReadOnlyList<RowAction> Actions(Entry entry, Action save)
@@ -684,17 +699,30 @@ internal sealed partial class Host
             actions.Add(new RowAction { Title = "Open", Accelerator = "Enter", Run = () => Activate(entry, false, false) });
         }
 
+        if (entry.Kind is EntryKind.Ask or EntryKind.AskLibrary)
+        {
+            foreach (var other in AgentChoices().Where(tool => tool != ChosenAgent))
+            {
+                var choice = other;
+                actions.Add(entry.Kind == EntryKind.Ask
+                    ? new RowAction { Title = "Ask " + choice.Title, Run = () => AskAgent(entry.Payload, choice) }
+                    : new RowAction { Title = "Ask my library with " + choice.Title, Run = () => _ = AskLibraryAsync(entry.Payload, choice) });
+            }
+        }
+
         var copyText = textClip?.FullText ?? (entry.Kind == EntryKind.Snippet ? Database.FindSnippet(entry.Payload)?.Body : null);
         if (!string.IsNullOrEmpty(copyText))
         {
             actions.Add(new RowAction { Title = "Copy", Run = () => CopyAndSay(copyText) });
         }
 
-        if (textClip is not null)
+        if (textClip is { Pinned: true })
         {
-            actions.Add(textClip.Pinned
-                ? new RowAction { Title = "Remove from Saved", Run = () => RemoveFromSaved(entry) }
-                : new RowAction { Title = "Save…", Accelerator = "Ctrl+S", Run = save });
+            actions.Add(new RowAction { Title = "Remove from Saved", Run = () => RemoveFromSaved(entry) });
+        }
+        else if (CanSave(entry))
+        {
+            actions.Add(new RowAction { Title = "Save", Accelerator = "Ctrl+S", Run = () => SaveClipNow(entry) });
         }
 
         if (clip is not null && HasAccount && CanShare(clip))
@@ -736,6 +764,10 @@ internal sealed partial class Host
         if (entry.Kind == EntryKind.Digest)
         {
             actions.Add(new RowAction { Title = "Dismiss", Run = DismissDigest });
+        }
+        else if (entry.Kind == EntryKind.Saved && entry.Section == PanelSearch.SectionMorning)
+        {
+            actions.Add(new RowAction { Title = "Dismiss", Run = () => DismissResurfaced(entry.Payload) });
         }
 
         return actions;
@@ -795,7 +827,15 @@ internal sealed partial class Host
                 ShowDigestNow();
                 break;
             case "meeting":
-                ToggleMeeting();
+                if (_meeting is not null)
+                {
+                    ShowLiveMeeting();
+                }
+                else
+                {
+                    ToggleMeeting();
+                }
+
                 break;
             case "dictate":
                 ToggleDictation();
@@ -3193,6 +3233,15 @@ internal sealed partial class Host
         {
             Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.SaveDefault.Text + " is already in use."));
         }
+
+        for (var index = 0; index < CommandCatalog.GlobalKeyed.Count; index++)
+        {
+            var gesture = HotkeyGesture.Parse(CommandCatalog.GlobalKeyed[index].Shortcut);
+            if (!TryRegister(HotkeyCommandBase + index, gesture))
+            {
+                Log.Write("Hotkey", new InvalidOperationException(gesture.Text + " is already in use."));
+            }
+        }
     }
 
     private bool TryRegister(int id, HotkeyGesture gesture)
@@ -3210,58 +3259,6 @@ internal sealed partial class Host
         }
 
         return false;
-    }
-
-    public string? SaveClip(Entry entry, string name, string keyword)
-    {
-        var clip = Database.FindClip(entry.Payload);
-        if (clip is null || clip.Deleted)
-        {
-            return "That clip is gone.";
-        }
-
-        if (clip.Kind is not ("text" or "link"))
-        {
-            return "Only text and links can be saved.";
-        }
-
-        var title = name.Trim();
-        if (title.Length == 0)
-        {
-            return "Give it a name.";
-        }
-
-        var key = keyword.Trim().TrimStart(';');
-        if (key.Any(char.IsWhiteSpace))
-        {
-            return "A keyword has no spaces.";
-        }
-
-        if (key.Length > 0 && Database.ListSnippets().Any(item => string.Equals(item.Keyword, key, StringComparison.OrdinalIgnoreCase)))
-        {
-            return $"Another Saved item already uses ;{key}.";
-        }
-
-        var now = NowMillis();
-        var kind = SavedText.KindOf(clip.FullText);
-        Database.SaveLocalSnippet(new SnippetRecord
-        {
-            Id = SyncCrypto.Hex(SyncCrypto.Random(SyncCrypto.IdSize)),
-            Kind = kind,
-            CreatedAt = now,
-            Name = title,
-            NameChangedAt = now,
-            Body = kind == SavedKind.Link ? clip.FullText.Trim() : clip.FullText,
-            TextChangedAt = now,
-            Keyword = key,
-            KeywordChangedAt = now,
-            GroupChangedAt = now,
-            Deleted = false,
-            DeletedChangedAt = now,
-        }, ActiveScope);
-        ShowHud("Saved", undo: false);
-        AfterLocalChange();
-        return null;
     }
 
     private void ArmUndo(string label, UndoScope scope, Action undo)
@@ -3364,6 +3361,7 @@ internal sealed partial class Host
             AskAgent = AskAgentTitle,
             AgentSessions = _agentSessions,
             Digest = Lock.IsLocked ? null : DigestForPanel(),
+            MeetingRunning = MeetingRunning,
         };
     }
 
@@ -3399,7 +3397,7 @@ internal sealed partial class Host
         return false;
     }
 
-    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window) || (_meetingLive is not null && hwnd == Chrome.Handle(_meetingLive.Window)) || (_note is not null && hwnd == Chrome.Handle(_note.Window));
+    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window);
 
     private void Suppress() => _suppressUntil = Environment.TickCount64 + Metrics.ClipboardSuppressMilliseconds;
 

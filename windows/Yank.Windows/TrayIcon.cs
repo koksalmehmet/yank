@@ -13,6 +13,9 @@ internal sealed class TrayIcon
     private readonly DispatcherTimer _dip = new() { Interval = TimeSpan.FromMilliseconds(Metrics.TrayDipMilliseconds) };
     private nint _icon;
     private bool _paused;
+    private bool _recording;
+    private const string RecordingTip = "Yank is recording a meeting";
+    private const string IdleTip = "Yank";
     private bool _added;
     private bool _visible;
 
@@ -59,6 +62,17 @@ internal sealed class TrayIcon
         Update(shift: 0);
     }
 
+    public void SetRecording(bool recording)
+    {
+        if (_recording == recording)
+        {
+            return;
+        }
+
+        _recording = recording;
+        Update(shift: 0);
+    }
+
     public void Dip()
     {
         if (!Motion.Effects)
@@ -92,7 +106,7 @@ internal sealed class TrayIcon
             return;
         }
 
-        var next = Native.BrandIcon(shift, _paused, Theme.Dark);
+        var next = Native.BrandIcon(shift, _paused, Theme.Dark, _recording);
         var data = Data();
         data.hIcon = next;
         var ok = Native.Shell_NotifyIcon(_added ? Native.NimModify : Native.NimAdd, ref data);
@@ -116,6 +130,6 @@ internal sealed class TrayIcon
         uID = IconId,
         uFlags = Native.NifMessage | Native.NifIcon | Native.NifTip,
         uCallbackMessage = Native.TrayCallback,
-        szTip = "Yank",
+        szTip = _recording ? RecordingTip : IdleTip,
     };
 }

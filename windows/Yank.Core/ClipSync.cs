@@ -1667,7 +1667,7 @@ public sealed partial class SyncEngine
                 var sealedFile = Sealing.SealFile(descriptor.Id, descriptor.Key, plaintext);
                 try
                 {
-                    await _client.PutFile(descriptor.IdHex, sealedFile, cancellationToken).ConfigureAwait(false);
+                    await _client.UploadFile(descriptor.IdHex, sealedFile, info.ResumableUpload, cancellationToken).ConfigureAwait(false);
                 }
                 catch (SyncException ex) when (ex.Status == 409 && ex.Code == "exists")
                 {
@@ -2121,7 +2121,7 @@ public sealed partial class SyncEngine
             var sealedFile = Sealing.SealFile(chosen.Id, chosen.Key, bytes);
             try
             {
-                await _client.PutFile(chosen.IdHex, sealedFile, cancellationToken).ConfigureAwait(false);
+                await _client.UploadFile(chosen.IdHex, sealedFile, info.ResumableUpload, cancellationToken).ConfigureAwait(false);
                 uploaded.Add(chosen.IdHex);
                 SaveInboxStage(clipId, recordState, pending, stagedFiles, uploaded);
                 return chosen;

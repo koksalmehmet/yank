@@ -8,33 +8,25 @@ using Microsoft.UI.Xaml.Shapes;
 
 namespace Yank.Windows;
 
-/// <summary>The meeting as it is recorded: its name, how long it has run, a Stop button, and who said what as the words come in.</summary>
-internal sealed class MeetingLiveWindow
+/// <summary>The meeting as it is recorded, as a page of the panel: how long it has run, a Stop button, and who said what as the words come in.</summary>
+internal sealed class MeetingLiveView
 {
-    private const double WindowWidth = 640;
-    private const double WindowHeight = 420;
-    private const double TopFraction = 0.3;
     private const double SpeakerWidth = 72;
     private const double TimeWidth = 48;
     private const double DotSize = 8;
-    private const string StopGlyph = "";
+    private const string StopGlyph = "\uE71A";
 
-    private readonly Host _host;
-    private readonly Window _window = new() { Title = "Yank" };
-    private readonly TextBlock _title = Widgets.Text("", TypeScale.Body, strong: true);
     private readonly TextBlock _clock = Widgets.Text("0:00", TypeScale.Small, secondary: true);
     private readonly StackPanel _lines = new();
     private readonly ScrollViewer _scroll;
+    private readonly StackPanel _trailing = new() { Orientation = Orientation.Horizontal, Spacing = Space.Md, VerticalAlignment = VerticalAlignment.Center };
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
     private long _startedAt;
 
-    public MeetingLiveWindow(Host host, Action stop)
+    public MeetingLiveView(Action stop)
     {
-        _host = host;
-        Chrome.Prepare(_window, WindowRole.Card);
-        _title.Margin = new Thickness(Space.Md, 0, Space.Md, 0);
         _clock.FontFamily = Theme.Mono;
-        _clock.Margin = new Thickness(0, 0, Space.Md, 0);
+        _clock.Foreground = Theme.OnGroundMuted;
         var dot = new Ellipse { Width = DotSize, Height = DotSize, Fill = Theme.Danger, VerticalAlignment = VerticalAlignment.Center };
 
         var stopLabel = Widgets.Text("Stop", TypeScale.Small, strong: true);
@@ -45,64 +37,28 @@ internal sealed class MeetingLiveWindow
         stopContent.Children.Add(stopLabel);
         var stopButton = Widgets.Primary("Stop");
         stopButton.Content = stopContent;
-        stopButton.HorizontalAlignment = HorizontalAlignment.Right;
         AutomationProperties.SetName(stopButton, "Stop recording");
         stopButton.Click += (_, _) => stop();
 
-        var header = new Grid { Padding = new Thickness(Space.Xl, Space.Lg, Space.Lg, Space.Lg) };
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(dot);
-        Grid.SetColumn(_title, 1);
-        header.Children.Add(_title);
-        Grid.SetColumn(_clock, 2);
-        header.Children.Add(_clock);
-        Grid.SetColumn(stopButton, 3);
-        header.Children.Add(stopButton);
-
+        _trailing.Children.Add(dot);
+        _trailing.Children.Add(_clock);
+        _trailing.Children.Add(stopButton);
         _scroll = new ScrollViewer { Content = _lines, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var rule = new Border { Height = 1, Background = Theme.Divider };
-        var layout = new Grid();
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        layout.Children.Add(header);
-        Grid.SetRow(rule, 1);
-        layout.Children.Add(rule);
-        Grid.SetRow(_scroll, 2);
-        layout.Children.Add(_scroll);
-        AutomationProperties.SetName(layout, "Recording a meeting");
-
-        _window.Content = new Border
-        {
-            Background = Theme.Card,
-            RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
-            Child = layout,
-        };
+        AutomationProperties.SetName(_scroll, "Recording a meeting");
         _tick.Tick += (_, _) => ShowElapsed();
-        _window.AppWindow.Closing += (_, args) =>
-        {
-            if (!_host.Quitting)
-            {
-                args.Cancel = true;
-            }
-        };
     }
 
-    public Window Window => _window;
+    public UIElement Body => _scroll;
 
-    /// <summary>Shows the window for a meeting that began at <paramref name="startedAtMs"/> (milliseconds since 1970), without taking the focus from the call.</summary>
-    public void Open(string title, long startedAtMs)
+    public PanelPageContent Page(string title) => new(title, _scroll) { Trailing = _trailing };
+
+    /// <summary>Starts the clock for a meeting that began at <paramref name="startedAtMs"/> (milliseconds since 1970) and empties the transcript.</summary>
+    public void Open(long startedAtMs)
     {
-        _title.Text = title;
         _startedAt = startedAtMs;
         _lines.Children.Clear();
         ShowElapsed();
         _tick.Start();
-        Chrome.PlaceCentered(_window, WindowWidth, WindowHeight, TopFraction);
-        _window.AppWindow.Show(false);
     }
 
     /// <summary>Adds the words that were just written down, and scrolls to them.</summary>
@@ -120,7 +76,6 @@ internal sealed class MeetingLiveWindow
     public void Close()
     {
         _tick.Stop();
-        _window.AppWindow.Hide();
         _lines.Children.Clear();
     }
 

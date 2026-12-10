@@ -29,6 +29,8 @@ internal sealed class Library
 
     /// <summary>The morning digest while it has not been dismissed, or null.</summary>
     public DigestCard? Digest { get; init; }
+
+    public bool MeetingRunning { get; init; }
 }
 
 internal static class SavedText
@@ -65,6 +67,8 @@ internal static class PanelSearch
     public const string SectionRecent = "Recent";
     public const string SectionSaved = "Saved";
     public const string SectionMorning = "This morning";
+    private const string MeetingCommandId = "meeting";
+    private const string LiveMeetingTitle = "Show live transcript";
     public const string SectionAppsAndFiles = "Apps and files";
     public const string SectionKeepAwake = "Keep awake";
     public const string SectionCommands = "Commands";
@@ -260,8 +264,31 @@ internal static class PanelSearch
             rows.Add(DigestRow("todos:" + meeting.Name + ":" + meeting.When.ToString(CultureInfo.InvariantCulture), count.ToString(CultureInfo.InvariantCulture) + " " + noun + " for you from " + name, DigestDay(meeting.When)));
         }
 
+        rows.AddRange(digest.Resurfaced.Select(static saved => new Entry
+        {
+            Id = "resurfaced:" + saved.Id,
+            Kind = EntryKind.Saved,
+            Group = ResultGroup.Snippets,
+            Title = saved.Name,
+            Detail = ResurfaceWords(saved.Reason),
+            Icon = saved.Kind switch
+            {
+                SavedRecord.KindPage => RowIcon.Link,
+                SavedRecord.KindFile => RowIcon.File,
+                SavedRecord.KindVoice => RowIcon.Voice,
+                _ => RowIcon.Text,
+            },
+            Payload = saved.Id,
+        }));
         return rows;
     }
+
+    internal static string ResurfaceWords(ResurfaceReason reason) => reason switch
+    {
+        ResurfaceReason.Related => "Related to what you copied",
+        ResurfaceReason.Day => "Saved yesterday",
+        _ => "Saved last week",
+    };
 
     internal static string DigestTime(long milliseconds) =>
         DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString("t", CultureInfo.CurrentCulture);
@@ -424,11 +451,12 @@ internal static class PanelSearch
             {
                 SavedRecord.KindPage => RowIcon.Link,
                 SavedRecord.KindFile => RowIcon.File,
+                SavedRecord.KindVoice => RowIcon.Voice,
                 _ => RowIcon.Text,
             },
             Keyword = item.Keyword is { Length: > 0 } keyword ? ";" + keyword : "",
             Payload = item.Id,
-            Keywords = [item.Keyword ?? "", item.Group ?? "", item.Address ?? "", item.FileName ?? "", TextLimits.Cut(item.NoteText, SearchableNoteCharacters)],
+            Keywords = [item.Keyword ?? "", item.Group ?? "", item.Address ?? "", item.FileName ?? "", TextLimits.Cut(item.NoteText, SearchableNoteCharacters), TextLimits.Cut(item.Transcript ?? "", SearchableNoteCharacters)],
             Usage = usage?.Weight ?? 0,
             LastUsed = usage?.LastUsed ?? item.NewestChange,
         };
@@ -468,7 +496,7 @@ internal static class PanelSearch
             Id = "command:" + command.Id,
             Kind = EntryKind.Command,
             Group = ResultGroup.Commands,
-            Title = command.PanelTitle ?? command.Title,
+            Title = command.Id == MeetingCommandId && library.MeetingRunning ? LiveMeetingTitle : command.PanelTitle ?? command.Title,
             Detail = command.Id == CommandCatalog.KeepAwakeForAgentsId ? AgentSessionsWords(library.AgentSessions) : command.Shortcut,
             Verb = CommandCatalog.IsKeepAwake(command.Id) && command.Id != CommandCatalog.AllowSleepId ? "Start" : "",
             Icon = RowIcon.Command,

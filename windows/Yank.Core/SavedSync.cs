@@ -200,10 +200,11 @@ public sealed partial class SyncEngine
             {
                 try
                 {
-                    await _client.PutFileStream(
+                    await _client.UploadFile(
                         descriptor.IdHex,
-                        () => new SealedFileStream(new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read), file.Length, descriptor.Id, descriptor.Key),
+                        offset => SealedFileStream.At(new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read), file.Length, descriptor.Id, descriptor.Key, offset),
                         SyncCrypto.FileSealedSize(file.Length),
+                        info.ResumableUpload,
                         cancellationToken).ConfigureAwait(false);
                 }
                 catch (SyncException ex) when (ex.Status == 409 && ex.Code == "exists")

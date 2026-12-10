@@ -4,33 +4,25 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Windows.System;
-using Yank.Core;
 
 namespace Yank.Windows;
 
-/// <summary>Writes a note. It is saved while the person types, and a new note exists only once it has text.</summary>
-internal sealed class NoteWindow
+/// <summary>Writes a note inside the panel. It is saved while the person types, and a new note exists only once it has text.</summary>
+internal sealed class NoteView
 {
-    private const double NoteWidth = 520;
-    private const double NoteHeight = 460;
-    private const double TopFraction = 0.3;
     private const int SaveDelayMilliseconds = 600;
-    private const string Untitled = "New note";
     private const string FieldName = "Note";
 
     private readonly Host _host;
-    private readonly Window _window = new() { Title = Untitled };
     private readonly TextBox _text = new();
     private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(SaveDelayMilliseconds) };
     private string? _id;
     private bool _changed;
     private string _loaded = "";
 
-    public NoteWindow(Host host)
+    public NoteView(Host host)
     {
         _host = host;
-        Chrome.Prepare(_window, WindowRole.Note);
         _text.AcceptsReturn = true;
         _text.TextWrapping = TextWrapping.Wrap;
         _text.FontFamily = Theme.Sans;
@@ -51,53 +43,22 @@ internal sealed class NoteWindow
             _delay.Stop();
             _delay.Start();
         };
-        _text.PreviewKeyDown += (_, args) =>
-        {
-            if (args.Key == VirtualKey.Escape)
-            {
-                args.Handled = true;
-                Hide();
-            }
-        };
         _delay.Tick += (_, _) => Flush();
-        _window.Content = new Grid
-        {
-            Background = Theme.Canvas,
-            RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
-            Children = { _text },
-        };
-        _window.AppWindow.Closing += (_, args) =>
-        {
-            if (_host.Quitting)
-            {
-                Flush();
-                return;
-            }
-
-            args.Cancel = true;
-            Hide();
-        };
     }
 
-    public Window Window => _window;
-
-    /// <summary>Opens a note, or an empty one when the id is null.</summary>
-    public void Show(string? id, string text, string title)
+    /// <summary>The page for a note, or for an empty one when the id is null.</summary>
+    public PanelPageContent Open(string? id, string text, string title)
     {
         Flush();
         _id = id;
         _text.Text = text;
         _loaded = _text.Text;
         _changed = false;
-        _window.Title = title;
-        Chrome.PlaceCentered(_window, NoteWidth, NoteHeight, TopFraction);
-        _window.AppWindow.Show();
-        _window.Activate();
-        _text.Focus(FocusState.Programmatic);
         _text.Select(_text.Text.Length, 0);
+        return new PanelPageContent(title, _text) { Focus = _text, Left = Flush };
     }
 
-    /// <summary>Saves what was typed since the last save. Run when the window closes and when Yank quits.</summary>
+    /// <summary>Saves what was typed since the last save. Run when the page closes and when Yank quits.</summary>
     public void Flush()
     {
         _delay.Stop();
@@ -116,13 +77,6 @@ internal sealed class NoteWindow
         {
             _id = saved.Id;
             _loaded = _text.Text;
-            _window.Title = saved.DisplayName;
         }
-    }
-
-    private void Hide()
-    {
-        Flush();
-        _window.AppWindow.Hide();
     }
 }

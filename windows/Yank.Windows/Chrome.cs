@@ -18,8 +18,6 @@ internal enum WindowRole
     Anchor,
     Picker,
     Capture,
-    Card,
-    Note,
 }
 
 internal static class Chrome
@@ -29,13 +27,13 @@ internal static class Chrome
     public static void Prepare(Window window, WindowRole role)
     {
         var hwnd = Handle(window);
-        var switcher = role is WindowRole.Settings or WindowRole.Note;
+        var switcher = role == WindowRole.Settings;
         var presenter = OverlappedPresenter.Create();
         presenter.SetBorderAndTitleBar(switcher, switcher);
         presenter.IsResizable = switcher;
         presenter.IsMaximizable = switcher;
         presenter.IsMinimizable = switcher;
-        presenter.IsAlwaysOnTop = role is WindowRole.Panel or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker or WindowRole.Capture or WindowRole.Card;
+        presenter.IsAlwaysOnTop = role is WindowRole.Panel or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker or WindowRole.Capture;
         window.AppWindow.SetPresenter(presenter);
         if (role == WindowRole.Settings)
         {
@@ -76,7 +74,7 @@ internal static class Chrome
     private static double? ClipRadius(WindowRole role) => role switch
     {
         WindowRole.Panel => Radius.Block,
-        WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Card or WindowRole.Picker => Radius.Card,
+        WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker => Radius.Card,
         _ => null,
     };
 

@@ -11,8 +11,8 @@ namespace Yank.Windows;
 /// <summary>A running program, told apart from a later one that reuses its number by when it started.</summary>
 internal readonly record struct ProgramKey(int Id, DateTime StartedUtc);
 
-/// <summary>A running program. Its command line is read only for node, whose name does not say which program it runs.</summary>
-internal sealed record RunningProgram(ProgramKey Key, string Name, string Title, TimeSpan Cpu, string CommandLine);
+/// <summary>A running program. Its command line is read only for node, whose name does not say which program it runs. <paramref name="IoBytes"/> is everything it has read, written or sent since it started: its output, its files and its network.</summary>
+internal sealed record RunningProgram(ProgramKey Key, string Name, string Title, TimeSpan Cpu, string CommandLine, ulong IoBytes = 0);
 
 /// <summary>An agent the person may run, the name of its process, and the folder of its npm package when npm installs it to run under node.</summary>
 internal sealed record AgentKind(string Label, string ProcessName, string? NodePackage = null);
@@ -40,7 +40,7 @@ internal static class Programs
         {
             try
             {
-                found.Add(new RunningProgram(new ProgramKey(process.Id, process.StartTime.ToUniversalTime()), process.ProcessName, process.MainWindowTitle, process.TotalProcessorTime, ""));
+                found.Add(new RunningProgram(new ProgramKey(process.Id, process.StartTime.ToUniversalTime()), process.ProcessName, process.MainWindowTitle, process.TotalProcessorTime, "", Native.ProcessIoBytes(process.Id) ?? 0));
             }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
             {
@@ -118,17 +118,20 @@ internal enum WatchOutcome
     Stalled,
 }
 
-/// <summary>Watches a set of programs and says when they have all ended, or have been quiet for too long.</summary>
+/// <summary>Watches a set of programs and says when they have all ended, or have been quiet for too long: no processor time and no output, files or network.</summary>
 internal sealed class AwakeWatch
 {
     /// <summary>Less than this share of one processor, summed over the programs, counts as quiet.</summary>
     public const double QuietCpuShare = 0.01;
+
+    public const double QuietIoBytesPerSecond = 2048;
 
     /// <summary>How long the programs stay quiet before the person is told.</summary>
     public static readonly TimeSpan StallAfter = TimeSpan.FromMinutes(10);
 
     private readonly Func<IReadOnlyList<RunningProgram>> _select;
     private Dictionary<ProgramKey, TimeSpan> _lastCpu = [];
+    private Dictionary<ProgramKey, ulong> _lastIo = [];
     private DateTime _lastAt;
     private DateTime? _quietSince;
     private bool _stalledTold;
@@ -157,8 +160,10 @@ internal sealed class AwakeWatch
 
         Label = Programs.AgentLabel(programs);
         var cpu = programs.ToDictionary(static program => program.Key, static program => program.Cpu);
+        var io = programs.ToDictionary(static program => program.Key, static program => program.IoBytes);
         var elapsed = (now - _lastAt).TotalSeconds;
         var used = 0.0;
+        var moved = 0.0;
         var measured = false;
         foreach (var (key, total) in cpu)
         {
@@ -169,14 +174,23 @@ internal sealed class AwakeWatch
             }
         }
 
+        foreach (var (key, total) in io)
+        {
+            if (_lastIo.TryGetValue(key, out var before) && total > before)
+            {
+                moved += total - before;
+            }
+        }
+
         _lastCpu = cpu;
+        _lastIo = io;
         _lastAt = now;
         if (!measured || elapsed <= 0)
         {
             return WatchOutcome.Running;
         }
 
-        if (used / elapsed >= QuietCpuShare)
+        if (used / elapsed >= QuietCpuShare || moved / elapsed >= QuietIoBytesPerSecond)
         {
             _quietSince = null;
             _stalledTold = false;

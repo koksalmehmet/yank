@@ -19,7 +19,7 @@ public sealed record SavedTodo(string Id, string Text, bool Done, string? Owner,
 }
 
 /// <summary>
-/// One Saved item that is a note, a page, a meeting or a file; text and link items stay snippets and quicklinks. The shape is
+/// One Saved item that is a note, a page, a meeting, a file or a voice memo; text and link items stay snippets and quicklinks. The shape is
 /// docs/SYNC-ITEMS.md, "Saved items". The item is kept as the JSON object the record carries, so a field or a kind this build
 /// does not know survives a merge unchanged. Every field is an object with a value and a changedAt; kind, createdAt and the
 /// origin keys have no clock.
@@ -33,6 +33,7 @@ public sealed class SavedRecord
     public const string KindPage = "page";
     public const string KindMeeting = "meeting";
     public const string KindFile = "file";
+    public const string KindVoice = "voice";
 
     public const string FileText = "text";
     public const string FileTranscript = "transcript";
@@ -72,10 +73,16 @@ public sealed class SavedRecord
     private const string TodosKey = "todos";
     private const string HasTranscriptKey = "hasTranscript";
     private const string KeptKey = "kept";
+    private const string OpenedKey = "openedAt";
+    private const string DismissedKey = "dismissedAt";
+    private const string DurationKey = "durationMs";
+    private const string MimeKey = "mime";
+    private const string TranscriptKey = "transcript";
     private const string ValueKey = "value";
     private const string ChangedKey = "changedAt";
     private const string OctetStream = "application/octet-stream";
     private const string DefaultNoteName = "Note";
+    private const string DefaultVoiceName = "Voice memo";
     private const int MaxDeviceNameBytes = 64;
     private const int MaxSpeakers = 16;
     private const int MaxDecisions = 200;
@@ -83,7 +90,7 @@ public sealed class SavedRecord
     private const int MaxTodos = 200;
     private const int MaxTodoCharacters = 1024;
 
-    private static readonly HashSet<string> Kinds = [KindNote, KindPage, KindMeeting, KindFile];
+    private static readonly HashSet<string> Kinds = [KindNote, KindPage, KindMeeting, KindFile, KindVoice];
 
     private SavedRecord(string id, JsonObject item)
     {
@@ -158,6 +165,16 @@ public sealed class SavedRecord
         .OfType<SavedTodo>()
         .ToArray();
 
+    public long? OpenedAt => Timestamps.ToMilliseconds(Long(OpenedKey));
+
+    public long? DismissedAt => Timestamps.ToMilliseconds(Long(DismissedKey));
+
+    public long DurationMs => Math.Max(LongAttribute(DurationKey) ?? 0, 0);
+
+    public string? Mime => Attribute(MimeKey);
+
+    public string? Transcript => Text(TranscriptKey);
+
     // File
     public string? FileName => Attribute("fileName");
 
@@ -189,7 +206,7 @@ public sealed class SavedRecord
             {
                 KindPage when HasText => new HashSet<string> { FileText },
                 KindMeeting when HasTranscript => new HashSet<string> { FileTranscript },
-                KindFile => new HashSet<string> { FileContent },
+                KindFile or KindVoice => new HashSet<string> { FileContent },
                 _ => new HashSet<string>(),
             };
         }
@@ -212,6 +229,7 @@ public sealed class SavedRecord
             {
                 KindPage => PageTitle.Length > 0 ? PageTitle : Address ?? "",
                 KindFile => FileName ?? "",
+                KindVoice => DefaultVoiceName,
                 _ => "",
             };
         }
@@ -282,6 +300,10 @@ public sealed class SavedRecord
     public SavedRecord WithKept(bool kept, long nowMs) => With(KeptKey, JsonValue.Create(kept), nowMs);
 
     public SavedRecord WithReadIndex(int index, long nowMs) => With(ReadIndexKey, JsonValue.Create(Math.Max(index, 0)), nowMs);
+
+    public SavedRecord WithOpened(long nowMs) => With(OpenedKey, JsonValue.Create(nowMs), nowMs);
+
+    public SavedRecord WithDismissed(long nowMs) => With(DismissedKey, JsonValue.Create(nowMs), nowMs);
 
     /// <summary>Deleting keeps every change time and empties the values. A deleted record names no files.</summary>
     public SavedRecord Deleted(long nowMs)

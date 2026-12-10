@@ -16,6 +16,10 @@ internal sealed partial class Host
     private const int CopyWaitMilliseconds = 600;
     private const int CopyPollMilliseconds = 25;
     private const int ClipboardSettleMilliseconds = 60;
+    private const string ImageFileName = "Image ";
+    private const string ImageStampFormat = "yyyy-MM-dd HH.mm.ss";
+    private const string PngExtension = ".png";
+    private const string PngMime = "image/png";
 
     /// <summary>Programs where Ctrl+C stops what is running, so Yank never presses it there. Terminals inside other programs are found by <see cref="UiAutomation.FocusIsTerminal"/>.</summary>
     private static readonly HashSet<string> ConsoleProgram = new(StringComparer.OrdinalIgnoreCase)
@@ -257,6 +261,66 @@ internal sealed partial class Host
                 SavedItems.Delete(record.Id);
             }
 
+            AfterLocalChange();
+        });
+        AfterLocalChange();
+    }
+
+    public void SaveClipNow(Entry entry)
+    {
+        if (!RequireUnlocked("Unlock Yank to save your clips."))
+        {
+            return;
+        }
+
+        var clip = Database.FindClip(entry.Payload);
+        if (clip is null || clip.Deleted)
+        {
+            ShowHud("That clip is gone.", undo: false);
+            return;
+        }
+
+        _ = SaveClipAsync(clip);
+    }
+
+    private async Task SaveClipAsync(ClipRecord clip)
+    {
+        try
+        {
+            switch (clip.Kind)
+            {
+                case "text" or "link":
+                    SaveSelectedText(clip.FullText);
+                    break;
+                case "image" when clip.Image is { Length: > 0 } picture:
+                    await SaveImageAsync(picture);
+                    break;
+                case "files":
+                    await SaveFilesAsync(clip.Body.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                    break;
+                default:
+                    ShowHud("This clip cannot be saved.", undo: false);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Save", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    private async Task SaveImageAsync(byte[] png)
+    {
+        var name = ImageFileName + DateTime.Now.ToString(ImageStampFormat, System.Globalization.CultureInfo.InvariantCulture) + PngExtension;
+        var saved = await Task.Run(() =>
+        {
+            using var source = new MemoryStream(png, writable: false);
+            return SavedItems.SaveContent(source, name, PngMime, SavedRecord.OriginSave, kept: true);
+        });
+        ArmUndo("Saved “" + ShortTitle(saved.DisplayName) + "”", UndoScope.Snippet, () =>
+        {
+            SavedItems.Delete(saved.Id);
             AfterLocalChange();
         });
         AfterLocalChange();

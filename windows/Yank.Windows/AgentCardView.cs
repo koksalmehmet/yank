@@ -7,118 +7,82 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
-using Windows.System;
 
 namespace Yank.Windows;
 
-/// <summary>Shows what the person's own agent answered, as a card: a table, a list, a chart or text. Text in a card is shown, never run.</summary>
-internal sealed class AgentCardWindow
+/// <summary>Builds the pages the panel shows for what the person's own agent answered, and for the morning card. Text in a card is shown, never run.</summary>
+internal static class AgentCardView
 {
-    private const double CardWidth = 520;
-    private const double CardHeight = 420;
     private const double BarHeight = 14;
     private const double BarLabelWidth = 120;
     private const double ChartHeight = 120;
     private const double ChartWidth = 460;
     private const double LineThickness = 2;
-    private const double TopFraction = 0.3;
+    private const string DigestTitle = "This morning";
 
-    private readonly Host _host;
-    private readonly Window _window = new() { Title = "Yank" };
-    private readonly ContentControl _frame;
-    private CancellationTokenSource? _asking;
-
-    public AgentCardWindow(Host host)
+    public static PanelPageContent Asking(string agentTitle, string question, Action cancel)
     {
-        _host = host;
-        Chrome.Prepare(_window, WindowRole.Card);
-        _frame = new ContentControl
-        {
-            Background = Theme.Card,
-            RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
-            IsTabStop = true,
-            Padding = new Thickness(0),
-            BorderThickness = new Thickness(0),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch,
-        };
-        _frame.PreviewKeyDown += (_, args) =>
-        {
-            if (args.Key == VirtualKey.Escape)
-            {
-                args.Handled = true;
-                Hide();
-            }
-        };
-        _window.Content = _frame;
-        _window.AppWindow.Closing += (_, args) =>
-        {
-            if (!_host.Quitting)
-            {
-                args.Cancel = true;
-                Hide();
-            }
-        };
-    }
-
-    public Window Window => _window;
-
-    /// <summary>Shows that the agent is working, and stops it when the person closes the card.</summary>
-    public CancellationToken ShowAsking(string agentTitle, string question)
-    {
-        _asking?.Cancel();
-        _asking?.Dispose();
-        _asking = new CancellationTokenSource();
         var content = Shell();
         content.Children.Add(Widgets.Text(question, TypeScale.Small, secondary: true));
         content.Children.Add(Widgets.Text("Asking " + agentTitle + "…", TypeScale.Body, strong: true));
-        Present(content);
-        return _asking.Token;
+        return new PanelPageContent(agentTitle, content) { Dismissed = cancel };
     }
 
-    public void ShowCard(AgentCard card, string agentTitle, TimeSpan took, Action askAgain)
+    public static PanelPageContent Card(AgentCard card, string agentTitle, TimeSpan took, Action askAgain, Action<string> copy)
     {
-        var content = Shell();
-        if (card.Title is { } title)
-        {
-            var heading = Widgets.Text(title, TypeScale.Body, strong: true);
-            AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
-            content.Children.Add(heading);
-        }
-
-        var body = BodyView(card.Body);
-        content.Children.Add(new ScrollViewer { Content = body, MaxHeight = CardHeight - 140, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
+        var layout = new Grid { Padding = new Thickness(Space.Xl, Space.Lg, Space.Xl, Space.Xl), RowSpacing = Space.Lg };
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.Children.Add(new ScrollViewer { Content = BodyView(card.Body), HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
         var source = agentTitle + " on this PC · " + Math.Max(1, (int)Math.Round(took.TotalSeconds)).ToString(CultureInfo.InvariantCulture) + " s";
-        content.Children.Add(Widgets.Text(card.Footer is { } footer ? footer + " · " + source : source, TypeScale.Small, secondary: true));
+        var footer = Widgets.Text(card.Footer is { } line ? line + " · " + source : source, TypeScale.Small, secondary: true);
+        Grid.SetRow(footer, 1);
+        layout.Children.Add(footer);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
-        buttons.Children.Add(CopyButton(card.Body is AgentCardBody.Table ? "Copy as table" : "Copy", card.PlainText));
+        buttons.Children.Add(CopyButton(card.Body is AgentCardBody.Table ? "Copy as table" : "Copy", card.PlainText, copy));
         foreach (var action in card.Actions)
         {
-            buttons.Children.Add(CopyButton(action.Title, action.Copy));
+            buttons.Children.Add(CopyButton(action.Title, action.Copy, copy));
         }
 
         var again = Widgets.Quiet("Ask again");
         again.Click += (_, _) => askAgain();
         buttons.Children.Add(again);
-        content.Children.Add(buttons);
-        Present(content);
+        Grid.SetRow(buttons, 2);
+        layout.Children.Add(buttons);
+        return new PanelPageContent(card.Title ?? agentTitle, layout);
     }
 
-    /// <summary>Shows the morning digest: what the agents finished overnight, the meeting to-dos still open, and what was saved yesterday.</summary>
-    public void ShowDigest(DigestCard digest)
+    public static PanelPageContent Error(string agentTitle, string message, Action askAgain)
     {
         var content = Shell();
-        var heading = Widgets.Text("This morning", TypeScale.Body, strong: true);
-        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
-        content.Children.Add(heading);
-        var sections = new StackPanel { Spacing = Space.Lg };
+        var text = Widgets.Text(message, TypeScale.Body);
+        text.Foreground = Theme.Danger;
+        text.TextWrapping = TextWrapping.Wrap;
+        content.Children.Add(text);
+        var again = Widgets.Quiet("Ask again");
+        again.Click += (_, _) => askAgain();
+        again.HorizontalAlignment = HorizontalAlignment.Left;
+        content.Children.Add(again);
+        return new PanelPageContent(agentTitle, content);
+    }
+
+    public static PanelPageContent Digest(DigestCard digest)
+    {
+        var sections = new StackPanel { Spacing = Space.Lg, Padding = new Thickness(Space.Xl, Space.Lg, Space.Xl, Space.Xl) };
         AddDigestSection(sections, "Agents", digest.Runs.Select(static run => run.Title + " · " + PanelSearch.DigestTime(run.At)).ToArray());
         AddDigestSection(sections, "To do", digest.Meetings.SelectMany(static meeting => meeting.Todos.Select(todo => todo + " · " + meeting.Name)).ToArray());
-        AddDigestSection(sections, "Saved yesterday", digest.Recent);
-        content.Children.Add(new ScrollViewer { Content = sections, MaxHeight = CardHeight - 140 });
-        Present(content);
+        AddDigestSection(sections, "Saved", digest.Resurfaced.Select(static saved => saved.Name + " · " + PanelSearch.ResurfaceWords(saved.Reason)).ToArray());
+        return new PanelPageContent(DigestTitle, new ScrollViewer { Content = sections });
     }
+
+    private static StackPanel Shell() => new()
+    {
+        Spacing = Space.Lg,
+        Padding = new Thickness(Space.Xl, Space.Lg, Space.Xl, Space.Xl),
+    };
 
     private static void AddDigestSection(StackPanel target, string title, IReadOnlyList<string> lines)
     {
@@ -139,51 +103,10 @@ internal sealed class AgentCardWindow
         target.Children.Add(section);
     }
 
-    public void ShowError(string message, Action askAgain)
-    {
-        var content = Shell();
-        var text = Widgets.Text(message, TypeScale.Body);
-        text.Foreground = Theme.Danger;
-        text.TextWrapping = TextWrapping.Wrap;
-        content.Children.Add(text);
-        var again = Widgets.Quiet("Ask again");
-        again.Click += (_, _) => askAgain();
-        content.Children.Add(again);
-        Present(content);
-    }
-
-    public void Hide()
-    {
-        _asking?.Cancel();
-        _window.AppWindow.Hide();
-    }
-
-    private static StackPanel Shell() => new()
-    {
-        Spacing = Space.Lg,
-        Padding = new Thickness(Space.Xxl),
-    };
-
-    private void Present(UIElement content)
-    {
-        _frame.Content = content;
-        _frame.RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light;
-        if (!_window.AppWindow.IsVisible)
-        {
-            Chrome.PlaceCentered(_window, CardWidth, CardHeight, TopFraction);
-        }
-
-        _window.Activate();
-        _frame.Focus(FocusState.Programmatic);
-    }
-
-    private Button CopyButton(string title, string text)
+    private static Button CopyButton(string title, string text, Action<string> copy)
     {
         var button = Widgets.Quiet(title);
-        button.Click += (_, _) =>
-        {
-            _host.CopyAnswer(text);
-        };
+        button.Click += (_, _) => copy(text);
         return button;
     }
 
