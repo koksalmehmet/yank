@@ -1,8 +1,9 @@
-# Yank name and logo
+# Istanoz and Yank names and logos
 
 The code of Yank is licensed under the GNU Affero General Public License, version 3 (see
-[`LICENSE`](LICENSE)). The licence covers the code. It does not grant any right to the name
-"Yank" or to the Yank logo and app icon.
+[`LICENSE`](LICENSE)). The licence covers the code. It does not grant any right to the names
+"Istanoz" and "Yank", or to their logos and app icons. Yank is part of the Istanoz family of apps.
+ISTANOZ is being registered as a trademark in the European Union and Turkey.
 
 ## What you may do
 
@@ -12,8 +13,8 @@ The code of Yank is licensed under the GNU Affero General Public License, versio
 
 ## What needs permission
 
-- Publishing a modified version under the name "Yank", or under a name or icon that people could
-  mistake for Yank.
+- Publishing a modified version or another product under the name "Istanoz" or "Yank", or under a
+  name or icon that people could mistake for either.
 - Using the name or logo in a product, a store listing, a domain name or an account in a way
   that suggests it comes from or is endorsed by the Yank project.
 

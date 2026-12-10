@@ -107,7 +107,7 @@ struct YankSettingsView: View {
                 .accessibilityAddTraits(navigation.place == place ? .isSelected : [])
             }
             Spacer(minLength: Space.lg)
-            Text("istanoz")
+            Text("Istanoz")
                 .font(.yankHeading(TypeScale.body, prominent: true))
                 .tracking(-TypeScale.body * 0.02)
                 .foregroundStyle(Color.yankSand.opacity(0.55))

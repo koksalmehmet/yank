@@ -17,7 +17,7 @@ internal sealed partial class YankWindow
     private const string ConnectFieldName = "Invite link";
     private const double TitleBarHeight = 32;
     private const string TrailName = "Trail";
-    private const string SidebarFooter = "istanoz";
+    private const string SidebarFooter = "Istanoz";
     private const double PagePadding = 32;
     private const double SidebarInset = 10;
     private const double SidebarRowInset = 14;

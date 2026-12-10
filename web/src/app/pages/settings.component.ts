@@ -81,7 +81,7 @@ function minutesOfTime(time: string): number | null {
                 </button>
               }
             </nav>
-            <p class="settings-foot">istanoz</p>
+            <p class="settings-foot">Istanoz</p>
           </div>
 
           <div class="settings-body">
