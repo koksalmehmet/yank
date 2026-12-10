@@ -9,7 +9,7 @@ use crate::meeting::MILLIS_PER_SECOND;
 use crate::readable;
 use crate::storage::StoredSaved;
 use crate::sync::saved::{
-    FILE_CONTENT, FILE_TEXT, FileOrigin, KIND_FILE, KIND_NOTE, KIND_PAGE, MAX_NAME_CHARS, MAX_NOTE_BYTES,
+    FILE_CONTENT, FILE_TEXT, FileOrigin, KIND_FILE, KIND_NOTE, KIND_PAGE, KIND_VOICE, MAX_NAME_CHARS, MAX_NOTE_BYTES,
     MAX_PAGE_TEXT_BYTES, SavedRecord, TITLE, HAS_TEXT, KEPT, is_web_address,
 };
 use futures_util::StreamExt;
@@ -27,9 +27,18 @@ const MAX_FILE_BYTES: u64 = 256 * BYTES_PER_MIB;
 const NOTE_TOO_LONG: &str = "A note holds up to 64 KiB of text";
 const NOT_AN_ADDRESS: &str = "That is not a web address";
 /// The only file types a synced file opens as directly; any other type is shown in the file manager, as on Windows.
-const OPENABLE_EXTENSIONS: [&str; 25] = [
+const OPENABLE_EXTENSIONS: [&str; 26] = [
     "png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "tif", "tiff", "pdf", "txt", "md", "csv", "docx", "xlsx",
-    "pptx", "mp3", "m4a", "wav", "flac", "ogg", "mp4", "mov", "mkv", "webm",
+    "pptx", "mp3", "m4a", "aac", "wav", "flac", "ogg", "mp4", "mov", "mkv", "webm",
+];
+/// The file extension for each audio type a voice memo is recorded as.
+const VOICE_EXTENSIONS: [(&str, &str); 6] = [
+    ("audio/mp4", "m4a"),
+    ("audio/aac", "aac"),
+    ("audio/mpeg", "mp3"),
+    ("audio/ogg", "ogg"),
+    ("audio/webm", "webm"),
+    ("audio/wav", "wav"),
 ];
 const ANY_EXECUTE_PERMISSION: u32 = 0o111;
 const ALREADY_SAVED: &str = "Already in Saved";
@@ -156,6 +165,30 @@ impl AppContext {
         };
         stored.record.set_group(group, now_millis());
         self.keep_saved_record(&stored.record);
+    }
+
+    /// Notes that an item was opened, so that it no longer comes back in "This morning".
+    pub fn mark_saved_opened(&self, id: &str) {
+        self.mark_saved(id, SavedRecord::mark_opened);
+    }
+
+    /// Puts an item aside from "This morning", so that it no longer comes back.
+    pub fn dismiss_saved(&self, id: &str) {
+        self.mark_saved(id, SavedRecord::mark_dismissed);
+    }
+
+    fn mark_saved(&self, id: &str, mark: fn(&mut SavedRecord, i64) -> bool) {
+        let Some(mut stored) = self.saved_record(id) else {
+            return;
+        };
+        if !mark(&mut stored.record, now_millis()) {
+            return;
+        }
+        if let Err(err) = self.storage.borrow().save_record(&stored.record) {
+            eprintln!("yank: could not note a change to a Saved item: {err}");
+            return;
+        }
+        self.wake_sync();
     }
 
     pub(super) fn keep_saved_record(&self, record: &SavedRecord) {
@@ -448,7 +481,7 @@ impl AppContext {
         let Some(stored) = self.saved_record(id) else {
             return;
         };
-        let file_name = stored.record.file_name().unwrap_or_else(|| stored.record.name());
+        let file_name = saved_file_name(&stored.record);
         let path = match self.storage.borrow().export_saved_file(id, FILE_CONTENT, &file_name) {
             Ok(path) => path,
             Err(message) => {
@@ -482,9 +515,23 @@ impl AppContext {
     /// The file of an item under its own name, for dragging it out.
     pub fn exported_saved_file(&self, id: &str) -> Option<PathBuf> {
         let stored = self.saved_record(id)?;
-        let file_name = stored.record.file_name().unwrap_or_else(|| stored.record.name());
+        let file_name = saved_file_name(&stored.record);
         self.storage.borrow().export_saved_file(id, FILE_CONTENT, &file_name).ok()
     }
+}
+
+/// The name a file of Saved goes by when it is opened or dragged out. A voice memo is named after its audio type.
+fn saved_file_name(record: &SavedRecord) -> String {
+    if record.kind == KIND_VOICE {
+        let extension = record
+            .voice_mime()
+            .and_then(|mime| VOICE_EXTENSIONS.iter().find(|(known, _)| *known == mime).map(|(_, extension)| *extension));
+        return match extension {
+            Some(extension) => format!("{}.{extension}", record.name()),
+            None => record.name(),
+        };
+    }
+    record.file_name().unwrap_or_else(|| record.name())
 }
 
 /// Whether opening the file might run it: its type is not one of the plain types Yank opens, or it can be executed.

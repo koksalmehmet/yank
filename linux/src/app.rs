@@ -12,8 +12,8 @@ use crate::config::{
     APP_ID, RetentionDays, Settings, SyncMode, database_path, load_settings, save_settings,
 };
 use crate::portal::{
-    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_PANEL, SHORTCUT_ID_SAVE,
-    bind_global_shortcuts, init_portals, request_background_portal,
+    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_PANEL, SHORTCUT_ID_SAVE, available_command_shortcuts,
+    bind_global_shortcuts, command_for_shortcut, init_portals, request_background_portal,
 };
 use crate::storage::{ClipItem, SnippetItem, Storage, now_millis};
 use crate::sync::{
@@ -79,6 +79,7 @@ const PHONE_ALERT_LIFETIME_SECONDS: u64 = 23 * 60 * 60;
 const CAPTURE_SOURCE: &str = "Screen capture";
 const GRAB_TEXT_SOURCE: &str = "Grab text";
 const PICK_COLOUR_SOURCE: &str = "Colour picker";
+const READ_QR_SOURCE: &str = "QR code";
 const CAPTURE_NOT_KEPT: &str = "Could not keep the capture";
 const PASTE_SEVERAL_HINT: &str = "Mark clips with Ctrl+Space, then press Enter";
 const SAVE_DIALOG_WIDTH: i32 = 440;
@@ -357,9 +358,10 @@ impl AppContext {
     pub fn request_portal_shortcuts(&self) {
         let s = self.settings.borrow();
         let panel_pref = s.panel_shortcut.clone();
+        let commands = available_command_shortcuts(&s);
         let tx = self.portal_tx.clone();
         self.runtime.spawn(async move {
-            bind_global_shortcuts(panel_pref, tx).await;
+            bind_global_shortcuts(panel_pref, commands, tx).await;
         });
     }
 
@@ -479,10 +481,11 @@ impl AppContext {
             CommandId::KeepAwakeUntilCommandEnds => self.keep_awake_until_program_ends(),
             CommandId::AwakeOneHour => self.keep_awake_for_one_hour(),
             CommandId::AwakeIndefinitely => self.toggle_awake_indefinitely(),
-            CommandId::Ask => self.open_ask_dialog(),
+            CommandId::Ask => self.open_ask(),
             CommandId::HandOffToAgent => self.hand_off_to_agent(),
             CommandId::CaptureArea => self.capture_area(),
             CommandId::GrabText => self.grab_text(),
+            CommandId::ReadQr => self.read_qr(),
             CommandId::PickColour => self.pick_colour(),
             CommandId::ClearClipboardHistory => {
                 let parent = self.active_parent_widget();
@@ -544,7 +547,7 @@ impl AppContext {
 
     fn on_keep_awake_event(&self, event: keep_awake::Event) {
         match event {
-            keep_awake::Event::Finished { session, ended_at_ms } => {
+            keep_awake::Event::Finished { session, ended_at_ms } | keep_awake::Event::ProgramEnded { session, ended_at_ms } => {
                 let minutes = ((ended_at_ms - session.started_at_ms) as f64 / MILLISECONDS_PER_MINUTE).round().max(1.0);
                 self.keep_awake_alert(
                     format!("{} finished", join_names(&session.agents)),
@@ -568,8 +571,8 @@ impl AppContext {
             keep_awake::Event::CannotHold => self.tell("Could not keep this computer awake"),
             keep_awake::Event::LidHeld(true) => self.tell("Working with the lid closed"),
             keep_awake::Event::LidHeld(false) => self.tell("On battery, so the lid works as usual"),
+            keep_awake::Event::LidHot => self.tell("Too warm, so the lid works as usual"),
             keep_awake::Event::LidFailed => self.tell("Could not keep working with the lid closed"),
-            keep_awake::Event::ProgramEnded { name } => self.tell(&format!("{name} ended. This computer can sleep again")),
             keep_awake::Event::TimeUp => self.tell("The hour is up. This computer can sleep again"),
         }
     }
@@ -686,6 +689,19 @@ impl AppContext {
                 let device_name = ctx.settings.borrow().device_name.clone();
                 let clip = ClipItem::new_text(text, Some(GRAB_TEXT_SOURCE.to_string()), device_name);
                 ctx.keep_capture(clip, "Text copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn read_qr(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::read_qr(), move |result| match result {
+            Ok(Captured::Done(text)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_text(text, Some(READ_QR_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "QR code copied");
             }
             Ok(Captured::Cancelled) => {}
             Err(message) => ctx.tell(&message),
@@ -3100,10 +3116,11 @@ pub fn run_application() -> glib::ExitCode {
         {
             let s = settings.borrow();
             let panel_pref = s.panel_shortcut.clone();
+            let commands = available_command_shortcuts(&s);
             let autostart = s.start_at_login;
             let show_tray = s.show_tray_icon;
             runtime.spawn(async move {
-                init_portals(panel_pref, autostart, show_tray, portal_tx).await;
+                init_portals(panel_pref, commands, autostart, show_tray, portal_tx).await;
             });
         }
 
@@ -3187,6 +3204,11 @@ pub fn run_application() -> glib::ExitCode {
                                 ctx_p.panel_key_pressed();
                             } else if id == SHORTCUT_ID_SAVE {
                                 ctx_p.run_command(CommandId::Save);
+                            } else if let Some(command) = command_for_shortcut(&id) {
+                                if command.acts_on_front_window() {
+                                    ctx_p.note_front_window();
+                                }
+                                ctx_p.run_command(command);
                             }
                         }
                         PortalEvent::ShortcutDeactivated(id) => {

@@ -46,6 +46,8 @@ pub struct ServerInfo {
     pub max_wait_seconds: u64,
     #[serde(default)]
     pub features: Vec<String>,
+    #[serde(default)]
+    pub resumable_upload: bool,
 }
 
 impl ServerInfo {
@@ -279,6 +281,7 @@ impl Default for ServerInfo {
             max_file_bytes: 268_435_456,
             max_wait_seconds: 30,
             features: Vec::new(),
+            resumable_upload: false,
         }
     }
 }

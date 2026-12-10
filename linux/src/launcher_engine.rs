@@ -6,7 +6,7 @@ use crate::config::{AppSortOrder, Settings};
 use crate::digest::Digest;
 use crate::meeting::{DAY_AND_MONTH, MILLIS_PER_SECOND, WEEKDAY, format_local};
 use crate::storage::{ClipItem, ClipKind, ItemUsage, SnippetItem, format_compact_age};
-use crate::sync::saved::{KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
+use crate::sync::saved::{KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, KIND_VOICE, SavedRecord};
 use gtk4::gio;
 use gtk4::prelude::*;
 use std::collections::HashMap;
@@ -23,6 +23,8 @@ const KEYWORD_MATCH_SCORE: i32 = 1500;
 const CALCULATOR_SCORE: i32 = 1200;
 const MILLIS_PER_MINUTE: i64 = 60 * MILLIS_PER_SECOND;
 const CLOCK_TIME: &str = "%H:%M";
+const RELATED_LABEL: &str = "related";
+const SECONDS_PER_MINUTE: i64 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultGroup {
@@ -259,8 +261,18 @@ fn morning_rows(digest: &Digest, saved: &[SavedRecord]) -> Vec<LauncherItem> {
     let brought_back = digest
         .resurfaced
         .iter()
-        .filter_map(|item| saved.iter().find(|record| record.id == item.id))
-        .map(|record| saved_to_item(record, ResultGroup::Morning, 0));
+        .filter_map(|item| saved.iter().find(|record| record.id == item.id).map(|record| (record, item.related)))
+        .map(|(record, related)| {
+            let mut row = saved_to_item(record, ResultGroup::Morning, 0);
+            if related {
+                row.secondary = if row.secondary.is_empty() {
+                    RELATED_LABEL.to_string()
+                } else {
+                    format!("{RELATED_LABEL} · {}", row.secondary)
+                };
+            }
+            row
+        });
     runs.chain(meetings).chain(brought_back).collect()
 }
 
@@ -277,7 +289,7 @@ fn weekday(at_ms: i64) -> String {
 /// Whether Saved shows the record: a note, a page, or a file the person saved.
 fn is_saved_record(record: &SavedRecord) -> bool {
     match record.kind.as_str() {
-        KIND_NOTE | KIND_PAGE | KIND_MEETING => true,
+        KIND_NOTE | KIND_PAGE | KIND_MEETING | KIND_VOICE => true,
         KIND_FILE => record.is_kept(),
         _ => false,
     }
@@ -461,7 +473,8 @@ fn matched_library_items(q_lower: &str, saved_records: &[SavedRecord]) -> Vec<La
             let group = record.group().unwrap_or_default();
             let address = record.address().unwrap_or_default();
             let text = record.text();
-            let score = match_score(q_lower, &name, &[&group, &address, &text]);
+            let transcript = record.transcript().unwrap_or_default();
+            let score = match_score(q_lower, &name, &[&group, &address, &text, &transcript]);
             (score > 0).then(|| saved_to_item(record, ResultGroup::Saved, score))
         })
         .collect()
@@ -681,6 +694,7 @@ fn saved_to_item(record: &SavedRecord, group: ResultGroup, score: i32) -> Launch
             if record.has_text() { "Read" } else { "Open" },
         ),
         KIND_MEETING => (RowIcon::Named("audio-input-microphone-symbolic".to_string()), "Open"),
+        KIND_VOICE => (RowIcon::Named("audio-x-generic-symbolic".to_string()), "Play"),
         _ => (
             RowIcon::Gio(gio::content_type_get_symbolic_icon(
                 &record.mime_type().unwrap_or_default(),
@@ -722,8 +736,17 @@ fn saved_row_words(record: &SavedRecord) -> String {
             (Some(started), None) => format!("meeting · {}", day_and_month(started)),
             (None, _) => "meeting".to_string(),
         },
+        KIND_VOICE => record
+            .duration_ms()
+            .map_or_else(|| "voice memo".to_string(), |duration| format!("voice memo · {}", format_duration(duration))),
         _ => record.size().map(format_size).unwrap_or_default(),
     }
+}
+
+/// A length of time as "1:05".
+fn format_duration(duration_ms: i64) -> String {
+    let seconds = (duration_ms / MILLIS_PER_SECOND).max(0);
+    format!("{}:{:02}", seconds / SECONDS_PER_MINUTE, seconds % SECONDS_PER_MINUTE)
 }
 
 /// A day as "7 Nov".

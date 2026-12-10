@@ -15,6 +15,7 @@ pub const KIND_NOTE: &str = "note";
 pub const KIND_PAGE: &str = "page";
 pub const KIND_MEETING: &str = "meeting";
 pub const KIND_FILE: &str = "file";
+pub const KIND_VOICE: &str = "voice";
 
 pub const NAME: &str = "name";
 pub const KEYWORD: &str = "keyword";
@@ -39,6 +40,9 @@ const TODO_OWNER: &str = "owner";
 const TODO_DUE: &str = "due";
 pub const HAS_TRANSCRIPT: &str = "hasTranscript";
 pub const KEPT: &str = "kept";
+pub const TRANSCRIPT: &str = "transcript";
+pub const OPENED_AT: &str = "openedAt";
+pub const DISMISSED_AT: &str = "dismissedAt";
 
 const ATTR_DEVICE_ORIGIN: &str = "deviceOrigin";
 const ATTR_DEVICE_NAME: &str = "deviceName";
@@ -47,6 +51,8 @@ const ATTR_TYPE: &str = "type";
 const ATTR_SIZE: &str = "size";
 const ATTR_SHA256: &str = "sha256";
 const ATTR_ORIGIN: &str = "origin";
+const ATTR_DURATION_MS: &str = "durationMs";
+const ATTR_MIME: &str = "mime";
 const KEY_KIND: &str = "kind";
 const KEY_CREATED_AT: &str = "createdAt";
 const KEY_SAVED: &str = "saved";
@@ -248,7 +254,7 @@ impl SavedRecord {
 
     /// Whether this build shows the record's kind. A kind it does not know is kept untouched.
     pub fn is_known_kind(&self) -> bool {
-        matches!(self.kind.as_str(), KIND_NOTE | KIND_PAGE | KIND_MEETING | KIND_FILE)
+        matches!(self.kind.as_str(), KIND_NOTE | KIND_PAGE | KIND_MEETING | KIND_FILE | KIND_VOICE)
     }
 
     pub fn is_deleted(&self) -> bool {
@@ -357,6 +363,49 @@ impl SavedRecord {
         self.attribute_string(ATTR_TYPE)
     }
 
+    /// How long a voice memo lasts.
+    pub fn duration_ms(&self) -> Option<i64> {
+        self.attributes.get(ATTR_DURATION_MS).and_then(Value::as_i64)
+    }
+
+    /// The audio type a voice memo was recorded as.
+    pub fn voice_mime(&self) -> Option<String> {
+        self.attribute_string(ATTR_MIME)
+    }
+
+    /// The words of a voice memo, written on the device that recorded it.
+    pub fn transcript(&self) -> Option<String> {
+        self.string_field(TRANSCRIPT)
+    }
+
+    /// When the item was first opened on any device, if it ever was.
+    pub fn opened_at_ms(&self) -> Option<i64> {
+        self.integer_field(OPENED_AT).map(to_millis)
+    }
+
+    /// When the item was first put aside from "This morning" on any device, if it ever was.
+    pub fn dismissed_at_ms(&self) -> Option<i64> {
+        self.integer_field(DISMISSED_AT).map(to_millis)
+    }
+
+    /// Notes that the item was opened. Only the first opening is kept. `false` when it was opened before.
+    pub fn mark_opened(&mut self, now_ms: i64) -> bool {
+        self.mark_once(OPENED_AT, self.opened_at_ms(), now_ms)
+    }
+
+    /// Notes that the item was put aside from "This morning". Only the first time is kept. `false` when it was before.
+    pub fn mark_dismissed(&mut self, now_ms: i64) -> bool {
+        self.mark_once(DISMISSED_AT, self.dismissed_at_ms(), now_ms)
+    }
+
+    fn mark_once(&mut self, key: &str, marked: Option<i64>, now_ms: i64) -> bool {
+        if marked.is_some() || self.is_deleted() {
+            return false;
+        }
+        self.set(key, Value::from(now_ms), now_ms);
+        true
+    }
+
     pub fn size(&self) -> Option<u64> {
         self.attributes.get(ATTR_SIZE).and_then(Value::as_u64)
     }
@@ -392,7 +441,7 @@ impl SavedRecord {
         match self.kind.as_str() {
             KIND_PAGE if self.has_text() => vec![FILE_TEXT],
             KIND_MEETING if self.has_transcript() => vec![FILE_TRANSCRIPT],
-            KIND_FILE => vec![FILE_CONTENT],
+            KIND_FILE | KIND_VOICE => vec![FILE_CONTENT],
             _ => Vec::new(),
         }
     }

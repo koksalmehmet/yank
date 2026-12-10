@@ -9,7 +9,7 @@ use crate::launcher_engine::{
     query_panel,
 };
 use crate::storage::{ClipItem, ClipKind, now_millis};
-use crate::sync::saved::{FileOrigin, KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
+use crate::sync::saved::{FileOrigin, KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, KIND_VOICE, SavedRecord};
 use crate::ui::library::{self, DetailActions, DetailView};
 use crate::ui::meeting;
 use crate::ui::{app_tile, clamped_window_width, color_swatch_widget, focused_widget_is_button, key_cap_group};
@@ -40,6 +40,8 @@ const LIST_PAGE: &str = "list";
 const DETAIL_PAGE: &str = "detail";
 const UNDO_TOAST_SECONDS: u32 = 8;
 const ITEM_GONE_MESSAGE: &str = "That item is no longer in Saved";
+const HAND_OFF_ICON: &str = "utilities-terminal-symbolic";
+const HAND_OFF_LABEL: &str = "Hand off to agent";
 const NOTHING_THIS_MORNING: &str = "Nothing to come back to today.";
 
 /// A clip's title cut to what the delete toast shows.
@@ -742,6 +744,7 @@ impl PanelWindow {
             self.show_toast(ITEM_GONE_MESSAGE);
             return;
         };
+        self.ctx.mark_saved_opened(id);
         match stored.record.kind.as_str() {
             KIND_NOTE => self.show_detail(library::note_editor(&self.ctx, Some(id.to_string()), &self.detail_actions())),
             KIND_PAGE if stored.record.has_text() => match library::reader(&self.ctx, id, &self.detail_actions()) {
@@ -759,7 +762,7 @@ impl PanelWindow {
                 Some(view) => self.show_detail(view),
                 None => self.show_toast(ITEM_GONE_MESSAGE),
             },
-            KIND_FILE => {
+            KIND_FILE | KIND_VOICE => {
                 self.ctx.open_saved_file(id);
                 self.window.set_visible(false);
             }
@@ -779,6 +782,14 @@ impl PanelWindow {
     pub fn open_live_meeting(&self) {
         self.show();
         self.show_detail(meeting::live_view(&self.ctx, &self.detail_actions()));
+    }
+
+    /// The panel opens on the question for the agent the person chose.
+    pub fn open_ask(&self) {
+        self.show();
+        if let Some(view) = self.ctx.ask_view(&self.detail_actions()) {
+            self.show_detail(view);
+        }
     }
 
     /// The panel opens on an empty note.
@@ -1290,7 +1301,7 @@ impl PanelWindow {
                 .and_then(|id| self.ctx.saved_record(id))
                 .map(|stored| stored.record.kind);
             let label = if matches!(item.action, LauncherAction::OpenFile { .. })
-                || saved_kind.as_deref() == Some(KIND_FILE)
+                || matches!(saved_kind.as_deref(), Some(KIND_FILE | KIND_VOICE))
             {
                 "Copy path"
             } else {
@@ -1343,7 +1354,42 @@ impl PanelWindow {
             ));
         }
 
+        if let Some(clip_id) = Self::clip_id_of(&item) {
+            let this = self.clone();
+            let clip_id = clip_id.to_string();
+            entries.push((
+                HAND_OFF_ICON,
+                HAND_OFF_LABEL.to_string(),
+                &[],
+                false,
+                Box::new(move || {
+                    this.close_popover();
+                    if let Some(clip) = this.full_clip(&clip_id) {
+                        this.ctx.hand_off_clip(&clip);
+                    }
+                }),
+            ));
+        }
+
         if let Some(saved_id) = Self::saved_id_of(&item) {
+            let readable = self
+                .ctx
+                .saved_record(saved_id)
+                .is_some_and(|stored| matches!(stored.record.kind.as_str(), KIND_NOTE | KIND_PAGE));
+            if readable {
+                let this = self.clone();
+                let id = saved_id.to_string();
+                entries.push((
+                    HAND_OFF_ICON,
+                    HAND_OFF_LABEL.to_string(),
+                    &[],
+                    false,
+                    Box::new(move || {
+                        this.close_popover();
+                        this.ctx.hand_off_saved(&id);
+                    }),
+                ));
+            }
             let this = self.clone();
             let id = saved_id.to_string();
             let row_for_group = row.clone();
@@ -1357,6 +1403,21 @@ impl PanelWindow {
                     this.open_group_popover(&row_for_group, &id);
                 }),
             ));
+            if item.group == ResultGroup::Morning {
+                let this = self.clone();
+                let id = saved_id.to_string();
+                entries.push((
+                    "window-close-symbolic",
+                    "Dismiss".to_string(),
+                    &[],
+                    false,
+                    Box::new(move || {
+                        this.close_popover();
+                        this.ctx.dismiss_saved(&id);
+                        this.rebuild_results();
+                    }),
+                ));
+            }
             let is_file_clip = self
                 .ctx
                 .saved_record(saved_id)

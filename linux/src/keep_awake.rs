@@ -39,6 +39,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const START_GRACE: Duration = Duration::from_secs(120);
 /// Less than this share of one processor over the whole window counts as quiet.
 const QUIET_SHARE: f64 = 0.01;
+/// Fewer bytes than this written over the whole window count as no output.
+const QUIET_OUTPUT_BYTES: u64 = 1;
 /// Ten minutes of quiet is a stall.
 pub const STALL_WINDOW: Duration = Duration::from_secs(600);
 const NANOSECONDS_PER_SECOND: f64 = 1_000_000_000.0;
@@ -58,6 +60,14 @@ const INHIBIT_WHO: &str = "Yank";
 const INHIBIT_MODE: &str = "block";
 const INHIBIT_SLEEP: &str = "sleep:idle";
 const INHIBIT_LID: &str = "handle-lid-switch";
+const THERMAL_ZONES: &str = "/sys/class/thermal";
+const THERMAL_ZONE_PREFIX: &str = "thermal_zone";
+/// A thermal zone at or above this lets the lid work as usual, so that a closed computer does not cook in a bag.
+const LID_HOT_MILLICELSIUS: i64 = 85_000;
+/// The lid is held again once every thermal zone is below this.
+const LID_COOL_MILLICELSIUS: i64 = 75_000;
+/// The field of `/proc/<pid>/io` that counts the bytes a program has written, including to its terminal.
+const WRITTEN_BYTES_FIELD: &str = "wchar:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
@@ -75,10 +85,12 @@ pub enum Event {
     CannotHold,
     /// The lid can be closed without the computer sleeping, or can no longer be.
     LidHeld(bool),
+    /// The computer is too hot to be closed, so the lid works as usual.
+    LidHot,
     /// The lid could not be held open; the computer is still kept awake.
     LidFailed,
     /// The program the computer was held awake for has ended.
-    ProgramEnded { name: String },
+    ProgramEnded { session: Session, ended_at_ms: i64 },
     /// The time the computer was held awake for has passed.
     TimeUp,
 }
@@ -122,6 +134,8 @@ struct ProcessEntry {
     /// The words the program was started with.
     arguments: Vec<String>,
     cpu_nanoseconds: u64,
+    /// Bytes the program has written so far, or 0 when this computer does not say.
+    written_bytes: u64,
     started_at_ticks: u64,
 }
 
@@ -175,23 +189,38 @@ pub async fn hold(until: Until, events: UnboundedSender<Event>) {
     match until {
         Until::TurnedOff => std::future::pending::<()>().await,
         Until::ProgramEnds(program) => {
-            while is_running(&program) {
+            let session = Session {
+                agents: vec![program.name.clone()],
+                started_at_ms: now_millis(),
+            };
+            let mut quiet = QuietWatch::new();
+            loop {
+                match tokio::task::spawn_blocking(running_processes).await {
+                    Ok(running) => {
+                        let Some(entry) = running
+                            .iter()
+                            .find(|entry| entry.pid == program.pid && entry.started_at_ticks == program.started_at_ticks)
+                        else {
+                            let _ = events.send(Event::ProgramEnded {
+                                session,
+                                ended_at_ms: now_millis(),
+                            });
+                            return;
+                        };
+                        if quiet.went_quiet(&[entry], Instant::now()) {
+                            let _ = events.send(Event::Stalled { session: session.clone() });
+                        }
+                    }
+                    Err(err) => eprintln!("yank: could not list the running programs: {err}"),
+                }
                 tokio::time::sleep(POLL_INTERVAL).await;
             }
-            let _ = events.send(Event::ProgramEnded { name: program.name });
         }
         Until::After(span) => {
             tokio::time::sleep(span).await;
             let _ = events.send(Event::TimeUp);
         }
     }
-}
-
-/// Whether the program is still the one that was picked, and not a later program with the same pid.
-fn is_running(program: &Program) -> bool {
-    stat_after_name(&Path::new("/proc").join(program.pid.to_string()))
-        .and_then(|stat| start_ticks(&stat))
-        .is_some_and(|started| started == program.started_at_ticks)
 }
 
 /// How many coding agents are running now.
@@ -224,10 +253,8 @@ struct State {
     session: Option<Session>,
     awake: Option<OwnedFd>,
     lid: Option<OwnedFd>,
-    window_start: Option<Instant>,
-    window_cpu: u64,
-    window_pids: HashSet<u32>,
-    reported_stall: bool,
+    hot: bool,
+    quiet: QuietWatch,
 }
 
 impl State {
@@ -237,10 +264,8 @@ impl State {
             session: None,
             awake: None,
             lid: None,
-            window_start: None,
-            window_cpu: 0,
-            window_pids: HashSet::new(),
-            reported_stall: false,
+            hot: false,
+            quiet: QuietWatch::new(),
         }
     }
 
@@ -287,53 +312,18 @@ impl State {
                     agents: titles,
                     started_at_ms: now_millis(),
                 });
-                self.reset_window(&entries, now);
+                self.quiet.went_quiet(&entries, now);
             }
             Some(session) => {
                 session.agents = titles;
                 let session = session.clone();
-                self.watch_for_quiet(&session, &entries, now, events);
+                if self.quiet.went_quiet(&entries, now) {
+                    let _ = events.send(Event::Stalled { session });
+                }
             }
         }
         self.follow_power(options.lid_closed, events).await;
         true
-    }
-
-    fn watch_for_quiet(
-        &mut self,
-        session: &Session,
-        entries: &[&ProcessEntry],
-        now: Instant,
-        events: &UnboundedSender<Event>,
-    ) {
-        let pids: HashSet<u32> = entries.iter().map(|entry| entry.pid).collect();
-        if pids != self.window_pids {
-            self.reset_window(entries, now);
-            return;
-        }
-        let Some(start) = self.window_start else {
-            self.reset_window(entries, now);
-            return;
-        };
-        let elapsed = now.duration_since(start);
-        if elapsed < STALL_WINDOW {
-            return;
-        }
-        let used: u64 = entries.iter().fold(0u64, |sum, entry| sum.wrapping_add(entry.cpu_nanoseconds));
-        let share = used.wrapping_sub(self.window_cpu) as f64 / (elapsed.as_secs_f64() * NANOSECONDS_PER_SECOND);
-        if share < QUIET_SHARE && !self.reported_stall {
-            self.reported_stall = true;
-            let _ = events.send(Event::Stalled { session: session.clone() });
-        } else if share >= QUIET_SHARE {
-            self.reported_stall = false;
-        }
-        self.reset_window(entries, now);
-    }
-
-    fn reset_window(&mut self, entries: &[&ProcessEntry], now: Instant) {
-        self.window_start = Some(now);
-        self.window_pids = entries.iter().map(|entry| entry.pid).collect();
-        self.window_cpu = entries.iter().fold(0u64, |sum, entry| sum.wrapping_add(entry.cpu_nanoseconds));
     }
 
     async fn hold_awake(&mut self) -> bool {
@@ -349,13 +339,14 @@ impl State {
         }
     }
 
-    /// Holds the lid open while on power, and lets go on battery.
+    /// Holds the lid open while on power and cool, and lets go on battery or when the computer runs hot.
     async fn follow_power(&mut self, lid_closed: bool, events: &UnboundedSender<Event>) {
         if !lid_closed {
             return;
         }
         let on_battery = on_battery(&self.connection).await;
-        match (self.lid.is_some(), on_battery) {
+        self.hot = is_hot(self.hot);
+        match (self.lid.is_some(), on_battery || self.hot) {
             (false, false) => match inhibit(&self.connection, INHIBIT_LID, INHIBIT_REASON).await {
                 Ok(fd) => {
                     self.lid = Some(fd);
@@ -368,11 +359,87 @@ impl State {
             },
             (true, true) => {
                 self.lid = None;
-                let _ = events.send(Event::LidHeld(false));
+                let _ = events.send(if on_battery { Event::LidHeld(false) } else { Event::LidHot });
             }
             _ => {}
         }
     }
+}
+
+/// Tells when the work has gone quiet: no processor time and no output over a whole window.
+struct QuietWatch {
+    window_start: Option<Instant>,
+    window_cpu: u64,
+    window_written: u64,
+    window_pids: HashSet<u32>,
+    reported: bool,
+}
+
+impl QuietWatch {
+    fn new() -> Self {
+        Self {
+            window_start: None,
+            window_cpu: 0,
+            window_written: 0,
+            window_pids: HashSet::new(),
+            reported: false,
+        }
+    }
+
+    /// Whether the work has just been found quiet for a whole window. It says so once for each quiet spell.
+    fn went_quiet(&mut self, entries: &[&ProcessEntry], now: Instant) -> bool {
+        let pids: HashSet<u32> = entries.iter().map(|entry| entry.pid).collect();
+        let Some(start) = self.window_start.filter(|_| pids == self.window_pids) else {
+            self.reset(entries, now);
+            return false;
+        };
+        let elapsed = now.duration_since(start);
+        if elapsed < STALL_WINDOW {
+            return false;
+        }
+        let used = total_cpu(entries).wrapping_sub(self.window_cpu);
+        let written = total_written(entries).wrapping_sub(self.window_written);
+        let share = used as f64 / (elapsed.as_secs_f64() * NANOSECONDS_PER_SECOND);
+        let quiet = share < QUIET_SHARE && written < QUIET_OUTPUT_BYTES;
+        let newly_quiet = quiet && !self.reported;
+        self.reported = quiet;
+        self.reset(entries, now);
+        newly_quiet
+    }
+
+    fn reset(&mut self, entries: &[&ProcessEntry], now: Instant) {
+        self.window_start = Some(now);
+        self.window_pids = entries.iter().map(|entry| entry.pid).collect();
+        self.window_cpu = total_cpu(entries);
+        self.window_written = total_written(entries);
+    }
+}
+
+fn total_cpu(entries: &[&ProcessEntry]) -> u64 {
+    entries.iter().fold(0u64, |sum, entry| sum.wrapping_add(entry.cpu_nanoseconds))
+}
+
+fn total_written(entries: &[&ProcessEntry]) -> u64 {
+    entries.iter().fold(0u64, |sum, entry| sum.wrapping_add(entry.written_bytes))
+}
+
+/// Whether the computer is too hot to be held shut. Once hot, it stays so until it has cooled well below the
+/// limit. A computer that does not report its heat is taken to be cool.
+fn is_hot(was_hot: bool) -> bool {
+    let Some(hottest) = hottest_millicelsius() else {
+        return false;
+    };
+    if was_hot { hottest > LID_COOL_MILLICELSIUS } else { hottest >= LID_HOT_MILLICELSIUS }
+}
+
+/// The highest temperature any thermal zone reports, in thousandths of a degree Celsius.
+fn hottest_millicelsius() -> Option<i64> {
+    fs::read_dir(THERMAL_ZONES)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|zone| zone.file_name().to_string_lossy().starts_with(THERMAL_ZONE_PREFIX))
+        .filter_map(|zone| fs::read_to_string(zone.path().join("temp")).ok()?.trim().parse::<i64>().ok())
+        .max()
 }
 
 fn watched_programs(extra: &[String]) -> Vec<Watched> {
@@ -490,10 +557,24 @@ fn running_processes() -> Vec<ProcessEntry> {
                 name,
                 arguments,
                 cpu_nanoseconds: ticks.saturating_mul(nanoseconds_per_tick),
+                written_bytes: written_bytes(&dir),
                 started_at_ticks,
             })
         })
         .collect()
+}
+
+/// The bytes the program has written so far, from `/proc/<pid>/io`. A program that does not let it be read counts
+/// as having written nothing, which leaves the processor time to tell whether it is working.
+fn written_bytes(dir: &Path) -> u64 {
+    fs::read_to_string(dir.join("io"))
+        .ok()
+        .and_then(|io| {
+            io.lines()
+                .find_map(|line| line.strip_prefix(WRITTEN_BYTES_FIELD))
+                .and_then(|value| value.trim().parse().ok())
+        })
+        .unwrap_or(0)
 }
 
 /// What `/proc/<pid>/stat` holds after the program's name, which sits in parentheses and may hold spaces. It starts

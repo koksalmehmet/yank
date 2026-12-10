@@ -15,6 +15,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 const TESSERACT: &str = "tesseract";
+const ZBARIMG: &str = "zbarimg";
+/// What `zbarimg` exits with when the picture holds no code.
+const ZBARIMG_NO_CODE_STATUS: i32 = 4;
+const QR_PICTURE_MODE: u32 = 0o600;
 /// The largest picture Yank keeps as a clip, the same limit as for a copied image.
 const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_COLOUR_CHANNEL: f64 = 255.0;
@@ -22,6 +26,7 @@ const MAX_COLOUR_CHANNEL: f64 = 255.0;
 pub const CAPTURE_UNAVAILABLE: &str = "This desktop cannot capture the screen";
 pub const CAPTURE_TOO_LARGE: &str = "That capture is too large";
 pub const NO_TEXT_FOUND: &str = "No text found";
+pub const NO_QR_FOUND: &str = "No QR code found";
 
 /// What a capture came to: something, or nothing because the person closed the picker.
 pub enum Captured<T> {
@@ -32,10 +37,17 @@ pub enum Captured<T> {
 /// Whether Tesseract is installed. Without it "Grab text" is not offered.
 pub fn text_recognition_available() -> bool {
     static INSTALLED: OnceLock<bool> = OnceLock::new();
-    *INSTALLED.get_or_init(|| {
-        std::env::var_os("PATH")
-            .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(TESSERACT).is_file()))
-    })
+    *INSTALLED.get_or_init(|| program_installed(TESSERACT))
+}
+
+/// Whether ZBar is installed. Without it "Read QR code" is not offered.
+pub fn qr_reading_available() -> bool {
+    static INSTALLED: OnceLock<bool> = OnceLock::new();
+    *INSTALLED.get_or_init(|| program_installed(ZBARIMG))
+}
+
+fn program_installed(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }
 
 /// Lets the person select an area and returns it as a PNG.
@@ -69,6 +81,62 @@ pub async fn grab_text() -> Result<Captured<String>, String> {
         Captured::Done(image) => recognise_text(image).await.map(Captured::Done),
         Captured::Cancelled => Ok(Captured::Cancelled),
     }
+}
+
+/// Lets the person select an area and returns what the QR code in it holds.
+pub async fn read_qr() -> Result<Captured<String>, String> {
+    match capture_area().await? {
+        Captured::Done(image) => decode_qr(image).await.map(Captured::Done),
+        Captured::Cancelled => Ok(Captured::Cancelled),
+    }
+}
+
+/// What the QR code in a picture holds, read by ZBar. The picture waits in the private runtime folder while it is read.
+async fn decode_qr(image: Vec<u8>) -> Result<String, String> {
+    let path = gtk4::glib::user_runtime_dir().join(format!("yank-qr-{}.png", std::process::id()));
+    write_private(&path, &image).await.map_err(|err| {
+        eprintln!("yank: could not prepare the picture for ZBar: {err}");
+        "Could not read the QR code".to_string()
+    })?;
+    let output = Command::new(ZBARIMG)
+        .args(["--quiet", "--raw", "--oneshot", "-Sdisable", "-Sqrcode.enable"])
+        .arg(&path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await;
+    if let Err(err) = tokio::fs::remove_file(&path).await {
+        eprintln!("yank: could not remove the picture read by ZBar: {err}");
+    }
+    let output = output.map_err(|err| {
+        eprintln!("yank: could not run {ZBARIMG}: {err}");
+        "Could not read the QR code".to_string()
+    })?;
+    if output.status.code() == Some(ZBARIMG_NO_CODE_STATUS) {
+        return Err(NO_QR_FOUND.to_string());
+    }
+    if !output.status.success() {
+        eprintln!("yank: {ZBARIMG} failed ({})", output.status);
+        return Err("Could not read the QR code".to_string());
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        return Err(NO_QR_FOUND.to_string());
+    }
+    Ok(text)
+}
+
+async fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(QR_PICTURE_MODE)
+        .open(path)
+        .await?;
+    file.write_all(bytes).await?;
+    file.flush().await
 }
 
 /// The text in a picture, read by Tesseract. The picture goes in on its standard input.

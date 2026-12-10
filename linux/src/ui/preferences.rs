@@ -8,7 +8,7 @@ use crate::app::{
 };
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays};
-use crate::portal::SHORTCUT_ID_SAVE;
+use crate::portal::{COMMAND_SHORTCUTS, SHORTCUT_ID_SAVE, command_shortcut_id};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
 use crate::sync::fields::{AUTO_CLEAR_SECONDS, CLEAN_LINKS};
@@ -677,6 +677,30 @@ fn build_clipboard_group(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Prefere
     group
 }
 
+/// The keys the desktop gave Yank's commands. `None` when it gave none.
+fn build_command_keys_group(ctx: &AppContext) -> Option<adw::PreferencesGroup> {
+    let portal_status = ctx.portal_status.borrow().clone();
+    let group = adw::PreferencesGroup::builder().title("Command keys").build();
+    let mut any = false;
+    for (command, _) in COMMAND_SHORTCUTS {
+        let Some(trigger) = portal_status.trigger(&command_shortcut_id(command)) else {
+            continue;
+        };
+        let Some(spec) = COMMAND_CATALOGUE.iter().find(|spec| spec.id == command) else {
+            continue;
+        };
+        let tokens = trigger_tokens(trigger);
+        if tokens.is_empty() {
+            continue;
+        }
+        let row = adw::ActionRow::builder().title(spec.title).build();
+        row.add_suffix(&key_cap_group(&tokens));
+        group.add(&row);
+        any = true;
+    }
+    any.then_some(group)
+}
+
 fn build_commands_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::PreferencesPage {
     let page = page_for(PreferencesPageId::Commands);
     let group = adw::PreferencesGroup::new();
@@ -720,6 +744,9 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preferenc
     };
     page.add(&build_agent_group(ctx, dialog, on_chosen));
     page.add(&group);
+    if let Some(keys) = build_command_keys_group(ctx) {
+        page.add(&keys);
+    }
     page.add(&build_keep_awake_group(ctx));
     page.add(&crate::ui::digest::digest_group(ctx, dialog));
     page

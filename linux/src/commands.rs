@@ -34,6 +34,8 @@ pub enum CommandId {
     PasteSeveral,
     CaptureArea,
     GrabText,
+    /// Reads the QR code in an area of the screen and keeps what it holds.
+    ReadQr,
     PickColour,
     KeepAwakeForAgents,
     /// Keeps the computer awake for an hour.
@@ -75,6 +77,7 @@ impl CommandId {
             Self::PasteSeveral => "pasteSeveral",
             Self::CaptureArea => "captureArea",
             Self::GrabText => "grabText",
+            Self::ReadQr => "readQR",
             Self::PickColour => "pickColour",
             Self::KeepAwakeForAgents => "keepAwakeForAgents",
             Self::KeepAwakeUntilCommandEnds => "keepAwakeUntilCommandEnds",
@@ -106,6 +109,7 @@ impl CommandId {
         match self {
             Self::Ask => crate::agent_cli::chosen(settings).is_some(),
             Self::GrabText => crate::capture::text_recognition_available(),
+            Self::ReadQr => crate::capture::qr_reading_available(),
             Self::Dictate | Self::PasteLastDictation => crate::audio::is_available(),
             Self::ReadAloud => crate::read_aloud::is_available(),
             Self::RecordMeeting => crate::audio::is_available(),
@@ -312,6 +316,12 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "Grab text",
         icon_name: "insert-text-symbolic",
         keywords: &["ocr", "text", "screen", "capture", "copy text"],
+    },
+    CommandSpec {
+        id: CommandId::ReadQr,
+        title: "Read QR code",
+        icon_name: "view-barcode-qr-symbolic",
+        keywords: &["qr", "code", "scan", "barcode", "link", "screen", "capture"],
     },
     CommandSpec {
         id: CommandId::PickColour,

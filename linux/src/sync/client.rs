@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::sync::crypto::{
-    AccountKeys, CryptoError, DEVICE_LABEL_MAX_BYTES, DeviceSigningKey, ID_SIZE, KEY_SIZE,
+    AccountKeys, CryptoError, DEVICE_LABEL_MAX_BYTES, DeviceSigningKey, FILE_CHUNK_SIZE, ID_SIZE, KEY_SIZE, TAG_SIZE,
     authority_proof, dpop_proof, normalize_server_address,
 };
 use crate::sync::models::{
@@ -16,9 +16,10 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, redirect::Policy};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use std::collections::HashMap;
 use std::fmt;
+use std::io::SeekFrom;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,11 @@ const CONNECT_TIMEOUT_SECONDS: u64 = 10;
 /// A large file may take a long time on a slow link; the timeout of one transfer is much longer.
 const FILE_TRANSFER_TIMEOUT_SECONDS: u64 = 30 * 60;
 const FILE_BODY_PIECE: usize = 1 << 20;
+const SEALED_CHUNK_BYTES: u64 = (FILE_CHUNK_SIZE + TAG_SIZE) as u64;
+const SEALED_HEADER_BYTES: u64 = 1;
+const UPLOAD_CHUNKS_PER_REQUEST: u64 = 3;
+const UPLOAD_FAILURES_BEFORE_GIVING_UP: u32 = 3;
+const UPLOAD_OFFSET_HEADER: &str = "Yank-Upload-Offset";
 const REFRESH_WINDOW_SECONDS: u64 = 30;
 const MAX_RETRY_AFTER_SECONDS: u64 = 60;
 const MAX_EXPIRES_IN_SECONDS: i64 = 86_400;
@@ -660,10 +666,88 @@ impl SyncClient {
             keys,
             &format!("/v1/files/{file_id_hex}"),
             vec![("Content-Type", "application/octet-stream".to_string())],
-            Some((sealed, length)),
+            Some(FileBody::Range {
+                path: sealed,
+                start: 0,
+                length,
+            }),
         )
         .await
         .map(drop)
+    }
+
+    /// Sends a sealed file. A server that takes resumable uploads gets it in parts of whole sealed chunks and, after
+    /// a failure, is asked how much it holds before the rest goes; an older server gets it in one request.
+    pub async fn upload_file(
+        &self,
+        keys: &AccountKeys,
+        file_id_hex: &str,
+        sealed: SealedSource<'_>,
+        length: u64,
+        resumable: bool,
+    ) -> Result<(), SyncApiError> {
+        if !resumable {
+            return match sealed {
+                SealedSource::Memory(bytes) => self.put_file(keys, file_id_hex, bytes.to_vec()).await,
+                SealedSource::Disk(path) => self.put_file_from(keys, file_id_hex, path, length).await,
+            };
+        }
+        let route = format!("/v1/files/{file_id_hex}/upload");
+        let mut state = self.begin_upload(keys, &route, length).await?;
+        let mut failures = 0;
+        while !state.done {
+            if !is_sealed_boundary(state.offset, length) {
+                return Err(SyncApiError::Decode("the server holds a part of a file that does not fit it".to_string()));
+            }
+            let end = next_upload_end(state.offset, length);
+            match self.send_upload_part(keys, &route, &sealed, state.offset, end - state.offset).await {
+                Ok(next) => {
+                    failures = 0;
+                    state = next;
+                }
+                Err(err) => {
+                    failures += 1;
+                    if failures >= UPLOAD_FAILURES_BEFORE_GIVING_UP {
+                        return Err(err);
+                    }
+                    state = self.begin_upload(keys, &route, length).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn begin_upload(&self, keys: &AccountKeys, route: &str, length: u64) -> Result<UploadState, SyncApiError> {
+        let body = serde_json::to_vec(&serde_json::json!({ "length": length }))
+            .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let response = self
+            .file_request(
+                Method::POST,
+                keys,
+                route,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(FileBody::Bytes(&body)),
+            )
+            .await?;
+        upload_state(response).await
+    }
+
+    async fn send_upload_part(
+        &self,
+        keys: &AccountKeys,
+        route: &str,
+        sealed: &SealedSource<'_>,
+        offset: u64,
+        length: u64,
+    ) -> Result<UploadState, SyncApiError> {
+        let headers = vec![
+            ("Content-Type", "application/octet-stream".to_string()),
+            (UPLOAD_OFFSET_HEADER, offset.to_string()),
+        ];
+        let response = self
+            .file_request(Method::PATCH, keys, route, headers, Some(sealed.part(offset, length)?))
+            .await?;
+        upload_state(response).await
     }
 
     /// A sealed file from byte `from` on, to be read as a stream. The answer is 206 when the server honoured
@@ -1574,7 +1658,7 @@ impl SyncClient {
         keys: &AccountKeys,
         path: &str,
         headers: Vec<(&'static str, String)>,
-        upload: Option<(&Path, u64)>,
+        upload: Option<FileBody<'_>>,
     ) -> Result<reqwest::Response, SyncApiError> {
         let token = self.token_for(keys, None).await?;
         let mut response = self
@@ -1604,7 +1688,7 @@ impl SyncClient {
         path: &str,
         token: &str,
         mut headers: Vec<(&'static str, String)>,
-        upload: Option<(&Path, u64)>,
+        upload: Option<FileBody<'_>>,
     ) -> Result<reqwest::Response, SyncApiError> {
         let proof = self.dpop(method.as_str(), path, Some(token), None).await?;
         headers.push(("Authorization", format!("DPoP {token}")));
@@ -1613,21 +1697,91 @@ impl SyncClient {
             .request_builder(method, path, None, headers)
             .await?
             .timeout(Duration::from_secs(FILE_TRANSFER_TIMEOUT_SECONDS));
-        if let Some((file, length)) = upload {
-            let source = tokio::fs::File::open(file)
-                .await
-                .map_err(|err| SyncApiError::Decode(format!("could not read the file to send: {err}")))?;
-            request = request
-                .header(reqwest::header::CONTENT_LENGTH, length)
-                .body(reqwest::Body::wrap_stream(file_pieces(source)));
+        match upload {
+            Some(FileBody::Bytes(bytes)) => request = request.body(bytes.to_vec()),
+            Some(FileBody::Range { path, start, length }) => {
+                let mut source = tokio::fs::File::open(path)
+                    .await
+                    .map_err(|err| SyncApiError::Decode(format!("could not read the file to send: {err}")))?;
+                source
+                    .seek(SeekFrom::Start(start))
+                    .await
+                    .map_err(|err| SyncApiError::Decode(format!("could not read the file to send: {err}")))?;
+                request = request
+                    .header(reqwest::header::CONTENT_LENGTH, length)
+                    .body(reqwest::Body::wrap_stream(file_pieces(source.take(length))));
+            }
+            None => {}
         }
         Ok(request.send().await?)
     }
 }
 
-/// A file read in pieces for a request body.
+/// Where the sealed bytes of an upload are: in memory, or in a file that is read in pieces.
+#[derive(Clone, Copy)]
+pub enum SealedSource<'a> {
+    Memory(&'a [u8]),
+    Disk(&'a Path),
+}
+
+impl<'a> SealedSource<'a> {
+    fn part(&self, offset: u64, length: u64) -> Result<FileBody<'a>, SyncApiError> {
+        match *self {
+            Self::Memory(bytes) => {
+                let start = usize::try_from(offset).map_err(|_| SyncApiError::Decode("the file is too large".to_string()))?;
+                let end = usize::try_from(offset + length)
+                    .map_err(|_| SyncApiError::Decode("the file is too large".to_string()))?;
+                bytes
+                    .get(start..end)
+                    .map(FileBody::Bytes)
+                    .ok_or_else(|| SyncApiError::Decode("the server holds more of a file than it was sent".to_string()))
+            }
+            Self::Disk(path) => Ok(FileBody::Range {
+                path,
+                start: offset,
+                length,
+            }),
+        }
+    }
+}
+
+/// What a file request sends: bytes held in memory, or a stretch of a file.
+#[derive(Clone, Copy)]
+enum FileBody<'a> {
+    Bytes(&'a [u8]),
+    Range { path: &'a Path, start: u64, length: u64 },
+}
+
+/// How much of a sealed file the server holds, and whether it has taken the whole file.
+#[derive(Debug, Clone, Copy, Deserialize)]
+struct UploadState {
+    offset: u64,
+    done: bool,
+}
+
+async fn upload_state(response: reqwest::Response) -> Result<UploadState, SyncApiError> {
+    let raw = raw_response(response).await?;
+    parse_json(&raw)
+}
+
+/// Whether the server's offset is one an upload can carry on from: the start, or between two sealed chunks. A sealed
+/// file is one version byte and then chunks of the same size, the last one shorter.
+fn is_sealed_boundary(offset: u64, length: u64) -> bool {
+    offset == 0
+        || (offset > SEALED_HEADER_BYTES
+            && offset < length
+            && (offset - SEALED_HEADER_BYTES) % SEALED_CHUNK_BYTES == 0)
+}
+
+/// Where the next part of an upload ends: after a few more whole chunks, or at the end of the file.
+fn next_upload_end(offset: u64, length: u64) -> u64 {
+    let header = if offset == 0 { SEALED_HEADER_BYTES } else { 0 };
+    (offset + header + UPLOAD_CHUNKS_PER_REQUEST * SEALED_CHUNK_BYTES).min(length)
+}
+
+/// A stretch of a file read in pieces for a request body.
 fn file_pieces(
-    source: tokio::fs::File,
+    source: tokio::io::Take<tokio::fs::File>,
 ) -> impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static {
     futures_util::stream::unfold(source, |mut source| async move {
         let mut piece = vec![0u8; FILE_BODY_PIECE];

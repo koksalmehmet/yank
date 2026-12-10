@@ -24,7 +24,6 @@ const CALL_NOTIFICATION: &str = "call";
 const STOP_ACTION: &str = "stop-meeting";
 const RECORD_ACTION: &str = "record-meeting";
 const CALL_CHECK_SECONDS: u32 = 10;
-const NEEDS_MODEL: &str = "Download a speech model in Settings first";
 const NEEDS_RECORDER: &str = "Recording needs parec, from the pulseaudio-utils package";
 const MEETING_DATE_FORMAT: &str = "%-d %b, %H:%M";
 /// What a meeting that was cut short by quitting says when nothing of it was written down.
@@ -163,7 +162,7 @@ impl AppContext {
         let fields = self.storage.borrow().synced_fields();
         let model = speech::model_by_id(fields.speech_model().as_deref());
         if !model.file.is_downloaded() {
-            self.tell(NEEDS_MODEL);
+            self.offer_model_download();
             return;
         }
         let id = Self::new_saved_id();

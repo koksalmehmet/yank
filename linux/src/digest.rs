@@ -6,13 +6,23 @@
 //! computer from what has synced, never from a server.
 
 use crate::sync::notices::{Notice, TYPE_KEEP_AWAKE};
-use crate::sync::saved::{KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
+use crate::sync::saved::{KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, KIND_VOICE, SavedRecord};
+use std::collections::HashSet;
 
 pub const MINUTES_PER_HOUR: i64 = 60;
 const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
-/// Things touched more recently than this are still in mind, so they are not brought back.
-const RESURFACE_AFTER_DAYS: i64 = 3;
+/// A saved item that was never opened comes back this many days after it was saved.
+const RESURFACE_DAYS: [i64; 2] = [1, 7];
 const MAX_RESURFACED: usize = 3;
+/// A saved item is related to what was copied when its title shares this many words with it.
+const SHARED_WORDS_FOR_RELATED: usize = 3;
+/// Shorter words are too common to tell what two texts are about.
+const MIN_WORD_CHARS: usize = 4;
+/// The most of one copied text that is read for words and addresses.
+const MAX_COPIED_CHARS: usize = 4096;
+const WEB_ADDRESS_MARKER: &str = "://";
+const ADDRESS_HOST_END: [char; 5] = ['/', '?', '#', ':', '@'];
+const WWW_PREFIX: &str = "www.";
 const MAX_MEETINGS: usize = 3;
 const MAX_RUNS: usize = 5;
 const FINISHED: &str = "finished";
@@ -21,9 +31,10 @@ const ENDED_STATES: [&str; 3] = [FINISHED, "stalled", "failed"];
 /// A to-do owned by this name, or by no one, is for the person.
 const OWNER_YOU: &str = "you";
 
-/// A note or a page that has been quiet for a while, by the id of its Saved record.
+/// A saved item that comes back, by the id of its Saved record, and whether it comes back for what was copied today.
 pub struct Resurfaced {
     pub id: String,
+    pub related: bool,
 }
 
 /// A meeting with to-dos still open for the person.
@@ -75,19 +86,10 @@ fn count(number: usize, noun: &str) -> String {
     if number == 1 { format!("1 {noun}") } else { format!("{number} {noun}s") }
 }
 
-/// Builds the digest. `saved` and `notices` are the live records; the same day gives the same saved items.
-pub fn build(saved: &[SavedRecord], notices: &[Notice], now_ms: i64) -> Digest {
-    let mut quiet: Vec<&SavedRecord> = saved
-        .iter()
-        .filter(|record| matches!(record.kind.as_str(), KIND_NOTE | KIND_PAGE))
-        .filter(|record| now_ms - record.newest_change_ms() > RESURFACE_AFTER_DAYS * MILLIS_PER_DAY)
-        .collect();
-    quiet.sort_by_key(|record| record.newest_change_ms());
-    let day = usize::try_from(now_ms / MILLIS_PER_DAY).unwrap_or(0);
-    let resurfaced = (0..quiet.len().min(MAX_RESURFACED))
-        .map(|offset| quiet[(day + offset) % quiet.len()])
-        .map(|record| Resurfaced { id: record.id.clone() })
-        .collect();
+/// Builds the digest. `saved` and `notices` are the live records, and `copied_today` the text of what was copied
+/// today; the same day gives the same saved items.
+pub fn build(saved: &[SavedRecord], notices: &[Notice], copied_today: &[String], now_ms: i64) -> Digest {
+    let resurfaced = resurfaced(saved, copied_today, now_ms);
 
     let mut meetings: Vec<&SavedRecord> = saved.iter().filter(|record| record.kind == KIND_MEETING).collect();
     meetings.sort_by_key(|record| std::cmp::Reverse(started_ms(record)));
@@ -127,6 +129,79 @@ pub fn build(saved: &[SavedRecord], notices: &[Notice], now_ms: i64) -> Digest {
     runs.truncate(MAX_RUNS);
 
     Digest { resurfaced, meetings, runs }
+}
+
+/// The saved items to come back to: those never opened or put aside that were saved a day or a week ago, and those
+/// that share a link host or some title words with what was copied today. Related ones come first.
+fn resurfaced(saved: &[SavedRecord], copied_today: &[String], now_ms: i64) -> Vec<Resurfaced> {
+    let copied_hosts: HashSet<String> = copied_today.iter().flat_map(|text| hosts_in(clipped(text))).collect();
+    let copied_words: HashSet<String> = copied_today.iter().flat_map(|text| words_in(clipped(text))).collect();
+    let mut candidates: Vec<(&SavedRecord, bool)> = saved
+        .iter()
+        .filter(|record| can_resurface(record))
+        .filter_map(|record| {
+            let age_days = (now_ms - record.created_at_ms) / MILLIS_PER_DAY;
+            if age_days < RESURFACE_DAYS[0] {
+                return None;
+            }
+            let related = is_related(record, &copied_hosts, &copied_words);
+            (related || RESURFACE_DAYS.contains(&age_days)).then_some((record, related))
+        })
+        .collect();
+    candidates.sort_by_key(|(record, related)| (!*related, record.created_at_ms));
+    candidates
+        .into_iter()
+        .take(MAX_RESURFACED)
+        .map(|(record, related)| Resurfaced { id: record.id.clone(), related })
+        .collect()
+}
+
+/// Whether the item can come back: a note, a page, a saved file or a voice memo that was never opened or put aside.
+fn can_resurface(record: &SavedRecord) -> bool {
+    let kind_comes_back = match record.kind.as_str() {
+        KIND_NOTE | KIND_PAGE | KIND_VOICE => true,
+        KIND_FILE => record.is_kept(),
+        _ => false,
+    };
+    kind_comes_back && record.opened_at_ms().is_none() && record.dismissed_at_ms().is_none()
+}
+
+fn is_related(record: &SavedRecord, copied_hosts: &HashSet<String>, copied_words: &HashSet<String>) -> bool {
+    let same_host = record
+        .address()
+        .and_then(|address| host_of(&address))
+        .is_some_and(|host| copied_hosts.contains(&host));
+    same_host || words_in(&record.name()).intersection(copied_words).count() >= SHARED_WORDS_FOR_RELATED
+}
+
+fn clipped(text: &str) -> &str {
+    let end = text.char_indices().nth(MAX_COPIED_CHARS).map_or(text.len(), |(index, _)| index);
+    &text[..end]
+}
+
+/// The distinct words of a text, in lower case.
+fn words_in(text: &str) -> HashSet<String> {
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|word| word.chars().count() >= MIN_WORD_CHARS)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The hosts of the web addresses in a text.
+fn hosts_in(text: &str) -> Vec<String> {
+    text.split_whitespace().filter_map(host_of).collect()
+}
+
+/// The host of a web address, without a leading "www.".
+fn host_of(address: &str) -> Option<String> {
+    let (scheme, rest) = address.split_once(WEB_ADDRESS_MARKER)?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let end = rest.find(ADDRESS_HOST_END).unwrap_or(rest.len());
+    let host = rest[..end].to_lowercase();
+    let host = host.strip_prefix(WWW_PREFIX).unwrap_or(&host).to_string();
+    (!host.is_empty()).then_some(host)
 }
 
 fn started_ms(record: &SavedRecord) -> i64 {

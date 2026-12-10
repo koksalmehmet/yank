@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::commands::{COMMAND_CATALOGUE, CommandId};
+use crate::config::Settings;
+use crate::window_layout::Placement;
 use ashpd::desktop::background::Background;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures_util::StreamExt;
@@ -11,6 +14,53 @@ use zbus::{Connection, interface};
 pub const SHORTCUT_ID_PANEL: &str = "yank-panel";
 pub const SHORTCUT_ID_SAVE: &str = "yank-save";
 const SAVE_SHORTCUT_TRIGGER: &str = "CTRL+ALT+s";
+const COMMAND_SHORTCUT_PREFIX: &str = "yank-command-";
+
+/// The keys Yank offers its commands, in the same places as on the Mac. The desktop may give another key or none.
+pub const COMMAND_SHORTCUTS: [(CommandId, &str); 19] = [
+    (CommandId::PastePlainText, "CTRL+ALT+SHIFT+v"),
+    (CommandId::PasteLastDictation, "CTRL+ALT+SHIFT+d"),
+    (CommandId::Layout(Placement::LeftHalf), "CTRL+ALT+Left"),
+    (CommandId::Layout(Placement::RightHalf), "CTRL+ALT+Right"),
+    (CommandId::Layout(Placement::TopHalf), "CTRL+ALT+Up"),
+    (CommandId::Layout(Placement::BottomHalf), "CTRL+ALT+Down"),
+    (CommandId::Layout(Placement::TopLeft), "CTRL+ALT+u"),
+    (CommandId::Layout(Placement::TopRight), "CTRL+ALT+i"),
+    (CommandId::Layout(Placement::BottomLeft), "CTRL+ALT+j"),
+    (CommandId::Layout(Placement::BottomRight), "CTRL+ALT+k"),
+    (CommandId::Layout(Placement::LeftThird), "CTRL+ALT+d"),
+    (CommandId::Layout(Placement::CentreThird), "CTRL+ALT+f"),
+    (CommandId::Layout(Placement::RightThird), "CTRL+ALT+g"),
+    (CommandId::Layout(Placement::LeftTwoThirds), "CTRL+ALT+e"),
+    (CommandId::Layout(Placement::RightTwoThirds), "CTRL+ALT+t"),
+    (CommandId::Layout(Placement::Maximise), "CTRL+ALT+Return"),
+    (CommandId::Layout(Placement::Centre), "CTRL+ALT+c"),
+    (CommandId::Layout(Placement::NextDisplay), "CTRL+ALT+n"),
+    (CommandId::RestoreWindow, "CTRL+ALT+BackSpace"),
+];
+
+/// The id the desktop's shortcut list knows a command's key by.
+pub fn command_shortcut_id(command: CommandId) -> String {
+    format!("{COMMAND_SHORTCUT_PREFIX}{}", command.id())
+}
+
+/// The command a shortcut id stands for, when it is the id of one of the command keys.
+pub fn command_for_shortcut(shortcut_id: &str) -> Option<CommandId> {
+    let name = shortcut_id.strip_prefix(COMMAND_SHORTCUT_PREFIX)?;
+    COMMAND_SHORTCUTS
+        .iter()
+        .map(|(command, _)| *command)
+        .find(|command| command.id() == name)
+}
+
+/// The commands with a key that this computer can run, so that a key is not asked for one that is not offered.
+pub fn available_command_shortcuts(settings: &Settings) -> Vec<CommandId> {
+    COMMAND_SHORTCUTS
+        .iter()
+        .map(|(command, _)| *command)
+        .filter(|command| command.is_available(settings))
+        .collect()
+}
 const SNI_WATCHER_BUS: &str = "org.kde.StatusNotifierWatcher";
 const SNI_WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const SNI_WATCHER_IFACE: &str = "org.kde.StatusNotifierWatcher";
@@ -49,6 +99,7 @@ pub enum PortalEvent {
 
 pub async fn init_portals(
     panel_pref: String,
+    commands: Vec<CommandId>,
     autostart: bool,
     show_tray: bool,
     tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
@@ -68,15 +119,16 @@ pub async fn init_portals(
 
     let sc_tx = tx.clone();
     tokio::spawn(async move {
-        run_global_shortcuts(panel_pref, sc_tx).await;
+        run_global_shortcuts(panel_pref, commands, sc_tx).await;
     });
 }
 
 pub async fn bind_global_shortcuts(
     panel_pref: String,
+    commands: Vec<CommandId>,
     tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
 ) {
-    run_global_shortcuts(panel_pref, tx).await;
+    run_global_shortcuts(panel_pref, commands, tx).await;
 }
 
 pub async fn request_background_portal(autostart: bool) -> Result<bool, String> {
@@ -93,6 +145,7 @@ pub async fn request_background_portal(autostart: bool) -> Result<bool, String> 
 
 async fn run_global_shortcuts(
     panel_pref: String,
+    commands: Vec<CommandId>,
     tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
 ) {
     let Ok(proxy) = GlobalShortcuts::new().await else {
@@ -110,10 +163,19 @@ async fn run_global_shortcuts(
     };
 
     let panel_xdg = to_xdg_trigger(&panel_pref);
-    let shortcuts = [
+    let mut shortcuts = vec![
         NewShortcut::new(SHORTCUT_ID_PANEL, "Open Yank").preferred_trigger(Some(panel_xdg.as_str())),
         NewShortcut::new(SHORTCUT_ID_SAVE, "Save to Yank").preferred_trigger(Some(SAVE_SHORTCUT_TRIGGER)),
     ];
+    for (command, trigger) in COMMAND_SHORTCUTS {
+        if !commands.contains(&command) {
+            continue;
+        }
+        let Some(spec) = COMMAND_CATALOGUE.iter().find(|spec| spec.id == command) else {
+            continue;
+        };
+        shortcuts.push(NewShortcut::new(command_shortcut_id(command), spec.title).preferred_trigger(Some(trigger)));
+    }
 
     match proxy
         .bind_shortcuts(&session, &shortcuts, None, Default::default())

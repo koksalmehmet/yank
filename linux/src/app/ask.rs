@@ -1,17 +1,23 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Asking the agent the person chose, and showing its answer as a card.
+//! Asking the agent the person chose, and showing its answer as a card in the panel.
 
 use super::*;
 use crate::agent_cli::{self, AgentCli, AgentLocation};
 use crate::cards::{CARD_INSTRUCTIONS, Card};
+use crate::meeting::{DAY_AND_MONTH, format_local};
+use crate::sync::saved::KIND_MEETING;
 use crate::ui::card_view::card_widget;
+use crate::ui::library::{DetailActions, DetailView, TEXT_MARGIN, VIEW_HEIGHT};
 
-const ASK_DIALOG_WIDTH: i32 = 520;
-const ASK_RESULT_HEIGHT: i32 = 180;
 const ASK_SPACING: i32 = 12;
-const ASK_MARGIN: i32 = 20;
+/// The most characters of past meeting notes that go with a question.
+const MAX_MEETING_CONTEXT_CHARS: usize = 60_000;
+const INCLUDE_MEETINGS_TITLE: &str = "Include my meeting notes";
+const INCLUDE_MEETINGS_SUBTITLE: &str = "Sends the summaries, decisions and to-dos of your meetings with the question";
+const MEETINGS_INTRO: &str = "My meetings, newest first:";
+const NO_TEXT: &str = "none";
 const ASK_EMPTY: &str = "Type a question first";
 const NO_AGENT_CHOSEN: &str = "Choose your agent in Settings first";
 
@@ -19,6 +25,7 @@ const NO_AGENT_CHOSEN: &str = "Choose your agent in Settings first";
 #[derive(Clone)]
 struct AskForm {
     question: adw::EntryRow,
+    meetings: adw::SwitchRow,
     spinner: gtk4::Spinner,
     result: gtk4::Box,
 }
@@ -45,32 +52,58 @@ impl AppContext {
         found
     }
 
-    pub(super) fn open_ask_dialog(&self) {
+    /// Opens the panel on the Ask view.
+    pub(super) fn open_ask(&self) {
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.open_ask();
+        }
+    }
+
+    /// The Ask view of the panel: a question for the agent the person chose, and its answer as a card. `None` when
+    /// no agent is chosen.
+    pub fn ask_view(&self, actions: &DetailActions) -> Option<DetailView> {
         let Some((agent, location)) = agent_cli::chosen(&self.settings.borrow()) else {
             self.tell(NO_AGENT_CHOSEN);
-            return;
+            return None;
         };
-        let dialog = adw::Dialog::builder()
-            .title(format!("Ask {}", agent.title()))
-            .content_width(ASK_DIALOG_WIDTH)
-            .build();
-
-        let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        let header = adw::HeaderBar::new();
+        let widget = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let top = gtk4::Box::new(gtk4::Orientation::Horizontal, ASK_SPACING);
+        top.add_css_class("yank-detail-header");
+        let back = gtk4::Button::from_icon_name("go-previous-symbolic");
+        back.add_css_class("flat");
+        back.set_tooltip_text(Some("Back"));
+        back.update_property(&[gtk4::accessible::Property::Label("Back")]);
+        {
+            let back_action = actions.back.clone();
+            back.connect_clicked(move |_| back_action());
+        }
+        top.append(&back);
+        let title = gtk4::Label::new(Some(&format!("Ask {}", agent.title())));
+        title.add_css_class("yank-detail-title");
+        title.set_hexpand(true);
+        title.set_xalign(0.0);
+        top.append(&title);
         let ask_button = gtk4::Button::with_label("Ask");
         ask_button.add_css_class("suggested-action");
-        header.pack_end(&ask_button);
-        wrapper.append(&header);
+        ask_button.add_css_class("yank-primary-btn");
+        top.append(&ask_button);
+        widget.append(&top);
 
         let form = gtk4::Box::new(gtk4::Orientation::Vertical, ASK_SPACING);
         form.set_margin_top(ASK_SPACING);
-        form.set_margin_bottom(ASK_MARGIN);
-        form.set_margin_start(ASK_MARGIN);
-        form.set_margin_end(ASK_MARGIN);
+        form.set_margin_bottom(TEXT_MARGIN);
+        form.set_margin_start(TEXT_MARGIN);
+        form.set_margin_end(TEXT_MARGIN);
 
         let group = adw::PreferencesGroup::new();
         let question = adw::EntryRow::builder().title("Question").build();
         group.add(&question);
+        let meetings = adw::SwitchRow::builder()
+            .title(INCLUDE_MEETINGS_TITLE)
+            .subtitle(INCLUDE_MEETINGS_SUBTITLE)
+            .visible(!self.meeting_notes_for_agent().is_empty())
+            .build();
+        group.add(&meetings);
         form.append(&group);
 
         let spinner = gtk4::Spinner::new();
@@ -78,14 +111,14 @@ impl AppContext {
         form.append(&spinner);
 
         let result = gtk4::Box::new(gtk4::Orientation::Vertical, ASK_SPACING);
-        let scroller = gtk4::ScrolledWindow::new();
-        scroller.set_min_content_height(ASK_RESULT_HEIGHT);
-        scroller.set_propagate_natural_height(true);
-        scroller.set_child(Some(&result));
+        let scroller = gtk4::ScrolledWindow::builder()
+            .min_content_height(VIEW_HEIGHT)
+            .max_content_height(VIEW_HEIGHT)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .child(&result)
+            .build();
         form.append(&scroller);
-        wrapper.append(&form);
-        dialog.set_child(Some(&wrapper));
-        dialog.set_focus(Some(&question));
+        widget.append(&form);
 
         {
             let button = ask_button.clone();
@@ -94,6 +127,7 @@ impl AppContext {
         let ctx = self.clone();
         let form = AskForm {
             question: question.clone(),
+            meetings: meetings.clone(),
             spinner: spinner.clone(),
             result: result.clone(),
         };
@@ -107,11 +141,50 @@ impl AppContext {
             button.set_sensitive(false);
             form.spinner.set_visible(true);
             form.spinner.start();
-            ctx.ask_agent(agent, location.clone(), text, form.clone(), button.clone());
+            let request = if form.meetings.is_active() {
+                format!("{text}\n\n{MEETINGS_INTRO}\n\n{}", ctx.meeting_notes_for_agent())
+            } else {
+                text
+            };
+            ctx.ask_agent(agent, location.clone(), request, form.clone(), button.clone());
         });
 
-        let parent = self.active_parent_widget();
-        dialog.present(parent.as_ref());
+        Some(DetailView {
+            widget,
+            flush: Rc::new(|| {}),
+            focus: question.upcast(),
+        })
+    }
+
+    /// The summary, decisions and to-dos of the past meetings, newest first, cut to what one request holds. Empty
+    /// when there are no meetings.
+    fn meeting_notes_for_agent(&self) -> String {
+        let mut meetings: Vec<_> = match self.storage.borrow().live_saved() {
+            Ok(records) => records.into_iter().filter(|record| record.kind == KIND_MEETING).collect(),
+            Err(err) => {
+                eprintln!("yank: could not read the meetings to ask about: {err}");
+                return String::new();
+            }
+        };
+        meetings.sort_by_key(|record| std::cmp::Reverse(record.meeting_began_ms()));
+        let mut notes = String::new();
+        for record in &meetings {
+            let decisions = record.decisions();
+            let todos: Vec<String> = record.todos().into_iter().map(|todo| todo.text).collect();
+            let entry = format!(
+                "{} ({})\nSummary: {}\nDecisions: {}\nTo-dos: {}\n\n",
+                record.name(),
+                format_local(record.meeting_began_ms(), DAY_AND_MONTH),
+                Some(record.summary()).filter(|summary| !summary.is_empty()).unwrap_or_else(|| NO_TEXT.to_string()),
+                if decisions.is_empty() { NO_TEXT.to_string() } else { decisions.join("; ") },
+                if todos.is_empty() { NO_TEXT.to_string() } else { todos.join("; ") },
+            );
+            if notes.chars().count() + entry.chars().count() > MAX_MEETING_CONTEXT_CHARS {
+                break;
+            }
+            notes.push_str(&entry);
+        }
+        notes
     }
 
     fn ask_agent(&self, agent: AgentCli, location: AgentLocation, text: String, form: AskForm, button: gtk4::Button) {

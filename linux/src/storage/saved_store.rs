@@ -28,9 +28,9 @@ const COPY_STEM: &str = "copy";
 const TEMPORARY_EXTENSION: &str = "incoming";
 /// Gives each temporary file its own name, so that two copies running at once never write to the same file.
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
-/// A download that broke off is kept this long, so that it can carry on.
-const PARTIAL_DOWNLOAD_EXTENSION: &str = "part";
-const PARTIAL_DOWNLOAD_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// A download or an upload that broke off is kept this long, so that it can carry on.
+const UNFINISHED_TRANSFER_EXTENSIONS: [&str; 3] = ["part", "sealed", "pending"];
+const UNFINISHED_TRANSFER_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS saved (
@@ -254,7 +254,7 @@ impl Storage {
         let mut removed = 0;
         for entry in entries.filter_map(Result::ok) {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if referenced.contains(&name) || is_recent_partial_download(&entry) {
+            if referenced.contains(&name) || is_recent_unfinished_transfer(&entry) {
                 continue;
             }
             match fs::remove_file(entry.path()) {
@@ -286,14 +286,17 @@ impl Storage {
     }
 }
 
-fn is_recent_partial_download(entry: &fs::DirEntry) -> bool {
-    entry.path().extension().is_some_and(|extension| extension == PARTIAL_DOWNLOAD_EXTENSION)
+fn is_recent_unfinished_transfer(entry: &fs::DirEntry) -> bool {
+    entry
+        .path()
+        .extension()
+        .is_some_and(|extension| UNFINISHED_TRANSFER_EXTENSIONS.iter().any(|kept| extension == *kept))
         && entry
             .metadata()
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age < PARTIAL_DOWNLOAD_KEPT)
+            .is_some_and(|age| age < UNFINISHED_TRANSFER_KEPT)
 }
 
 /// A name that stays inside its folder.

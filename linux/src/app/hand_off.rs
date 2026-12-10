@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::agent_cli::{self, AgentCli, AgentLocation};
+use crate::sync::saved::{KIND_NOTE, KIND_PAGE};
 use gtk4::gdk;
 use std::fs;
 use std::io::Write;
@@ -24,6 +25,10 @@ const STALE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_CLIPBOARD_PROMPT_BYTES: usize = 100 * 1024;
 const PROMPT_INTRO: &str = "I copied this on my computer. Read it, then ask me what I want done with it.";
 const NOTHING_TO_HAND_OFF: &str = "Nothing on the clipboard to hand off";
+const CLIPBOARD_HEADING: &str = "Clipboard";
+const CLIP_HEADING: &str = "Clip";
+const SAVED_HEADING: &str = "Saved item";
+const NOTHING_TO_READ_IN_ITEM: &str = "There is no text in that item to hand off";
 const CLIPBOARD_IS_PRIVATE: &str = "The clipboard holds something private, so Yank did not hand it off";
 const NO_AGENTS: &str = "No Claude Code or Codex found on this computer";
 const NO_TERMINAL: &str = "No terminal found to start the agent in";
@@ -65,25 +70,75 @@ const TERMINALS: [Terminal; 9] = [
     Terminal { program: "xterm", prefix: &[], folder: FolderFlag::Inherit, run: &["-e"] },
 ];
 
-/// What was on the clipboard.
+/// What is handed off: what was on the clipboard, or the clip or the Saved item the person picked.
 struct Copied {
     text: Option<String>,
     picture_png: Option<Vec<u8>>,
+    /// The program the text was copied in, when it is known.
+    source: Option<String>,
+    /// What the text is called in the prompt.
+    heading: &'static str,
 }
 
 impl AppContext {
     pub(super) fn hand_off_to_agent(&self) {
         let ctx = self.clone();
         glib::spawn_future_local(async move {
-            if let Err(message) = ctx.run_hand_off().await {
+            let outcome = match ctx.read_copied().await {
+                Ok(copied) => ctx.run_hand_off(copied).await,
+                Err(message) => Err(message),
+            };
+            if let Err(message) = outcome {
                 ctx.tell(&message);
             }
             ctx.hide_panel();
         });
     }
 
-    async fn run_hand_off(&self) -> Result<(), String> {
-        let copied = self.read_copied().await?;
+    /// Hands a clip of the panel to an agent: its text, or its picture.
+    pub fn hand_off_clip(&self, clip: &ClipItem) {
+        let copied = Copied {
+            text: clip.text_content.clone().filter(|text| !text.is_empty()),
+            picture_png: clip.image_bytes.clone(),
+            source: clip.source_app.clone(),
+            heading: CLIP_HEADING,
+        };
+        self.hand_off_item(copied);
+    }
+
+    /// Hands an item of Saved to an agent: a note's text, or a page's text, or its address when it has none.
+    pub fn hand_off_saved(&self, id: &str) {
+        let Some(stored) = self.saved_record(id) else {
+            return;
+        };
+        let text = match stored.record.kind.as_str() {
+            KIND_NOTE => Some(stored.record.text()),
+            KIND_PAGE => self.saved_page_text(id).or_else(|| stored.record.address()),
+            _ => None,
+        };
+        let Some(text) = text.filter(|text| !text.is_empty()) else {
+            self.tell(NOTHING_TO_READ_IN_ITEM);
+            return;
+        };
+        self.hand_off_item(Copied {
+            text: Some(text),
+            picture_png: None,
+            source: None,
+            heading: SAVED_HEADING,
+        });
+    }
+
+    fn hand_off_item(&self, copied: Copied) {
+        let ctx = self.clone();
+        glib::spawn_future_local(async move {
+            if let Err(message) = ctx.run_hand_off(copied).await {
+                ctx.tell(&message);
+            }
+            ctx.hide_panel();
+        });
+    }
+
+    async fn run_hand_off(&self, copied: Copied) -> Result<(), String> {
         if copied.text.is_none() && copied.picture_png.is_none() {
             return Err(NOTHING_TO_HAND_OFF.to_string());
         }
@@ -109,7 +164,7 @@ impl AppContext {
 
     async fn read_copied(&self) -> Result<Copied, String> {
         let Some(display) = gdk::Display::default() else {
-            return Ok(Copied { text: None, picture_png: None });
+            return Ok(Copied { text: None, picture_png: None, source: None, heading: CLIPBOARD_HEADING });
         };
         let clipboard = display.clipboard();
         if crate::clipboard::holds_private_content(&clipboard).await {
@@ -123,7 +178,8 @@ impl AppContext {
             Ok(Some(texture)) => Some(texture.save_to_png_bytes().to_vec()),
             Ok(None) | Err(_) => None,
         };
-        Ok(Copied { text, picture_png })
+        let source = text.as_deref().and_then(|text| self.source_of_latest_clip(text));
+        Ok(Copied { text, picture_png, source, heading: CLIPBOARD_HEADING })
     }
 
     /// Where the agents' commands are: as remembered, or, when nothing is remembered or `refresh` is set, as the
@@ -181,13 +237,13 @@ impl AppContext {
         let directory = hand_off_directory()?;
         let mut prompt = String::from(PROMPT_INTRO);
         if let Some(text) = &copied.text {
-            prompt.push_str("\n\nClipboard:\n\n");
+            prompt.push_str(&format!("\n\n{}:\n\n", copied.heading));
             let shown = &text[..crate::sync::saved::floor_char_boundary(text, MAX_CLIPBOARD_PROMPT_BYTES)];
             prompt.push_str(shown);
             if shown.len() < text.len() {
-                prompt.push_str("\n\n[The clipboard text was too long and is cut here.]");
+                prompt.push_str("\n\n[The text was too long and is cut here.]");
             }
-            if let Some(app) = self.source_of_latest_clip(text) {
+            if let Some(app) = &copied.source {
                 prompt.push_str(&format!("\n\nI copied it in {app}."));
             }
         }

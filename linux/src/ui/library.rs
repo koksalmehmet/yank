@@ -13,8 +13,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-pub(super) const VIEW_HEIGHT: i32 = 340;
-pub(super) const TEXT_MARGIN: i32 = 20;
+pub(crate) const VIEW_HEIGHT: i32 = 340;
+pub(crate) const TEXT_MARGIN: i32 = 20;
 const PARAGRAPH_GAP: i32 = 10;
 const SAVE_DELAY_MS: u64 = 700;
 const GROUP_CHOOSER_WIDTH: i32 = 240;

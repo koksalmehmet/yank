@@ -30,8 +30,13 @@ const RELEASE_TO_INSERT: &str = "Release to insert";
 const RUN_DICTATE_AGAIN: &str = "Run Dictate again to insert";
 const NOTHING_HEARD: &str = "Nothing was heard";
 const TOO_SHORT: &str = "Hold the key while you talk";
-const NO_DICTATION_MODEL: &str = "Download a speech model in Settings first";
+const DOWNLOAD_RESPONSE: &str = "download";
+const CANCEL_RESPONSE: &str = "cancel";
+const DOWNLOADING_MODEL: &str = "Downloading the speech model…";
+const MODEL_READY: &str = "The speech model is ready";
 const NO_DICTATION_YET: &str = "There is no dictation to paste yet";
+/// A dictation pasted from its key waits for the keys to come up before it is typed, so that they do not mix.
+const KEY_RELEASE_TYPE_DELAY_MS: u64 = 350;
 const PASSWORD_FIELD: &str = "Text from your phone was not typed, because the cursor is in a password field";
 const UNCHECKED_FIELD: &str = "Can't check this field. Paste instead.";
 const UNCHECKED_FIELD_NOT_COPIED: &str = "Can't check this field, so the text from your phone was not typed";
@@ -51,6 +56,8 @@ pub(super) struct SpeechState {
     /// The identifiers of the app that had the focus when the key went down.
     focus: Vec<String>,
     last_text: Option<String>,
+    /// The person said no to fetching the speech model, so holding the key stops asking until they run Dictate.
+    declined_download: bool,
     typist: Option<Arc<Typist>>,
     pub(super) meeting: Option<super::meetings::ActiveMeeting>,
 }
@@ -62,9 +69,52 @@ impl AppContext {
         audio::is_available() && model.file.is_downloaded()
     }
 
-    /// The Yank key went down. A tap opens the panel when the key comes up; a hold talks.
+    /// Whether recording works but the speech model is not on this computer yet.
+    fn model_missing(&self) -> bool {
+        let model = speech::model_by_id(self.storage.borrow().synced_fields().speech_model().as_deref());
+        audio::is_available() && !model.file.is_downloaded()
+    }
+
+    /// Asks whether to fetch the speech model, with its size, and fetches it when the person agrees.
+    pub(super) fn offer_model_download(&self) {
+        let model = speech::model_by_id(self.storage.borrow().synced_fields().speech_model().as_deref());
+        let file = model.file;
+        let body = format!(
+            "{} is {}. It is fetched once, then speech is turned into text on this computer.",
+            model.title,
+            speech::size_label(file.bytes)
+        );
+        let dialog = adw::AlertDialog::new(Some("Download the speech model?"), Some(&body));
+        dialog.add_response(CANCEL_RESPONSE, "Not now");
+        dialog.add_response(DOWNLOAD_RESPONSE, "Download");
+        dialog.set_response_appearance(DOWNLOAD_RESPONSE, adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some(DOWNLOAD_RESPONSE));
+        dialog.set_close_response(CANCEL_RESPONSE);
+        let parent = self.active_parent_widget();
+        let ctx = self.clone();
+        glib::spawn_future_local(async move {
+            let response = dialog.choose_future(parent.as_ref()).await;
+            if response.as_str() != DOWNLOAD_RESPONSE {
+                ctx.speech.borrow_mut().declined_download = true;
+                return;
+            }
+            ctx.tell(DOWNLOADING_MODEL);
+            let done = ctx.clone();
+            ctx.download_speech_file(file, Arc::new(AtomicU64::new(0)), move |result| match result {
+                Ok(()) => {
+                    done.speech.borrow_mut().declined_download = false;
+                    done.tell(MODEL_READY);
+                }
+                Err(message) => done.tell(&message),
+            });
+        });
+    }
+
+    /// The Yank key went down. A tap opens the panel when the key comes up; a hold talks, or offers the speech
+    /// model when it is not here yet.
     pub fn panel_key_pressed(&self) {
-        if !self.dictation_ready() {
+        let offer_wanted = self.model_missing() && !self.speech.borrow().declined_download;
+        if !self.dictation_ready() && !offer_wanted {
             self.toggle_panel();
             return;
         }
@@ -84,8 +134,14 @@ impl AppContext {
                 let state = ctx.speech.borrow();
                 state.pressed && state.generation == seen
             };
-            if held {
+            if !held {
+                return;
+            }
+            if ctx.dictation_ready() {
                 ctx.start_dictation(seen);
+            } else {
+                ctx.speech.borrow_mut().started = true;
+                ctx.offer_model_download();
             }
         });
     }
@@ -114,7 +170,7 @@ impl AppContext {
             return;
         }
         if !self.dictation_ready() {
-            self.tell(NO_DICTATION_MODEL);
+            self.offer_model_download();
             return;
         }
         let generation = {
@@ -248,10 +304,16 @@ impl AppContext {
     /// Types the last dictation again.
     pub fn paste_last_dictation(&self) {
         let last = self.speech.borrow().last_text.clone();
-        match last {
-            Some(text) => self.type_text(text),
-            None => self.tell(NO_DICTATION_YET),
+        let Some(text) = last else {
+            self.tell(NO_DICTATION_YET);
+            return;
+        };
+        if self.active_parent_widget().is_some() {
+            self.type_text(text);
+            return;
         }
+        let ctx = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(KEY_RELEASE_TYPE_DELAY_MS), move || ctx.type_text(text));
     }
 
     /// Types text where the cursor is. When this desktop will not let Yank type, the text is copied instead.
