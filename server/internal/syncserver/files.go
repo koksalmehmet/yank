@@ -168,13 +168,20 @@ func (s *Server) publishUpload(a *account, f *os.File, id string, size int64) (i
 	if found {
 		return http.StatusOK, nil
 	}
-	if size > s.cfg.AccountQuotaBytes-a.used {
+	used := a.used
+	if upload := a.uploads[id]; upload != nil {
+		used -= upload.length
+	}
+	if size > s.cfg.AccountQuotaBytes-used {
 		return 0, errQuota
 	}
 	if err := publishTemp(f, path); err != nil {
 		a.failed = true
 		a.notify()
 		return 0, err
+	}
+	if err := a.removeUpload(id); err != nil {
+		return 0, a.uploadStorageFailed(err)
 	}
 	a.used += size
 	return http.StatusCreated, nil

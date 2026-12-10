@@ -21,8 +21,8 @@ import (
 
 const (
 	maintenanceInterval = time.Minute
-	corsAllowMethods    = "GET, POST, PUT, DELETE, OPTIONS"
-	corsAllowHeaders    = "Authorization, Content-Type, DPoP, If-Match, If-None-Match, Range, Yank-Epoch, Yank-OIDC, Yank-Salt"
+	corsAllowMethods    = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+	corsAllowHeaders    = "Authorization, Content-Type, DPoP, If-Match, If-None-Match, Range, Yank-Epoch, Yank-OIDC, Yank-Salt, Yank-Upload-Offset"
 	corsExposeHeaders   = "DPoP-Nonce, Retry-After, WWW-Authenticate"
 	corsMaxAge          = "600"
 )
@@ -300,6 +300,17 @@ func matchRoute(r *http.Request) route {
 		}
 	}
 	if id, found := strings.CutPrefix(r.URL.Path, "/v1/files/"); found {
+		if fileID, upload := strings.CutSuffix(id, "/upload"); upload && fileID != "" && !strings.Contains(fileID, "/") {
+			switch r.Method {
+			case http.MethodPost:
+				return route{name: "start-file-upload", key: recordKey{ID: fileID}}
+			case http.MethodPatch:
+				return route{name: "append-file-upload", key: recordKey{ID: fileID}}
+			case http.MethodDelete:
+				return route{name: "cancel-file-upload", key: recordKey{ID: fileID}}
+			}
+			return route{name: "unknown"}
+		}
 		switch r.Method {
 		case http.MethodGet:
 			return route{name: "get-file", key: recordKey{ID: id}}
@@ -417,7 +428,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		respond(w, http.StatusOK, infoResponse{
 			Versions: []int{1}, MaxRecordBytes: s.cfg.MaxRecordBytes, MaxFileBytes: s.cfg.MaxFileBytes,
 			MaxWaitSeconds: s.cfg.MaxWaitSeconds, Push: s.cfg.RelayURL != "", OIDC: oidcInfo,
-			Web: s.webClient, Features: serverFeatures,
+			Web: s.webClient, Features: serverFeatures, ResumableUpload: true,
 		})
 		return
 	case "oidc-challenge":
@@ -496,6 +507,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		s.putFile(w, r, a, route.key.ID)
 	case "delete-file":
 		s.deleteFile(w, r, a, route.key.ID)
+	case "start-file-upload":
+		s.startFileUpload(w, r, a, route.key.ID)
+	case "append-file-upload":
+		s.appendFileUpload(w, r, a, route.key.ID)
+	case "cancel-file-upload":
+		s.cancelFileUpload(w, a, route.key.ID)
 	case "push":
 		s.push(w, r)
 	case "get-inbox-key":
@@ -604,14 +621,15 @@ func (s *Server) allowedOrigin(r *http.Request) (webOriginPolicy, bool) {
 }
 
 type infoResponse struct {
-	Versions       []int             `json:"versions"`
-	MaxRecordBytes int64             `json:"maxRecordBytes"`
-	MaxFileBytes   int64             `json:"maxFileBytes"`
-	MaxWaitSeconds int               `json:"maxWaitSeconds"`
-	Push           bool              `json:"push"`
-	OIDC           *oidcInfoResponse `json:"oidc,omitempty"`
-	Web            string            `json:"web,omitempty"`
-	Features       []string          `json:"features"`
+	Versions        []int             `json:"versions"`
+	MaxRecordBytes  int64             `json:"maxRecordBytes"`
+	MaxFileBytes    int64             `json:"maxFileBytes"`
+	MaxWaitSeconds  int               `json:"maxWaitSeconds"`
+	Push            bool              `json:"push"`
+	OIDC            *oidcInfoResponse `json:"oidc,omitempty"`
+	Web             string            `json:"web,omitempty"`
+	Features        []string          `json:"features"`
+	ResumableUpload bool              `json:"resumableUpload"`
 }
 
 func respond[T interface{}](w http.ResponseWriter, status int, value T) {

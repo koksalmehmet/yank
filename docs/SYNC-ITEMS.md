@@ -89,6 +89,8 @@ or use null. These collections have no named files.
 | `text` | String | Omitted | `text.changedAt` |
 | `address` | Omitted | String, may contain `{query}` | `address.changedAt` |
 | `deleted` | Boolean | Boolean | `deleted.changedAt` |
+| `openedAt` | Optional integer | Optional integer | `openedAt.changedAt` |
+| `dismissedAt` | Optional integer | Optional integer | `dismissedAt.changedAt` |
 
 The deletion field chooses a generation. Delete wins an equal-clock tie with a live copy.
 Merge the other fields separately only within the same generation. Equal clocks use the larger
@@ -154,8 +156,8 @@ retention, so nothing is resized. "Let my phones type here" does not sync: each 
 
 ## Saved items
 
-The `saved` collection holds the Saved items that are not plain text or links: notes, pages, meetings and
-files. Text and link items stay in `snippets` and `quicklinks`. A record's ID is a random UUID in the
+The `saved` collection holds notes, pages, meetings, files and voice memos. Text and link items stay
+in `snippets` and `quicklinks`. A record's ID is a random UUID in the
 representation above. Old clients ignore a collection they do not know.
 
 The item is `{"saved":{…}}` for a live item, where every field object has `value` and integer `changedAt` as
@@ -165,17 +167,30 @@ with a live copy, and a deleted record keeps its clocks with empty values; a del
 
 | Key | JSON type | Change time |
 | --- | --- | --- |
-| `kind` | String, `note`, `page`, `meeting` or `file`. Never changes. A reader that does not know a kind keeps the record untouched and shows nothing | None |
+| `kind` | String, `note`, `page`, `meeting`, `file` or `voice`. Never changes. A reader that does not know a kind keeps the record untouched and shows nothing | None |
 | `createdAt` | Integer | Creation time, oldest wins |
 | `name` | Field, String | `name.changedAt` |
 | `keyword` | Field, optional String | `keyword.changedAt` |
 | `group` | Field, optional String | `group.changedAt` |
 | `deleted` | Field, Boolean | `deleted.changedAt` |
+| `openedAt` | Optional field, Integer | `openedAt.changedAt` |
+| `dismissedAt` | Optional field, Integer | `dismissedAt.changedAt` |
 | `deviceOrigin` | Optional string, installation identifier of the device that made it | None |
 | `deviceName` | Optional string of at most 64 UTF-8 bytes | None |
 
 A note, page or meeting keeps its name, keyword and group exactly as a snippet does, and the same keyword rules
 apply across all three collections.
+
+### Resurfacing
+
+`openedAt` and `dismissedAt` record when the person opened or dismissed the item. The values are
+timestamps in milliseconds as above. An absent field has no opinion. Clients merge these fields
+independently and preserve them on writes from older clients. An opened or dismissed item stops
+resurfacing on all devices.
+
+Each device chooses up to three items for its daily card. An unopened, undismissed item is due one
+day and one week after it was saved. It can also return as related when it shares a link host or at
+least three title words with something copied that day. Clients make those decisions locally.
 
 ### Note
 
@@ -245,6 +260,23 @@ not a clip type, because older Windows builds reject unknown clip types.
 `origin` `shelf`. Another record with the same `sha256` is the same file: a save of a file that already has a
 live record changes nothing. A device that cannot hold the file (iCloud-only, or a full account) keeps the
 record and shows it as not downloaded.
+
+### Voice memo
+
+| Key | JSON type | Change time |
+| --- | --- | --- |
+| `durationMs` | Nonnegative integer, the recording duration in milliseconds | None |
+| `mime` | String, the audio MIME type as recorded, such as `audio/mp4` or `audio/webm` | None |
+| `transcript` | Optional field, String | `transcript.changedAt` |
+
+| File name in `files` | Present when | Unsealed bytes | Maximum |
+| --- | --- | --- | --- |
+| `content` | Live voice memo | The audio as recorded | The server's `maxFileBytes`, measured after sealing |
+
+The recording uses AAC in MP4 where the device has an encoder. The web uses the browser's recording
+format. A device with a speech model installed can write the transcript on the device. Clients show
+voice memos in Saved, search their transcripts, play supported audio and allow deletion. Offer download
+when the device cannot play the stored MIME type.
 
 ## Notices
 

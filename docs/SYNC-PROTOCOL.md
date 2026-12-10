@@ -512,15 +512,36 @@ Images and long texts are stored as files beside their record.
   has accepted its own write of that record which no longer names the file. It never deletes a
   file on the strength of an older copy of a record.
 
-**Large files.** Saved files, page text, meeting transcripts and file clips use the same sealing and
-the same route as images. The chunk size stays 1 MiB, because it is part of every file already stored.
-A client streams the source in pieces of 4 MiB, seals each piece as four chunks and keeps the hash
-running, so it never holds a whole file in memory. It uploads with one `PUT /v1/files/{id}`: there is no
-resumable upload, and a failed upload starts again. A download resumes with `Range`. A file is at most
-`maxFileBytes` from `/v1/info` (256 MiB unless the operator set another). A write that would take the
-account over its quota answers 413 `quota-exceeded`, which the client shows as a full account, not as a
-failed file. Devices that sync only through iCloud keep large files on the device where they were saved
-and say so.
+**Large files.** Saved files, voice recordings, page text, meeting transcripts and file clips use the
+same sealing as images. A client streams and hashes the source while sealing the 1 MiB chunks.
+It uses `/v1/files/{id}/upload` for every file when `/v1/info` advertises `"resumableUpload": true`.
+Otherwise it uploads the same bytes in a single `PUT /v1/files/{id}`. A download resumes with `Range`.
+
+- `POST /v1/files/{id}/upload` with `{"length": L}` starts or resumes the upload. `L` is the total
+  stored length in bytes, including the version byte and every sealed chunk, as for `PUT`. The answer
+  is 200 `{"offset": n, "done": false}` with the number of bytes already stored. A completed file
+  of that length answers 200 `{"offset": L, "done": true}`. An existing upload or file of another
+  length answers 409 `conflict`.
+- `PATCH /v1/files/{id}/upload` sends `Yank-Upload-Offset: n` and a `Content-Length` that matches the
+  body. Send at most 4 MiB, with the version byte at offset zero and whole sealed chunks after it.
+  Each full sealed chunk is 1,048,592 bytes. The final chunk may be shorter. The server discards a
+  short body and keeps the previous offset. A wrong offset answers 409 `{"offset": current}`.
+  The answer is 200 `{"offset": new, "done": false}` until the last byte. On completion the server
+  publishes the file atomically and answers 201 `{"offset": L, "done": true}`.
+- `DELETE /v1/files/{id}/upload` drops a pending upload and answers 204. The server also drops an
+  upload after 24 hours without a successful start, resume or append. `GET /v1/files/{id}` can read
+  the file once it is complete.
+
+After a failure, ask with `POST` for the current offset. Divide that offset by 1,048,592 and round
+down to find the next chunk number for an unfinished upload. Re-seal from that chunk's plaintext
+position with the original file id and key. Keep the pending id and key with the item across app
+restarts.
+
+`L` above `maxFileBytes` from `/v1/info` (256 MiB by default) answers 413 `file-too-large`. The full
+declared length of a pending upload counts toward the account quota until the upload is completed,
+cancelled or removed. A write that would exceed the quota answers 413 `quota-exceeded`. The client
+shows that the account is full. Devices that sync only through iCloud keep large files on the device
+where they were saved and say so.
 
 ## 7. Talking to the server
 
@@ -542,7 +563,7 @@ content, since the server is not trusted with any.
 
 | Request | Purpose |
 |---|---|
-| `GET /v1/info` | protocol versions and size limits; no credential |
+| `GET /v1/info` | protocol versions, size limits and resumable upload support. No credential required |
 | `POST /v1/oauth/challenge` | ask for a sign-in challenge (section 13); a DPoP proof and a server nonce; no token |
 | `POST /v1/oauth/token` | exchange an authority proof or a refresh token for an access token (section 13); a DPoP proof and a server nonce |
 | `POST /v1/accounts` | create an account; the operator's enrolment token or a valid invite; a DPoP proof and a server nonce |
@@ -550,7 +571,10 @@ content, since the server is not trusted with any.
 | `GET /v1/changes?after=N&wait=S` | records after a bookmark, and how many inbox items are waiting; waits up to S seconds when there is nothing new; access token of scope `session` or `account` |
 | `GET /v1/records` | every record id with its position, for the weekly check; access token of scope `session` or `account` |
 | `PUT /v1/records/{collection}/{id}` | conditional write; access token of scope `session` or `account` |
-| `PUT /v1/files/{id}`, `GET /v1/files/{id}` | upload and download an encrypted file; access token of scope `session` or `account` |
+| `POST /v1/files/{id}/upload` | start or resume an encrypted file upload (section 6) with an access token of scope `session` or `account` |
+| `PATCH /v1/files/{id}/upload` | append sealed chunks at the requested offset (section 6) with an access token of scope `session` or `account` |
+| `DELETE /v1/files/{id}/upload` | cancel a pending upload with an access token of scope `session` or `account` |
+| `PUT /v1/files/{id}`, `GET /v1/files/{id}`, `DELETE /v1/files/{id}` | upload an entire encrypted file, download a completed file or delete one with an access token of scope `session` or `account` |
 | `POST /v1/push` | ask the relay, through the server, to notify one device (section 8); access token of scope `account` |
 | `PUT /v1/inbox/key` | register the account's inbox key record (section 10); access token of scope `account` |
 | `GET /v1/inbox/key` | read the account's registered inbox key record; access token of scope `session` or `account` |
@@ -973,7 +997,8 @@ apps, inbox and the share-link API keep working. When allowed origins are config
 server answers CORS (`Access-Control-Allow-Origin` set to the exact matched origin, with
 credentials off, so tokens travel only in headers) exclusively for origins in that list and
 refuses requests from any other `Origin` with 403 `forbidden`, except account creation and inbox posts from a browser extension (`chrome-extension://` or `moz-extension://` origin), which carry their own credentials. An inbox post from any other `Origin` answers 403. A browser is allowed to send
-`Authorization`, `DPoP` and `Yank-OIDC`. On success and on error, a CORS answer exposes
+`Authorization`, `DPoP` and `Yank-OIDC`. It can send `Yank-Upload-Offset` on a `PATCH` to resume a
+file upload. On success and on error, a CORS answer exposes
 `DPoP-Nonce` and `WWW-Authenticate` through `Access-Control-Expose-Headers`.
 
 On the authority grant, on refresh, and on a request that carries an access token, `kind` is
@@ -1409,7 +1434,8 @@ require a server nonce. Begin and finish carry no access token yet. Binary value
 unpadded base64url. Ids
 in paths are 32 lowercase hex characters, except a library rotation id, which is 64 lowercase hex
 characters (the 32 raw bytes of `R`). A collection is 1 to 32 characters from `a-z` and `-`.
-An error is a JSON object `{"error": "<code>"}` with a matching status.
+Errors use a JSON object `{"error": "<code>"}` with a matching status, except where the table gives
+another response body.
 
 | Status and code | Meaning |
 |---|---|
@@ -1424,19 +1450,22 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 409 `devices-mismatch` | `POST /v1/account/rotate` does not name every approved device exactly once |
 | 409 `current-device` | `POST /v1/account/rotate` names the device that asked as the one to remove |
 | 403 `forbidden` | missing or wrong enrolment token, a scope or browser grant the route does not allow |
-| 404 `not-found` | no such record, file, inbox item or share, or no inbox key when an item arrives |
+| 404 `not-found` | no such record, file, upload, inbox item or share, or no inbox key when an item arrives |
 | 409 `exists` | the account, a file with other bytes, or a share id held by another account, already exists. |
+| 409 `conflict` | a file upload already has a different total length |
+| 409 with `{"offset": current}` | a file upload `PATCH` uses a stale offset or the file is already complete |
 | 409 `inbox-key-changed` | an inbox post whose keys are not the registered inbox key record |
 | 409 `inbox-key-downgrade` | a registration of the same X25519 key that drops an X-Wing key the account already registered. The stored record is unchanged |
 | 409 `rekey-required` | a library snippet write or new invite while the library waits for its owner to rotate the key, or an accept whose invite row still exists |
 | 409 `rotation` | a library rotation whose parent already has a committed rotation with a different id |
 | 412 `conflict` | the record is not at the position the write named; the answer carries the current record |
-| 413 `too-large` | over a size limit from `/v1/info`, or an inbox item that will not fit |
+| 413 `too-large` | over a size limit from `/v1/info`, an upload `PATCH` over 4 MiB, or an inbox item that will not fit |
+| 413 `file-too-large` | a resumable upload's declared length exceeds `maxFileBytes` |
 | 413 `quota-exceeded` | the write would take the account over its storage quota (`accountQuotaBytes`, 10 GiB unless the operator set another). Nothing was stored. Deleting items or files frees space |
 | 429 `slow-down` | rate limit, or a full inbox, token list, grant list or share list; `Retry-After` says how long |
 
 **Info.** No credential. `GET /v1/info` returns `{"versions":[1], "maxRecordBytes":N, "maxFileBytes":N,
-"maxWaitSeconds":N, "push":true|false, "oidc":{"issuer","clientId"}?, "web":"https://…"?,
+"maxWaitSeconds":N, "push":true|false, "resumableUpload":true, "oidc":{"issuer","clientId"}?, "web":"https://…"?,
 "features":["pairing-2","devices","enrol-invites","key-rotation","notice-push"]}`. It does not say whether anyone supports ML-KEM.
 
 **Sign-in.** `POST /v1/oauth/challenge` and `POST /v1/oauth/token` are
@@ -1491,8 +1520,12 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   "next":C,"more":bool}` for the weekly check, ordered by collection and id.
 
 **Files.** Uploading, downloading and deleting take an access token of scope `session` or `account`.
-- `PUT /v1/files/{id}` stores the sealed chunks, one after another, as the body. Answers 201.
-  Sending the same bytes again answers 200; other bytes answer 409.
+- `POST /v1/files/{id}/upload` starts or resumes a file upload and returns the stored offset (section 6).
+- `PATCH /v1/files/{id}/upload` appends complete sealed chunks at `Yank-Upload-Offset`. The final
+  patch commits the file. `DELETE /v1/files/{id}/upload` cancels a pending upload.
+- `PUT /v1/files/{id}` stores a sealed file as one body, starting with its version byte. Answers 201.
+  A successful whole-file upload replaces any pending upload of that id. Sending the same bytes
+  again answers 200. Other bytes answer 409.
 - `GET /v1/files/{id}` returns them and honours `Range`. `DELETE /v1/files/{id}` removes one.
 
 **Pairing.** No credential. The pairing id is 32 hex characters.
