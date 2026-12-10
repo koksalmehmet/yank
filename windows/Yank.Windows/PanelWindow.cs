@@ -41,6 +41,7 @@ internal sealed class PanelWindow
     private readonly TextBox _sheetGroup = new();
     private readonly TextBlock _sheetTitle = Widgets.Text("Rename", TypeScale.Body, strong: true);
     private readonly PanelReader _reader;
+    private readonly PanelPage _page;
     private readonly TextBlock _sheetHelp;
     private readonly TextBlock _sheetError;
     private readonly Border _preview;
@@ -131,8 +132,10 @@ internal sealed class PanelWindow
         _previewText.VerticalAlignment = VerticalAlignment.Top;
         _preview = BuildPreview();
         _preview.Visibility = Visibility.Collapsed;
-        _reader = new PanelReader(content => _host.SummariseSaved(content.Id), _host.OpenAddress, _host.ToggleReadAloud, CloseReader, _host.SuggestGroup, CopyNotes);
+        _reader = new PanelReader(content => _host.SummariseSaved(content.Id), _host.OpenAddress, _host.ToggleReadAloud, CloseReader, id => _host.SuggestGroup(id), CopyNotes, () => _host.AgentChoices().Where(tool => tool != _host.ChosenAgent).ToArray(), (id, tool) => _host.SummariseSaved(id, tool));
         fieldLayer.Children.Add(_reader.Header);
+        _page = new PanelPage(ClosePage);
+        fieldLayer.Children.Add(_page.Header);
         _host.ReadingChanged += () => _reader.SetReading(_reader.Content is { } shown && _host.IsReadingAloud(shown.Id));
         _host.ReadRequested += entry =>
         {
@@ -169,6 +172,7 @@ internal sealed class PanelWindow
         body.Children.Add(_emptyText);
         body.Children.Add(_preview);
         body.Children.Add(_reader.Element);
+        body.Children.Add(_page.Element);
         body.Children.Add(_sheet);
         body.Children.Add(_actions.Popup);
 
@@ -231,6 +235,7 @@ internal sealed class PanelWindow
         CloseSheet();
         ClosePreview();
         CloseReader();
+        _page.Close(explicitly: false);
         _query.Text = "";
         _actions.Hide();
         UpdateBanner();
@@ -261,6 +266,7 @@ internal sealed class PanelWindow
         }
 
         _open = false;
+        _page.Close(explicitly: false);
         _saving = null;
         _results.Clear();
         _actions.Hide();
@@ -270,7 +276,7 @@ internal sealed class PanelWindow
 
     public void Refresh()
     {
-        if (!_open || _sheet.Visibility == Visibility.Visible || _reader.IsOpen)
+        if (!_open || _sheet.Visibility == Visibility.Visible || _reader.IsOpen || _page.IsOpen)
         {
             return;
         }
@@ -314,7 +320,7 @@ internal sealed class PanelWindow
 
     private void Fit()
     {
-        if (_sheet.Visibility == Visibility.Visible || _reader.IsOpen)
+        if (_sheet.Visibility == Visibility.Visible || _reader.IsOpen || _page.IsOpen)
         {
             return;
         }
@@ -354,6 +360,17 @@ internal sealed class PanelWindow
             else
             {
                 _reader.Scroll(key);
+            }
+
+            return;
+        }
+
+        if (_page.IsOpen)
+        {
+            args.Handled = true;
+            if (key == VirtualKey.Escape)
+            {
+                ClosePage();
             }
 
             return;
@@ -527,6 +544,41 @@ internal sealed class PanelWindow
 
         _resultsScroll.Visibility = _results.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         Fit();
+        _query.Focus(FocusState.Programmatic);
+    }
+
+    public void ShowPage(PanelPageContent content)
+    {
+        if (!_open)
+        {
+            Show();
+        }
+
+        CloseSheet();
+        ClosePreview();
+        CloseReader();
+        _actions.Hide();
+        _resultsScroll.Visibility = Visibility.Collapsed;
+        _page.Open(content);
+        _height.MoveTo(Metrics.MaxPanelHeight);
+    }
+
+    public void EndPage(UIElement body)
+    {
+        if (_page.Shows(body))
+        {
+            ClosePage();
+        }
+    }
+
+    private void ClosePage()
+    {
+        if (!_page.Close(explicitly: true))
+        {
+            return;
+        }
+
+        ShowResults(scrollToSelection: false);
         _query.Focus(FocusState.Programmatic);
     }
 

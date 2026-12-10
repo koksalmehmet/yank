@@ -53,7 +53,7 @@ internal sealed partial class Host
     /// <summary>A page or a meeting was asked to be read. The panel shows it in its reader.</summary>
     public event Action<Entry>? ReadRequested;
 
-    private NoteWindow? _note;
+    private NoteView? _note;
 
     public SavedLibrary SavedItems => _savedItems ??= new SavedLibrary(Database, DeviceNames.Normalize(null));
 
@@ -87,9 +87,11 @@ internal sealed partial class Host
 
     public void NewNote()
     {
-        HidePanels();
-        (_note ??= new NoteWindow(this)).Show(null, "", NewNoteTitle);
+        OpenNote(null, "", NewNoteTitle);
     }
+
+    private void OpenNote(string? id, string text, string title) =>
+        ShowPage((_note ??= new NoteView(this)).Open(id, text, title));
 
     /// <summary>Saves the text of a note, making the note when it has no id yet.</summary>
     public SavedRecord? SaveNote(string? id, string text)
@@ -374,8 +376,7 @@ internal sealed partial class Host
                 ToggleVoice(record);
                 break;
             case SavedRecord.KindNote:
-                HidePanels();
-                (_note ??= new NoteWindow(this)).Show(record.Id, record.NoteText, record.DisplayName);
+                OpenNote(record.Id, record.NoteText, record.DisplayName);
                 break;
             case SavedRecord.KindPage when IsWebAddress(record.Address):
                 Open(record.Address!);
@@ -592,17 +593,26 @@ internal sealed partial class Host
                 break;
         }
 
-        if (CanAskAgent)
+        var choices = AgentChoices();
+        foreach (var agent in choices)
         {
+            var choice = agent;
+            var named = choice == ChosenAgent && choices.Count == 1 ? "" : " with " + choice.Title;
             if (record.Kind is SavedRecord.KindNote or SavedRecord.KindPage or SavedRecord.KindMeeting or SavedRecord.KindVoice)
             {
-                actions.Add(new RowAction { Title = "Summarise", Run = () => SummariseSaved(record.Id) });
+                actions.Add(new RowAction { Title = "Summarise" + named, Run = () => SummariseSaved(record.Id, choice) });
             }
 
             if (record.Kind != SavedRecord.KindMeeting)
             {
-                actions.Add(new RowAction { Title = "Suggest a group", Run = () => SuggestGroup(record.Id) });
+                actions.Add(new RowAction { Title = "Suggest a group" + named, Run = () => SuggestGroup(record.Id, choice) });
             }
+        }
+
+        foreach (var agent in HandOffAgents)
+        {
+            var target = agent;
+            actions.Add(new RowAction { Title = "Send to " + target.Title, Run = () => HandOffSaved(record.Id, target) });
         }
 
         actions.Add(new RowAction { Title = "Rename…", Run = rename });

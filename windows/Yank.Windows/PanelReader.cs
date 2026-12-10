@@ -112,7 +112,6 @@ internal sealed class PanelReader
     private const string StopLabel = "Stop reading";
     private const string ShowTranscriptLabel = "Show transcript";
     private const string ShowNotesLabel = "Show notes";
-    private const string BackGlyph = "\uE76B";
     private const string PlayGlyph = "\uE768";
     private const string StopGlyph = "\uE71A";
     private const string MoreGlyph = "\uE712";
@@ -141,6 +140,10 @@ internal sealed class PanelReader
     private readonly Button _more = new();
     private readonly MenuFlyoutItem _openOriginal = new() { Text = "Open original" };
     private readonly MenuFlyoutItem _suggestGroup = new() { Text = "Suggest a group" };
+    private readonly MenuFlyout _moreMenu = new();
+    private readonly List<MenuFlyoutItem> _providerItems = [];
+    private readonly Func<IReadOnlyList<AgentTool>> _otherAgents;
+    private readonly Action<string, AgentTool> _summariseWith;
     private ReaderContent? _content;
     private int[] _sentenceCounts = [];
     private int _startParagraph;
@@ -150,8 +153,10 @@ internal sealed class PanelReader
     private bool _pdfRendering;
     private int _pdfRun;
 
-    public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress, Action<ReaderContent> readAloud, Action back, Action<string> suggestGroup, Action<string> copy)
+    public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress, Action<ReaderContent> readAloud, Action back, Action<string> suggestGroup, Action<string> copy, Func<IReadOnlyList<AgentTool>> otherAgents, Action<string, AgentTool> summariseWith)
     {
+        _otherAgents = otherAgents;
+        _summariseWith = summariseWith;
         _title.Foreground = Theme.OnGround;
         _trailing.Foreground = Theme.OnGroundMuted;
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -216,7 +221,9 @@ internal sealed class PanelReader
         _more.Height = Metrics.ButtonHeight;
         Widgets.Flatten(_more, Theme.Card);
         _more.Padding = new Thickness(Space.Md, 0, Space.Md, 0);
-        _more.Flyout = new MenuFlyout { Items = { _suggestGroup, _openOriginal } };
+        _moreMenu.Items.Add(_suggestGroup);
+        _moreMenu.Items.Add(_openOriginal);
+        _more.Flyout = _moreMenu;
         AutomationProperties.SetName(_more, "More");
 
         _actions.Children.Add(_transcript);
@@ -232,33 +239,8 @@ internal sealed class PanelReader
         Grid.SetColumn(_actions, 1);
         footer.Children.Add(_actions);
 
-        var backButton = new Button
-        {
-            Content = new TextBlock { Text = BackGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Body, Foreground = Theme.OnGround },
-            Background = Theme.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(Space.Xs, Space.Xs, Space.Md, Space.Xs),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        Widgets.Flatten(backButton, Theme.Transparent, Theme.Wash);
-        AutomationProperties.SetName(backButton, "Back");
-        backButton.Click += (_, _) => back();
         _trailing.Margin = new Thickness(Space.Md, 0, 0, 0);
-        _header = new Grid
-        {
-            Background = Theme.Ground,
-            CornerRadius = new CornerRadius(Radius.Identity),
-            Padding = new Thickness(Space.Lg, 0, Space.Xl, 0),
-            Visibility = Visibility.Collapsed,
-        };
-        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _header.Children.Add(backButton);
-        Grid.SetColumn(_title, 1);
-        _header.Children.Add(_title);
-        Grid.SetColumn(_trailing, 2);
-        _header.Children.Add(_trailing);
+        _header = PanelPage.BuildHeader(back, _title, _trailing);
 
         var layout = new Grid { Padding = new Thickness(Space.Xl, 0, Space.Xl, Space.Xl) };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -309,7 +291,8 @@ internal sealed class PanelReader
         _copyNotes.IsEnabled = content.Notes is { NotesText.Length: > 0 };
         _openOriginal.Visibility = content.Address is null ? Visibility.Collapsed : Visibility.Visible;
         _suggestGroup.Visibility = !meeting && content.CanSummarise ? Visibility.Visible : Visibility.Collapsed;
-        _more.Visibility = content.Address is not null || _suggestGroup.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+        ShowProviders(content);
+        _more.Visibility = content.Address is not null || _suggestGroup.Visibility == Visibility.Visible || _providerItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         SetReading(false);
         _header.Visibility = Visibility.Visible;
         _root.Visibility = Visibility.Visible;
@@ -338,6 +321,35 @@ internal sealed class PanelReader
         if (_startParagraph > 0)
         {
             _paragraphs.LayoutUpdated += ScrollToStart;
+        }
+    }
+
+    private void ShowProviders(ReaderContent content)
+    {
+        foreach (var item in _providerItems)
+        {
+            _moreMenu.Items.Remove(item);
+        }
+
+        _providerItems.Clear();
+        if (!content.CanSummarise)
+        {
+            return;
+        }
+
+        foreach (var agent in _otherAgents())
+        {
+            var choice = agent;
+            var item = new MenuFlyoutItem { Text = "Summarise with " + choice.Title };
+            item.Click += (_, _) =>
+            {
+                if (_content is { } shown)
+                {
+                    _summariseWith(shown.Id, choice);
+                }
+            };
+            _providerItems.Add(item);
+            _moreMenu.Items.Add(item);
         }
     }
 

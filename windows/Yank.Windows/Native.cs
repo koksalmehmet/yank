@@ -711,7 +711,7 @@ internal static class Native
         }
     }
 
-    public static nint BrandIcon(int shiftY, bool paused, bool lightMark)
+    public static nint BrandIcon(int shiftY, bool paused, bool lightMark, bool recording)
     {
         const int size = IconSize;
         var info = new BITMAPINFO
@@ -735,7 +735,7 @@ internal static class Native
         }
 
         var pixels = new byte[size * size * 4];
-        DrawBrand(pixels, size, shiftY, paused, lightMark);
+        DrawBrand(pixels, size, shiftY, paused, lightMark, recording);
         Marshal.Copy(pixels, 0, bits, pixels.Length);
         var mask = CreateBitmap(size, size, 1, 1, 0);
         var iconInfo = new ICONINFO { fIcon = true, hbmColor = dib, hbmMask = mask };
@@ -870,7 +870,12 @@ internal static class Native
         return bitmap;
     }
 
-    private static void DrawBrand(byte[] pixels, int size, int shiftY, bool paused, bool lightMark)
+    private const int RecordingDotDivisor = 4;
+    private const byte RecordingRed = 0xE5;
+    private const byte RecordingGreen = 0x48;
+    private const byte RecordingBlue = 0x4D;
+
+    private static void DrawBrand(byte[] pixels, int size, int shiftY, bool paused, bool lightMark, bool recording)
     {
         var alpha = Mark.Alpha(size);
         var level = (byte)(lightMark ? ChannelMax : 0);
@@ -892,6 +897,27 @@ internal static class Native
 
                 var channel = (byte)(level * opacity / ChannelMax);
                 Set(pixels, size, x, y, channel, channel, channel, opacity);
+            }
+        }
+
+        if (recording)
+        {
+            DrawRecordingDot(pixels, size);
+        }
+    }
+
+    private static void DrawRecordingDot(byte[] pixels, int size)
+    {
+        var radius = size / RecordingDotDivisor;
+        var centre = size - radius - 1;
+        for (var y = centre - radius; y <= centre + radius; y++)
+        {
+            for (var x = centre - radius; x <= centre + radius; x++)
+            {
+                if ((x - centre) * (x - centre) + (y - centre) * (y - centre) <= radius * radius)
+                {
+                    Set(pixels, size, x, y, RecordingRed, RecordingGreen, RecordingBlue, ChannelMax);
+                }
             }
         }
     }

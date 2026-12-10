@@ -64,15 +64,18 @@ internal sealed partial class Host
     /// <summary>The agent is chosen, so actions that need one can be offered. Without one they are hidden.</summary>
     public bool CanAskAgent => ChosenAgent is not null;
 
-    /// <summary>Asks the chosen agent. Only an explicit Ask starts it; typing never does.</summary>
-    public void AskAgent(string question) =>
-        StartAgent(question, (tool, command, token) => AgentProvider.AskAsync(tool, command, question, token));
+    /// <summary>The agents the person can pick for one request: the chosen one first, then every other the last look found on this PC.</summary>
+    public IReadOnlyList<AgentTool> AgentChoices() =>
+        AgentTool.All.Where(tool => tool == ChosenAgent || AgentFound(tool)).OrderBy(tool => tool == ChosenAgent ? 0 : 1).ToArray();
 
-    /// <summary>Runs one request to the chosen agent and shows its answer as a card. The label says what was asked.</summary>
-    private void StartAgent(string label, Func<AgentTool, AgentCommand, CancellationToken, Task<string>> request)
+    /// <summary>Asks an agent. Only an explicit Ask starts it; typing never does.</summary>
+    public void AskAgent(string question, AgentTool? choice = null) =>
+        StartAgent(question, (tool, command, token) => AgentProvider.AskAsync(tool, command, question, token), choice);
+
+    /// <summary>Runs one request to the chosen agent, or to <paramref name="choice"/> when the person picked another for this one, and shows its answer as a page of the panel.</summary>
+    private void StartAgent(string label, Func<AgentTool, AgentCommand, CancellationToken, Task<string>> request, AgentTool? choice = null)
     {
-        HidePanels();
-        if (ChosenAgent is not { } tool)
+        if ((choice ?? ChosenAgent) is not { } tool)
         {
             return;
         }
@@ -82,35 +85,37 @@ internal sealed partial class Host
 
     private async Task AskAgentAsync(AgentTool tool, string label, Func<AgentTool, AgentCommand, CancellationToken, Task<string>> request)
     {
-        var token = _agentCard.ShowAsking(tool.Title, label);
+        using var asking = new CancellationTokenSource();
+        var token = asking.Token;
+        ShowPage(AgentCardView.Asking(tool.Title, label, asking.Cancel));
         var started = Stopwatch.StartNew();
-        void AskAgain() => StartAgent(label, request);
+        void AskAgain() => StartAgent(label, request, tool);
         try
         {
             var command = await Task.Run(() => AgentLocator.Find(Database, tool), token);
             if (command is null)
             {
-                _agentCard.ShowError(tool.Title + " was not found on this PC.", AskAgain);
+                ShowPage(AgentCardView.Error(tool.Title, tool.Title + " was not found on this PC.", AskAgain));
                 return;
             }
 
             var answer = await Task.Run(() => request(tool, command, token), token);
             if (!token.IsCancellationRequested)
             {
-                _agentCard.ShowCard(AgentCard.Parse(answer), tool.Title, started.Elapsed, AskAgain);
+                ShowPage(AgentCardView.Card(AgentCard.Parse(answer), tool.Title, started.Elapsed, AskAgain, CopyAnswer));
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception) when (token.IsCancellationRequested)
         {
         }
         catch (InvalidOperationException ex)
         {
-            _agentCard.ShowError(ex.Message, AskAgain);
+            ShowPage(AgentCardView.Error(tool.Title, ex.Message, AskAgain));
         }
         catch (Exception ex)
         {
             Log.Write("Agent", ex);
-            _agentCard.ShowError("Could not ask " + tool.Title + ".", AskAgain);
+            ShowPage(AgentCardView.Error(tool.Title, "Could not ask " + tool.Title + ".", AskAgain));
         }
     }
 

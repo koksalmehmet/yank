@@ -144,7 +144,6 @@ internal sealed partial class Host
 
     private void ShowDigestCard(DigestCard card)
     {
-        HidePanels();
-        _agentCard.ShowDigest(card);
+        ShowPage(AgentCardView.Digest(card));
     }
 }

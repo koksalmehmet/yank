@@ -21,6 +21,7 @@ internal sealed partial class Host
     private const string HandOffScriptName = "hand-off.ps1";
     private const int HandOffTextLimit = 20_000;
     private const string HandOffIntro = "From Yank: I copied this on my PC. Read it, then ask me what I want done with it.";
+    private const string HandOffSavedIntro = "From Yank: I saved this on my PC. Read it, then ask me what I want done with it.";
     private const char TerminalSeparator = ';';
     private static readonly TimeSpan HandOffStale = TimeSpan.FromHours(24);
 
@@ -102,10 +103,40 @@ internal sealed partial class Host
     public void HandOff(ClipRecord clip, AgentTool tool)
     {
         HidePanels();
-        _ = HandOffAsync(clip, tool);
+        _ = HandOffAsync(directory => HandOffPrompt(clip, directory), tool);
     }
 
-    private async Task HandOffAsync(ClipRecord clip, AgentTool tool)
+    public void HandOffSaved(string id, AgentTool tool)
+    {
+        HidePanels();
+        _ = HandOffSavedAsync(id, tool);
+    }
+
+    private async Task HandOffSavedAsync(string id, AgentTool tool)
+    {
+        Func<string, string> prompt;
+        try
+        {
+            if (SavedItems.Find(id) is not { IsDeleted: false } record)
+            {
+                return;
+            }
+
+            var text = await FullTextAsync(record);
+            var content = record.Kind is SavedRecord.KindFile or SavedRecord.KindVoice ? await SavedContentAsync(record, SavedRecord.FileContent) : null;
+            prompt = _ => HandOffSavedPrompt(record, text, content?.Path);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("HandOff", ex);
+            ShowHud("Could not hand this to " + tool.Title, undo: false);
+            return;
+        }
+
+        await HandOffAsync(prompt, tool);
+    }
+
+    private async Task HandOffAsync(Func<string, string> prompt, AgentTool tool)
     {
         try
         {
@@ -122,7 +153,7 @@ internal sealed partial class Host
                 return;
             }
 
-            await Task.Run(() => StartHandOff(clip, command, folder));
+            await Task.Run(() => StartHandOff(prompt, command, folder));
             ShowHud("Opened " + tool.Title + " in " + Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar)), undo: false);
         }
         catch (InvalidOperationException ex)
@@ -136,10 +167,10 @@ internal sealed partial class Host
         }
     }
 
-    private static void StartHandOff(ClipRecord clip, AgentCommand command, string folder)
+    private static void StartHandOff(Func<string, string> buildPrompt, AgentCommand command, string folder)
     {
         var directory = PrepareHandOffDirectory();
-        var prompt = HandOffPrompt(clip, directory);
+        var prompt = buildPrompt(directory);
         var name = Guid.NewGuid().ToString("N");
         var promptFile = Path.Combine(directory, name + ".prompt");
         var script = Path.Combine(directory, HandOffScriptName);
@@ -217,19 +248,44 @@ internal sealed partial class Host
 
                 break;
             default:
-                var full = clip.FullText;
-                var body = TextLimits.Cut(full, HandOffTextLimit);
-                var fence = new string('`', Math.Max(3, LongestRun(body, '`') + 1));
-                text.Append("Clipboard:\n").Append(fence).Append('\n').Append(body).Append('\n').Append(fence).Append('\n');
-                if (body.Length < full.Length)
-                {
-                    text.Append("The text was cut after ").Append(HandOffTextLimit).Append(" characters.\n");
-                }
-
+                AppendFencedText(text, "Clipboard", clip.FullText);
                 break;
         }
 
         return text.ToString();
+    }
+
+    private static string HandOffSavedPrompt(SavedRecord record, string text, string? filePath)
+    {
+        var prompt = new StringBuilder(HandOffSavedIntro).Append("\n\n").Append("Saved item: ").Append(record.DisplayName).Append('\n');
+        if (record.Address is { Length: > 0 } address)
+        {
+            prompt.Append("Address: ").Append(address).Append('\n');
+        }
+
+        if (filePath is not null)
+        {
+            prompt.Append("File: ").Append(filePath).Append('\n');
+        }
+
+        if (text.Trim().Length > 0)
+        {
+            prompt.Append('\n');
+            AppendFencedText(prompt, "Text", text);
+        }
+
+        return prompt.ToString();
+    }
+
+    private static void AppendFencedText(StringBuilder prompt, string label, string full)
+    {
+        var body = TextLimits.Cut(full, HandOffTextLimit);
+        var fence = new string('`', Math.Max(3, LongestRun(body, '`') + 1));
+        prompt.Append(label).Append(":\n").Append(fence).Append('\n').Append(body).Append('\n').Append(fence).Append('\n');
+        if (body.Length < full.Length)
+        {
+            prompt.Append("The text was cut after ").Append(HandOffTextLimit).Append(" characters.\n");
+        }
     }
 
     private static int LongestRun(string text, char symbol)

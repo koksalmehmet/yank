@@ -73,7 +73,6 @@ internal sealed partial class Host
     private MenuWindow _menu = null!;
     private YankWindow _yank = null!;
     private PickerWindow _picker = null!;
-    private AgentCardWindow _agentCard = null!;
     private Window _anchor = null!;
     private UISettings _ui = null!;
     private readonly CngDeviceKeyStore _deviceKeys = new();
@@ -186,7 +185,6 @@ internal sealed partial class Host
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
         _picker = new PickerWindow(this);
-        _agentCard = new AgentCardWindow(this);
         _hook = new MessageHook(Chrome.Handle(_anchor), this, _queue);
         Lock.Changed += () =>
         {
@@ -327,7 +325,18 @@ internal sealed partial class Host
         _panel.Hide();
         _menu.Hide();
         _picker.Hide();
-        _agentCard.Hide();
+    }
+
+    private void ShowPage(PanelPageContent page)
+    {
+        _menu.Hide();
+        _picker.Hide();
+        if (!_panel.IsOpen)
+        {
+            RememberForeground();
+        }
+
+        _panel.ShowPage(page);
     }
 
     public void FinishWelcome()
@@ -690,6 +699,17 @@ internal sealed partial class Host
             actions.Add(new RowAction { Title = "Open", Accelerator = "Enter", Run = () => Activate(entry, false, false) });
         }
 
+        if (entry.Kind is EntryKind.Ask or EntryKind.AskLibrary)
+        {
+            foreach (var other in AgentChoices().Where(tool => tool != ChosenAgent))
+            {
+                var choice = other;
+                actions.Add(entry.Kind == EntryKind.Ask
+                    ? new RowAction { Title = "Ask " + choice.Title, Run = () => AskAgent(entry.Payload, choice) }
+                    : new RowAction { Title = "Ask my library with " + choice.Title, Run = () => _ = AskLibraryAsync(entry.Payload, choice) });
+            }
+        }
+
         var copyText = textClip?.FullText ?? (entry.Kind == EntryKind.Snippet ? Database.FindSnippet(entry.Payload)?.Body : null);
         if (!string.IsNullOrEmpty(copyText))
         {
@@ -807,7 +827,15 @@ internal sealed partial class Host
                 ShowDigestNow();
                 break;
             case "meeting":
-                ToggleMeeting();
+                if (_meeting is not null)
+                {
+                    ShowLiveMeeting();
+                }
+                else
+                {
+                    ToggleMeeting();
+                }
+
                 break;
             case "dictate":
                 ToggleDictation();
@@ -3333,6 +3361,7 @@ internal sealed partial class Host
             AskAgent = AskAgentTitle,
             AgentSessions = _agentSessions,
             Digest = Lock.IsLocked ? null : DigestForPanel(),
+            MeetingRunning = MeetingRunning,
         };
     }
 
@@ -3368,7 +3397,7 @@ internal sealed partial class Host
         return false;
     }
 
-    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window) || (_meetingLive is not null && hwnd == Chrome.Handle(_meetingLive.Window)) || (_note is not null && hwnd == Chrome.Handle(_note.Window));
+    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window);
 
     private void Suppress() => _suppressUntil = Environment.TickCount64 + Metrics.ClipboardSuppressMilliseconds;
 

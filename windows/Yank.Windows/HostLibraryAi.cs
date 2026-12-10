@@ -25,7 +25,7 @@ internal sealed partial class Host
     private const int NameWeight = 5;
 
     /// <summary>Summarises a text in a card. A long text is summarised in parts first, then from those summaries.</summary>
-    public void SummariseText(string title, string text) =>
+    public void SummariseText(string title, string text, AgentTool? choice = null) =>
         StartAgent("Summarise “" + ShortTitle(title) + "”", async (tool, command, token) =>
         {
             var chunks = Chunks(text);
@@ -42,11 +42,11 @@ internal sealed partial class Host
             }
 
             return await AgentProvider.AskAsync(tool, command, SummaryRequest(title, string.Join("\n\n", parts), whole: true), token).ConfigureAwait(false);
-        });
+        }, choice);
 
-    public void SummariseSaved(string id) => _ = SummariseSavedAsync(id);
+    public void SummariseSaved(string id, AgentTool? choice = null) => _ = SummariseSavedAsync(id, choice);
 
-    private async Task SummariseSavedAsync(string id)
+    private async Task SummariseSavedAsync(string id, AgentTool? choice)
     {
         try
         {
@@ -65,7 +65,7 @@ internal sealed partial class Host
             };
             if (record.Kind == SavedRecord.KindMeeting && text.Trim().Length > 0)
             {
-                WriteMeetingNotes(record.Id, record.DisplayName, text, record.StartedAt ?? record.CreatedAt);
+                WriteMeetingNotes(record.Id, record.DisplayName, text, record.StartedAt ?? record.CreatedAt, choice);
                 return;
             }
 
@@ -75,7 +75,7 @@ internal sealed partial class Host
                 return;
             }
 
-            SummariseText(record.DisplayName, text);
+            SummariseText(record.DisplayName, text, choice);
         }
         catch (Exception ex)
         {
@@ -85,12 +85,12 @@ internal sealed partial class Host
     }
 
     /// <summary>Asks the agent which group a saved item belongs in and files it there, with Undo.</summary>
-    public void SuggestGroup(string id) => _ = SuggestGroupAsync(id);
+    public void SuggestGroup(string id, AgentTool? choice = null) => _ = SuggestGroupAsync(id, choice);
 
-    private async Task SuggestGroupAsync(string id)
+    private async Task SuggestGroupAsync(string id, AgentTool? choice)
     {
         HidePanels();
-        if (ChosenAgent is not { } tool || SavedItems.Find(id) is not { IsDeleted: false } record)
+        if ((choice ?? ChosenAgent) is not { } tool || SavedItems.Find(id) is not { IsDeleted: false } record)
         {
             return;
         }
@@ -137,9 +137,8 @@ internal sealed partial class Host
     /// Answers a question from the person's own Saved items. The items that match best, found here, go to the chosen agent as content;
     /// the rest of the library stays on this computer.
     /// </summary>
-    private async Task AskLibraryAsync(string question)
+    private async Task AskLibraryAsync(string question, AgentTool? choice = null)
     {
-        HidePanels();
         try
         {
             var terms = question.Split([' ', '\t', '\n', ',', '.', '?', '!', ';', ':'], StringSplitOptions.RemoveEmptyEntries)
@@ -176,7 +175,7 @@ internal sealed partial class Host
             }
 
             var prompt = request.ToString();
-            StartAgent("Ask my library “" + ShortTitle(question) + "”", (tool, command, token) => AgentProvider.AskAsync(tool, command, prompt, token));
+            StartAgent("Ask my library “" + ShortTitle(question) + "”", (tool, command, token) => AgentProvider.AskAsync(tool, command, prompt, token), choice);
         }
         catch (Exception ex)
         {
