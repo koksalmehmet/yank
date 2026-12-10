@@ -137,6 +137,12 @@ pub fn live_view(ctx: &AppContext, actions: &DetailActions) -> DetailView {
     }
     top.append(&stop);
     widget.append(&top);
+    let status = gtk4::Label::new(None);
+    status.add_css_class("yank-reader-meta");
+    status.set_xalign(0.0);
+    status.set_wrap(true);
+    status.set_visible(false);
+    widget.append(&status);
 
     let list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     fill_transcript(&list, &[], WAITING_FOR_SPEECH);
@@ -147,12 +153,17 @@ pub fn live_view(ctx: &AppContext, actions: &DetailActions) -> DetailView {
     let list_weak = list.downgrade();
     let title_weak = title.downgrade();
     let elapsed_weak = elapsed.downgrade();
+    let status_weak = status.downgrade();
     let scrolled_weak = scrolled.downgrade();
     let ctx = ctx.clone();
     let update = move || {
-        let (Some(list), Some(title), Some(elapsed), Some(scrolled)) =
-            (list_weak.upgrade(), title_weak.upgrade(), elapsed_weak.upgrade(), scrolled_weak.upgrade())
-        else {
+        let (Some(list), Some(title), Some(elapsed), Some(status), Some(scrolled)) = (
+            list_weak.upgrade(),
+            title_weak.upgrade(),
+            elapsed_weak.upgrade(),
+            status_weak.upgrade(),
+            scrolled_weak.upgrade(),
+        ) else {
             return glib::ControlFlow::Break;
         };
         let Some(live) = ctx.live_meeting() else {
@@ -160,6 +171,8 @@ pub fn live_view(ctx: &AppContext, actions: &DetailActions) -> DetailView {
         };
         title.set_text(&live.name);
         elapsed.set_text(&clock(crate::storage::now_millis() - live.started_ms));
+        status.set_text(live.status.as_deref().unwrap_or_default());
+        status.set_visible(live.status.is_some());
         if live.lines.len() != shown.get() {
             shown.set(live.lines.len());
             let named: Vec<(String, Line)> = live

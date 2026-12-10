@@ -128,7 +128,7 @@ fn wav_header(data_bytes: u32) -> Vec<u8> {
     let block_align = WAV_CHANNELS * WAV_BITS / 8;
     let mut header = Vec::with_capacity(WAV_HEADER_BYTES as usize);
     header.extend_from_slice(b"RIFF");
-    header.extend_from_slice(&(WAV_HEADER_BYTES - 8 + data_bytes).to_le_bytes());
+    header.extend_from_slice(&(WAV_HEADER_BYTES - 8).saturating_add(data_bytes).to_le_bytes());
     header.extend_from_slice(b"WAVEfmt ");
     header.extend_from_slice(&16u32.to_le_bytes());
     header.extend_from_slice(&WAV_PCM_FORMAT.to_le_bytes());

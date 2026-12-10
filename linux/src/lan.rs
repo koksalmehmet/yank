@@ -11,7 +11,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -34,6 +34,7 @@ const AVAHI_PROTOCOL_IPV4: i32 = 0;
 const AVAHI_NO_FLAGS: u32 = 0;
 const AVAHI_ANY_DOMAIN: &str = "";
 const AVAHI_OWN_HOST: &str = "";
+const AVAHI_STATE_COLLISION: i32 = 3;
 const FRAME_VERSION: u8 = 1;
 const LENGTH_PREFIX_BYTES: usize = 4;
 const MAX_FRAME_BYTES: usize = 65_536;
@@ -41,8 +42,10 @@ const FRAME_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const VERDICT_TIMEOUT: Duration = Duration::from_millis(1_000);
 const MAX_OPEN_CONNECTIONS: usize = 4;
 const MAX_FRAMES_PER_MINUTE: usize = 30;
+const MAX_TRACKED_SOURCES: usize = 256;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 const TAG_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+const STATE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 pub struct Arrival {
@@ -90,9 +93,7 @@ struct Shared {
 
 impl Shared {
     fn allow(&self, source: IpAddr) -> bool {
-        let Ok(mut seen) = self.recent.lock() else {
-            return false;
-        };
+        let mut seen = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         seen.retain(|_, times| {
             while times.front().is_some_and(|at| now.duration_since(*at) >= RATE_WINDOW) {
@@ -100,6 +101,9 @@ impl Shared {
             }
             !times.is_empty()
         });
+        if !seen.contains_key(&source) && seen.len() >= MAX_TRACKED_SOURCES {
+            return false;
+        }
         let times = seen.entry(source).or_default();
         if times.len() >= MAX_FRAMES_PER_MINUTE {
             return false;
@@ -135,6 +139,7 @@ impl Shared {
 struct Advertisement {
     connection: Connection,
     group: OwnedObjectPath,
+    port: u16,
     name: String,
     window: u64,
 }
@@ -152,13 +157,19 @@ impl Advertisement {
             .body()
             .deserialize()
             .map_err(|err| format!("Avahi gave an unexpected answer: {err}"))?;
+        let mut advertisement = Self { connection, group, port, name: String::new(), window: 0 };
+        advertisement.add_service(key).await?;
+        Ok(advertisement)
+    }
+
+    async fn add_service(&mut self, key: &[u8; KEY_SIZE]) -> Result<(), String> {
         let name = format!("{INSTANCE_PREFIX}{}", hex::encode(random_bytes::<INSTANCE_SUFFIX_BYTES>()));
         let window = lan_window(now_unix_seconds());
         let txt = txt_records(key, window)?;
-        connection
+        self.connection
             .call_method(
                 Some(AVAHI_BUS),
-                group.as_str(),
+                self.group.as_str(),
                 Some(AVAHI_ENTRY_GROUP),
                 "AddService",
                 &(
@@ -169,17 +180,39 @@ impl Advertisement {
                     SERVICE_TYPE,
                     AVAHI_ANY_DOMAIN,
                     AVAHI_OWN_HOST,
-                    port,
+                    self.port,
                     txt,
                 ),
             )
             .await
             .map_err(|err| format!("Avahi did not take the service: {err}"))?;
-        connection
-            .call_method(Some(AVAHI_BUS), group.as_str(), Some(AVAHI_ENTRY_GROUP), "Commit", &())
+        self.connection
+            .call_method(Some(AVAHI_BUS), self.group.as_str(), Some(AVAHI_ENTRY_GROUP), "Commit", &())
             .await
             .map_err(|err| format!("Avahi did not publish the service: {err}"))?;
-        Ok(Self { connection, group, name, window })
+        self.name = name;
+        self.window = window;
+        Ok(())
+    }
+
+    async fn recover_from_collision(&mut self, key: &[u8; KEY_SIZE]) -> Result<(), String> {
+        let reply = self
+            .connection
+            .call_method(Some(AVAHI_BUS), self.group.as_str(), Some(AVAHI_ENTRY_GROUP), "GetState", &())
+            .await
+            .map_err(|err| format!("Avahi did not give the state of the service: {err}"))?;
+        let state: i32 = reply
+            .body()
+            .deserialize()
+            .map_err(|err| format!("Avahi gave an unexpected state: {err}"))?;
+        if state != AVAHI_STATE_COLLISION {
+            return Ok(());
+        }
+        self.connection
+            .call_method(Some(AVAHI_BUS), self.group.as_str(), Some(AVAHI_ENTRY_GROUP), "Reset", &())
+            .await
+            .map_err(|err| format!("Avahi did not clear the service: {err}"))?;
+        self.add_service(key).await
     }
 
     async fn refresh(&mut self, key: &[u8; KEY_SIZE]) -> Result<(), String> {
@@ -221,9 +254,47 @@ fn txt_records(key: &[u8; KEY_SIZE], window: u64) -> Result<Vec<Vec<u8>>, String
 
 fn is_local(address: IpAddr) -> bool {
     match address {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V4(v4) => {
+            let peer = u32::from(v4);
+            v4.is_link_local()
+                || local_subnets()
+                    .into_iter()
+                    .any(|(local, mask)| mask != 0 && peer & mask == local & mask)
+        }
         IpAddr::V6(_) => false,
     }
+}
+
+/// The address and netmask of every IPv4 interface of this computer, each as a number.
+fn local_subnets() -> Vec<(u32, u32)> {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        eprintln!("yank: could not read the network interfaces: {}", std::io::Error::last_os_error());
+        return Vec::new();
+    }
+    let mut subnets = Vec::new();
+    let mut cursor = list;
+    while !cursor.is_null() {
+        let entry = unsafe { &*cursor };
+        if let Some(subnet) = subnet_of(entry) {
+            subnets.push(subnet);
+        }
+        cursor = entry.ifa_next;
+    }
+    unsafe { libc::freeifaddrs(list) };
+    subnets
+}
+
+fn subnet_of(entry: &libc::ifaddrs) -> Option<(u32, u32)> {
+    if entry.ifa_addr.is_null() || entry.ifa_netmask.is_null() {
+        return None;
+    }
+    if i32::from(unsafe { (*entry.ifa_addr).sa_family }) != libc::AF_INET {
+        return None;
+    }
+    let address = unsafe { *entry.ifa_addr.cast::<libc::sockaddr_in>() };
+    let mask = unsafe { *entry.ifa_netmask.cast::<libc::sockaddr_in>() };
+    Some((u32::from_be(address.sin_addr.s_addr), u32::from_be(mask.sin_addr.s_addr)))
 }
 
 async fn run(session: SyncSession, arrivals: mpsc::UnboundedSender<Arrival>) -> Result<(), String> {
@@ -245,6 +316,7 @@ async fn run(session: SyncSession, arrivals: mpsc::UnboundedSender<Arrival>) -> 
     });
     let mut connections = JoinSet::new();
     let mut tag_check = tokio::time::interval(TAG_CHECK_INTERVAL);
+    let mut state_check = tokio::time::interval(STATE_CHECK_INTERVAL);
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -254,6 +326,11 @@ async fn run(session: SyncSession, arrivals: mpsc::UnboundedSender<Arrival>) -> 
                     tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                 }
             },
+            _ = state_check.tick() => {
+                if let Err(message) = advertisement.recover_from_collision(&shared.key).await {
+                    eprintln!("yank: could not publish the service again on the home network: {message}");
+                }
+            }
             _ = tag_check.tick() => {
                 if let Err(message) = advertisement.refresh(&shared.key).await {
                     eprintln!("yank: could not refresh the home network advertisement: {message}");

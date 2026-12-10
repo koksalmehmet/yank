@@ -5,11 +5,14 @@ use crate::audio;
 use crate::config::Settings;
 use crate::sync::crypto::random_bytes;
 use crate::sync::fields::VocabularyEntry;
-use std::sync::Mutex;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use url::{Host, Url};
 
 pub const DEFAULT_SPEECH_MODEL: &str = "whisper-1";
+pub const KEY_NOT_LOADED: &str = "Your provider key is not loaded yet";
 const SPEECH_TIMEOUT: Duration = Duration::from_secs(180);
 const BOUNDARY_BYTES: usize = 16;
 const TRANSCRIPTIONS_PATH: &str = "/audio/transcriptions";
@@ -18,9 +21,15 @@ const FILE_TYPE: &str = "audio/wav";
 const FIRST_KEY_CHAR: u8 = 0x21;
 const LAST_KEY_CHAR: u8 = 0x7e;
 
-static KEY: Mutex<Option<String>> = Mutex::new(None);
+struct KeySlot {
+    key: Option<String>,
+    settled: bool,
+}
 
-#[derive(Debug, Clone)]
+static KEY: Mutex<KeySlot> = Mutex::new(KeySlot { key: None, settled: false });
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone)]
 pub struct Provider {
     base: String,
     host: String,
@@ -28,15 +37,54 @@ pub struct Provider {
     key: Option<String>,
 }
 
-pub fn set_key(key: Option<String>) {
-    match KEY.lock() {
-        Ok(mut slot) => *slot = key,
-        Err(_) => eprintln!("yank: the provider key could not be kept"),
+impl fmt::Debug for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Provider")
+            .field("base", &self.base)
+            .field("host", &self.host)
+            .field("model", &self.model)
+            .field("has_key", &self.key.is_some())
+            .finish()
     }
 }
 
+/// Keeps the key the person typed, or removed. It also ends the wait for the key saved in the keyring.
+pub fn set_key(key: Option<String>) {
+    let mut slot = KEY.lock().unwrap_or_else(PoisonError::into_inner);
+    slot.key = key;
+    slot.settled = true;
+}
+
+/// Keeps the key read from the keyring, unless the person set one in the meantime.
+pub fn apply_loaded_key(key: Option<String>) {
+    let mut slot = KEY.lock().unwrap_or_else(PoisonError::into_inner);
+    if !slot.settled {
+        slot.key = key;
+        slot.settled = true;
+    }
+}
+
+/// Whether the key saved in the keyring has not been read yet, so a request would go without it.
+pub fn key_pending() -> bool {
+    !KEY.lock().unwrap_or_else(PoisonError::into_inner).settled
+}
+
 pub fn has_key() -> bool {
-    KEY.lock().is_ok_and(|slot| slot.is_some())
+    KEY.lock().unwrap_or_else(PoisonError::into_inner).key.is_some()
+}
+
+/// Follows the switch in Settings, so that a meeting that is running stops using the provider when it is turned off.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::SeqCst);
+}
+
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::SeqCst)
+}
+
+/// The host and port of an address, or `None` when it is not a usable address.
+pub fn host_of(address: &str) -> Option<String> {
+    endpoint(address).map(|(_, host)| host)
 }
 
 pub fn is_valid_key(key: &str) -> bool {
@@ -56,7 +104,7 @@ pub fn configured(settings: &Settings) -> Option<Provider> {
     if model.is_empty() {
         return None;
     }
-    let key = KEY.lock().ok().and_then(|slot| slot.clone());
+    let key = KEY.lock().unwrap_or_else(PoisonError::into_inner).key.clone();
     Some(Provider {
         base,
         host,

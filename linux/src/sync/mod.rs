@@ -32,7 +32,7 @@ use crate::sync::crypto::{
     PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
     create_pairing_response, decode_recovery_key, derive_account_keys, describe_file, device_ref, encode_recovery_key,
     inbox_attachment_id, is_pairing2, open_file, open_inbox_item, open_pairing_request_for_offer,
-    open_pairing_response, open_record_for_account, open_recovery_blob, pairing_code_capability,
+    open_pairing_response, open_record, open_record_for_account, open_recovery_blob, pairing_code_capability,
     recovery_keys, seal_file, seal_push_notice, seal_record, seal_share, sealed_file_size, sha256,
 };
 use crate::sync::models::{
@@ -2333,13 +2333,21 @@ impl SyncSession {
 
     /// Opens a record and returns its envelope. For the collections whose items are plain JSON.
     fn open_envelope(&self, rec: &RemoteRecord) -> Result<RecordEnvelope, String> {
+        self.open_envelope_with(rec, false)
+    }
+
+    fn open_envelope_with(&self, rec: &RemoteRecord, current_key_only: bool) -> Result<RecordEnvelope, String> {
         let id_bytes = decode_hex_id(&rec.id).map_err(|err| format!("invalid record id: {err}"))?;
         let salt = decode_fixed_b64::<KEY_SIZE>(&rec.salt).map_err(|err| format!("invalid record salt: {err}"))?;
         let ciphertext = URL_SAFE_NO_PAD
-            .decode(&rec.ciphertext)
+            .decode(rec.ciphertext.trim_end_matches('='))
             .map_err(|err| format!("invalid ciphertext encoding: {err}"))?;
-        let plain = open_record_for_account(&salt, &ciphertext, &self.keys, &rec.collection, &id_bytes)
-            .map_err(|err| format!("decrypt failed: {err}"))?;
+        let opened = if current_key_only {
+            open_record(&salt, &ciphertext, &self.keys.account_id, &self.keys.data_key, &rec.collection, &id_bytes)
+        } else {
+            open_record_for_account(&salt, &ciphertext, &self.keys, &rec.collection, &id_bytes)
+        };
+        let plain = opened.map_err(|err| format!("decrypt failed: {err}"))?;
         let envelope = serde_json::from_slice::<RecordEnvelope>(&plain)
             .map_err(|err| format!("invalid envelope JSON: {err}"))?;
         if envelope.v != PROTOCOL_VERSION {
@@ -2601,7 +2609,7 @@ impl SyncSession {
     }
 
     fn decode_notice_record(&self, rec: &RemoteRecord) -> Result<NoticeEntry, String> {
-        let envelope = self.open_envelope(rec)?;
+        let envelope = self.open_envelope_with(rec, true)?;
         NoticeEntry::from_item(&rec.id, &envelope.item)
     }
 

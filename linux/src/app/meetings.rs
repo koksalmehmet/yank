@@ -9,6 +9,7 @@ use crate::agent_cli;
 use crate::audio;
 use crate::calendar;
 use crate::library_ai::{self, MeetingNotes};
+use crate::provider;
 use crate::meeting::{self, Finished, Line, MILLIS_PER_SECOND, Session, Transcribing};
 use crate::sync::crypto::random_bytes;
 use crate::speech;
@@ -55,6 +56,7 @@ pub struct LiveMeeting {
     pub name: String,
     pub started_ms: i64,
     pub lines: Vec<Line>,
+    pub status: Option<String>,
 }
 
 impl AppContext {
@@ -142,7 +144,8 @@ impl AppContext {
             .title
             .clone()
             .unwrap_or_else(|| meeting_name(active.started_ms));
-        Some(LiveMeeting { name, started_ms: active.started_ms, lines })
+        let status = active.session.status.lock().map(|status| status.clone()).unwrap_or_default();
+        Some(LiveMeeting { name, started_ms: active.started_ms, lines, status })
     }
 
     /// The Record a meeting command: starts a meeting, or ends the one that is being recorded.
@@ -161,7 +164,15 @@ impl AppContext {
         }
         let fields = self.storage.borrow().synced_fields();
         let model = speech::model_by_id(fields.speech_model().as_deref());
-        let provider = self.speech_provider();
+        let mut provider = self.speech_provider();
+        let key_pending = provider.is_some() && provider::key_pending();
+        if key_pending {
+            if !model.file.is_downloaded() {
+                self.tell(provider::KEY_NOT_LOADED);
+                return;
+            }
+            provider = None;
+        }
         if provider.is_none() && !model.file.is_downloaded() {
             self.offer_model_download();
             return;
@@ -180,6 +191,10 @@ impl AppContext {
                 return;
             }
         };
+        if key_pending && speech::take_fallback_notice() {
+            *session.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(meeting::PROVIDER_FELL_BACK_STATUS.to_string());
+        }
         let started_ms = now_millis();
         self.speech.borrow_mut().meeting = Some(ActiveMeeting {
             session,
