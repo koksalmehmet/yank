@@ -106,7 +106,7 @@ export class KeyRotationService {
   private readonly wraps = inject(WrapKeyService);
 
   private readonly supportByServer = new Map<string, boolean>();
-  private running: Promise<void> | null = null;
+  private running: Promise<boolean> | null = null;
   private lastRun = 0;
 
   /** Whether the server can change keys. An older server keeps the account key as the recovery key. */

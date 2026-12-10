@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Component, ViewEncapsulation, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { SavedMeeting, SavedTodo, TranscriptSegment, YOUR_SPEAKER_ID, todoDetail } from '../models/saved.models';
+import { MEETING_AUDIO_MIME, SavedMeeting, SavedTodo, TranscriptSegment, YOUR_SPEAKER_ID, todoDetail } from '../models/saved.models';
 import { ClipboardService } from '../services/clipboard.service';
 import { SavedRecordsService } from '../services/saved-records.service';
 import { writeFailureMessage } from '../services/sync-http';
@@ -10,6 +10,7 @@ import { SavedMoreComponent } from './saved-more.component';
 
 const MS_PER_MINUTE = 60_000;
 const COPIED_LABEL_MS = 1500;
+const REVOKE_DELAY_MS = 60_000;
 
 function clock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -32,6 +33,11 @@ function clock(ms: number): string {
         @if (meeting().hasTranscript) {
           <button type="button" class="btn" [attr.aria-expanded]="transcriptOpen()" (click)="toggleTranscript()">
             {{ transcriptOpen() ? 'Hide transcript' : 'Show transcript' }}
+          </button>
+        }
+        @if (meeting().hasAudio) {
+          <button type="button" class="btn" [disabled]="audioBusy()" (click)="downloadAudio()">
+            {{ audioBusy() ? 'Downloading…' : 'Download recording' }}
           </button>
         }
         <yank-saved-more [entry]="meeting()" (removed)="removed.emit()" />
@@ -105,6 +111,7 @@ export class SavedMeetingComponent {
   readonly segments = signal<readonly TranscriptSegment[]>([]);
   readonly busyTodo = signal<string | null>(null);
   readonly copied = signal(false);
+  readonly audioBusy = signal(false);
   readonly error = signal<string | null>(null);
 
   readonly sourceLine = computed(() => {
@@ -170,6 +177,26 @@ export class SavedMeetingComponent {
       if (this.meeting().id === meeting.id) {
         this.transcriptLoading.set(false);
       }
+    }
+  }
+
+  async downloadAudio(): Promise<void> {
+    const meeting = this.meeting();
+    this.audioBusy.set(true);
+    this.error.set(null);
+    try {
+      const blob = await this.saved.downloadFile({ files: meeting.files, mime: MEETING_AUDIO_MIME });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${meeting.name}.m4a`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
+    } catch (err) {
+      console.warn('Could not download the recording.', err);
+      this.error.set('Could not download the recording. Try again.');
+    } finally {
+      this.audioBusy.set(false);
     }
   }
 

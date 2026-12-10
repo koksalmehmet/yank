@@ -321,6 +321,27 @@ export class SyncApiService {
     onProgress?.(body.size, body.size);
   }
 
+  async putFileResuming(
+    auth: AccountAuth,
+    fileIdHex: string,
+    storedLength: number,
+    sealFrom: (chunk: number) => Promise<Blob>,
+    onProgress?: (doneBytes: number, totalBytes: number) => void
+  ): Promise<void> {
+    if (!(await this.supportsResumableUpload(auth.serverOrigin))) {
+      await this.putFile(auth, fileIdHex, await sealFrom(0), onProgress);
+      return;
+    }
+    const first = await this.startUpload(auth, `/v1/files/${fileIdHex}/upload`, storedLength);
+    if (first.done) {
+      onProgress?.(storedLength, storedLength);
+      return;
+    }
+    const chunk = Math.floor(first.offset / SEALED_CHUNK_BYTES);
+    const base = chunk === 0 ? 0 : first.offset;
+    await this.uploadResumable(auth, fileIdHex, await sealFrom(chunk), onProgress, base, storedLength, first);
+  }
+
   async cancelUpload(auth: AccountAuth, fileIdHex: string): Promise<void> {
     const response = await this.accountFetch(auth, 'DELETE', `/v1/files/${fileIdHex}/upload`, {}, 'use');
     if (!response.ok && response.status !== 404) {
@@ -689,25 +710,31 @@ export class SyncApiService {
     auth: AccountAuth,
     fileIdHex: string,
     stored: Blob,
-    onProgress?: (doneBytes: number, totalBytes: number) => void
+    onProgress?: (doneBytes: number, totalBytes: number) => void,
+    base = 0,
+    total = stored.size,
+    first: UploadProgress | null = null
   ): Promise<void> {
     const path = `/v1/files/${fileIdHex}/upload`;
-    let progress: UploadProgress | null = null;
+    let progress: UploadProgress | null = first;
     let failures = 0;
     for (;;) {
       try {
-        progress ??= await this.startUpload(auth, path, stored.size);
+        progress ??= await this.startUpload(auth, path, total);
         while (!progress.done) {
-          onProgress?.(progress.offset, stored.size);
+          onProgress?.(progress.offset, total);
           const sentFrom = progress.offset;
-          const end = nextUploadEnd(sentFrom, stored.size);
-          progress = await this.appendUpload(auth, path, sentFrom, stored.slice(sentFrom, end), stored.size);
+          if (sentFrom < base) {
+            throw new Error('The sync server went back past the part that was sealed again.');
+          }
+          const end = nextUploadEnd(sentFrom, total);
+          progress = await this.appendUpload(auth, path, sentFrom, stored.slice(sentFrom - base, end - base), total);
           failures = progress.offset > sentFrom ? 0 : failures + 1;
           if (failures > UPLOAD_RETRIES) {
             throw new Error('The sync server is not taking the upload.');
           }
         }
-        onProgress?.(stored.size, stored.size);
+        onProgress?.(total, total);
         return;
       } catch (err) {
         if (!isTransientFailure(err) || failures >= UPLOAD_RETRIES) {

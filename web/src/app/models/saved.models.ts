@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { FileDescriptor } from '../crypto/protocol';
-import type { RecordEnvelope } from './sync.models';
+import { canonicalJsonString, type RecordEnvelope } from './sync.models';
 
 /** The webhook token the "Save from the browser" switch makes. Items sent with it are saved, not imported as clips. */
 export const BROWSER_SAVE_TOKEN_NAME = 'Save from the browser';
@@ -34,6 +34,7 @@ export const GROUP_NAME_MAX_CHARS = 64;
 export const PAGE_TEXT_FILE = 'text';
 export const MEETING_TRANSCRIPT_FILE = 'transcript';
 export const FILE_CONTENT_FILE = 'content';
+export const MEETING_AUDIO_MIME = 'audio/mp4';
 export const VOICE_NAME_PREFIX = 'Voice memo';
 
 /** The item's own fields, as written: `{"saved": {...}}` holds one of these. */
@@ -141,6 +142,7 @@ export interface SavedMeeting extends SavedCommon {
   readonly decisions: readonly string[];
   readonly todos: readonly SavedTodo[];
   readonly hasTranscript: boolean;
+  readonly hasAudio: boolean;
 }
 
 export interface SavedFile extends SavedCommon {
@@ -315,6 +317,7 @@ export function parseSavedRecord(id: string, position: number, envelope: RecordE
         decisions: parseStrings(fieldValue(wire, 'decisions')),
         todos: parseTodos(fieldValue(wire, 'todos')),
         hasTranscript: boolField(wire, 'hasTranscript') === true && common.files[MEETING_TRANSCRIPT_FILE] !== undefined,
+        hasAudio: boolField(wire, 'hasAudio') === true && common.files[FILE_CONTENT_FILE] !== undefined,
       };
     }
     case 'file': {
@@ -356,7 +359,58 @@ export function parseSavedRecord(id: string, position: number, envelope: RecordE
 
 /** The item with one field set to `value`. Its clock is at least `now` and always later than the one it replaces. */
 export function withField(wire: SavedWire, key: string, value: unknown, now: number): SavedWire {
-  return { ...wire, [key]: { value, changedAt: Math.max(now, fieldClock(wire, key) + 1) } };
+  const previous = wire[key];
+  return { ...wire, [key]: { ...(isObject(previous) ? previous : {}), value, changedAt: Math.max(now, fieldClock(wire, key) + 1) } };
+}
+
+function isField(value: unknown): value is Record<string, unknown> {
+  return isObject(value) && 'value' in value && typeof value['changedAt'] === 'number';
+}
+
+function compareUtf8(a: string, b: string): number {
+  const encoder = new TextEncoder();
+  const left = encoder.encode(a);
+  const right = encoder.encode(b);
+  const shared = Math.min(left.length, right.length);
+  for (let index = 0; index < shared; index++) {
+    if (left[index] !== right[index]) {
+      return left[index] - right[index];
+    }
+  }
+  return left.length - right.length;
+}
+
+function mergedField(key: string, a: Record<string, unknown>, b: Record<string, unknown>): Record<string, unknown> {
+  const clockA = fieldClock({ field: a }, 'field');
+  const clockB = fieldClock({ field: b }, 'field');
+  if (clockA !== clockB) {
+    return clockA > clockB ? a : b;
+  }
+  if (key === 'deleted' && a['value'] !== b['value']) {
+    return a['value'] === true ? a : b;
+  }
+  return compareUtf8(canonicalJsonString(a['value']), canonicalJsonString(b['value'])) >= 0 ? a : b;
+}
+
+export function mergeLostSavedWrite(lost: RecordEnvelope, replay: RecordEnvelope, theirs: RecordEnvelope): RecordEnvelope {
+  const mine = lost.item['saved'];
+  const other = theirs.item['saved'];
+  const replayed = replay.item['saved'];
+  if (!isObject(mine) || !isObject(other) || !isObject(replayed) || boolField(replayed, 'deleted') === true) {
+    return replay;
+  }
+  const merged: SavedWire = { ...mine };
+  for (const [key, theirValue] of Object.entries(other)) {
+    const mineValue = mine[key];
+    if (isField(mineValue) && isField(theirValue)) {
+      merged[key] = mergedField(key, mineValue, theirValue);
+    } else if (key === 'createdAt' && typeof mineValue === 'number' && typeof theirValue === 'number') {
+      merged[key] = Math.min(mineValue, theirValue);
+    } else {
+      merged[key] = theirValue;
+    }
+  }
+  return { ...replay, item: { ...replay.item, saved: merged } };
 }
 
 /** Sets several fields at once; see `withField`. */

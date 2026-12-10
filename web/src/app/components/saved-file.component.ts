@@ -67,6 +67,7 @@ export class SavedFileComponent implements OnDestroy {
   readonly percent = signal(0);
   readonly error = signal<string | null>(null);
   private abort: AbortController | null = null;
+  private readonly openedUrls: string[] = [];
 
   /** The open file's id; unlike the file itself it does not change when the file is renamed or moved. */
   private readonly fileId = computed(() => this.file().id);
@@ -86,6 +87,9 @@ export class SavedFileComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.abort?.abort();
+    for (const url of this.openedUrls) {
+      URL.revokeObjectURL(url);
+    }
   }
 
   size(): string {
@@ -118,8 +122,8 @@ export class SavedFileComponent implements OnDestroy {
     await this.deliver(
       (blob) => {
         const url = URL.createObjectURL(blob);
+        this.openedUrls.push(url);
         tab.location.href = url;
-        setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
       },
       () => tab.close()
     );

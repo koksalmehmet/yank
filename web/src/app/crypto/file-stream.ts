@@ -7,6 +7,7 @@ import { aesGcmOpen, aesGcmSeal } from './primitives';
 import { Sha256Stream } from './sha256-stream';
 
 export const SEALED_CHUNK_BYTES = FILE_CHUNK_SIZE + GCM_TAG_SIZE;
+const VERSION_BYTES = 1;
 const FILE_ID_BYTES = 16;
 const FILE_KEY_BYTES = 32;
 const SEAL_CHUNKS_PER_READ = 4;
@@ -17,6 +18,10 @@ const DOWNLOAD_RETRY_BASE_MS = 500;
 export interface SealedFileBlob {
   readonly blob: Blob;
   readonly descriptor: FileDescriptor;
+}
+
+export function storedFileLength(descriptor: FileDescriptor): number {
+  return VERSION_BYTES + descriptor.length + GCM_TAG_SIZE * descriptor.chunks;
 }
 
 /** Fetches stored bytes `start` to `endInclusive` of one file. */
@@ -33,19 +38,23 @@ function sealedChunkLength(plainLength: number): number {
 export async function sealFileBlob(
   source: Blob,
   onProgress?: (doneBytes: number, totalBytes: number) => void,
-  existing?: FileDescriptor
+  existing?: FileDescriptor,
+  fromChunk = 0
 ): Promise<SealedFileBlob> {
   const fileId = existing ? base64UrlDecode(existing.id) : randomBytes(FILE_ID_BYTES);
   const fileKey = existing ? base64UrlDecode(existing.key) : randomBytes(FILE_KEY_BYTES);
   const aad = frame(utf8Encode('yank-sync/1/file-chunk'), fileId);
   const chunks = fileChunkCount(source.size);
+  const first = existing ? fromChunk : 0;
   const hash = new Sha256Stream();
-  let stored = new Blob([new Uint8Array([PROTOCOL_VERSION])]);
-  let chunkIndex = 0;
-  let offset = 0;
+  let stored = first === 0 ? new Blob([new Uint8Array([PROTOCOL_VERSION])]) : new Blob([]);
+  let chunkIndex = first;
+  let offset = first * FILE_CHUNK_SIZE;
   do {
     const piece = new Uint8Array(await source.slice(offset, offset + SEAL_READ_BYTES).arrayBuffer());
-    hash.update(piece);
+    if (first === 0) {
+      hash.update(piece);
+    }
     const sealedParts: Uint8Array<ArrayBuffer>[] = [];
     let pieceOffset = 0;
     do {
@@ -60,13 +69,16 @@ export async function sealFileBlob(
   } while (offset < source.size);
   return {
     blob: stored,
-    descriptor: {
-      id: base64UrlEncode(fileId),
-      key: base64UrlEncode(fileKey),
-      length: source.size,
-      chunks,
-      sha256: base64UrlEncode(hash.digest()),
-    },
+    descriptor:
+      existing !== undefined && first > 0
+        ? existing
+        : {
+            id: base64UrlEncode(fileId),
+            key: base64UrlEncode(fileKey),
+            length: source.size,
+            chunks,
+            sha256: base64UrlEncode(hash.digest()),
+          },
   };
 }
 

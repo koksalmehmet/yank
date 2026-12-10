@@ -405,6 +405,9 @@ interface SavedSection {
                   <button type="button" class="btn" (click)="discardVoice()">Discard</button>
                   <button type="button" class="btn primary" autofocus (click)="stopVoice()">Stop and save</button>
                 }
+                @case ('saving') {
+                  <button type="button" class="btn" (click)="discardVoice()">Cancel</button>
+                }
                 @case ('unsaved') {
                   <button type="button" class="btn" (click)="discardVoice()">Discard</button>
                   <button type="button" class="btn primary" autofocus (click)="retryVoice()">Save again</button>
@@ -746,7 +749,6 @@ export class SavedComponent implements OnInit {
     event.preventDefault();
     const next = list[nextIdx];
     this.selectedKey.set(next.key);
-    this.markOpened(next.entry);
     this.focusRow(next.key);
   }
 

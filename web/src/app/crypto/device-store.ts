@@ -221,7 +221,7 @@ export async function loadPendingUploads(address: string, accountId: string): Pr
     const fileIdHex = key.slice(prefix.length);
     const descriptor = isPendingUpload(value) ? await loadSealed(key, pendingUploadAad(accountId, fileIdHex)) : null;
     if (descriptor === null || !isPendingUpload(value)) {
-      await deleteRecord(pendingUploadStore, key);
+      await deletePendingUpload(address, accountId, fileIdHex);
       continue;
     }
     found.push({ fileIdHex, descriptor, source: value.source, item: value.item });
