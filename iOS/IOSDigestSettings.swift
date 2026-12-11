@@ -45,7 +45,7 @@ struct IOSDigestSettings: View {
 
     private func save(_ next: DigestSetting) {
         do {
-            try settings.chooseFields { try $0.setDigest(next, now: $1) }
+            try settings.chooseFields { (fields, now) throws(SyncedSettingFieldsError) in try fields.setDigest(next, now: now) }
             problem = nil
             runtime?.refreshDigest()
         } catch {

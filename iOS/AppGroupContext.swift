@@ -6,7 +6,7 @@ import Foundation
 /// The single App Group resolution boundary shared by the iOS host and its extensions.
 /// Missing entitlements fail closed: callers receive `nil` instead of silently switching
 /// to a process-local container or defaults suite.
-struct AppGroupContext {
+struct AppGroupContext: @unchecked Sendable {
     static let identifier = AppGroupContainer.identifier
 
     let container: AppGroupContainer

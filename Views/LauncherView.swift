@@ -139,8 +139,6 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-
-    @ViewBuilder
     private func draftEditor(_ open: LauncherLibraryDraft) -> some View {
         if open.kind == .text, AppLockController.shared.isLocked {
             AppLockPromptView(

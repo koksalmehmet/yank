@@ -156,8 +156,8 @@ final class TypedTextReceiver {
             text, isAccessibilityTrusted: true, validateTarget: validate,
             focusSettleDelay: .zero, focusSettler: { _ in },
             onWrite: { receipt in
-                if let before { clipboardRestore = (before, receipt.generation) }
-                else { clipboardRestore = nil }
+                if let before { self.clipboardRestore = (before, receipt.generation) }
+                else { self.clipboardRestore = nil }
             },
             eventDispatcher: { PasteController.dispatchPaste(to: nil, around: nil) }
         )

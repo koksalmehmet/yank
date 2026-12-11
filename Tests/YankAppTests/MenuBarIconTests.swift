@@ -15,8 +15,8 @@ struct MenuBarIconTests {
         #expect(image.accessibilityDescription == "Yank, capture paused")
     }
 
-    @Test func readyColorIconIsNotATemplate() {
-        #expect(!HubController.glyph(for: state()).isTemplate)
+    @Test func readyIconIsATemplate() {
+        #expect(HubController.glyph(for: state()).isTemplate)
     }
 
     @Test func theIconDrawsVisibly() throws {
@@ -49,7 +49,7 @@ struct MenuBarIconTests {
 struct YankBrandTests {
     @Test("Brand glyph preserves its amber color")
     func brandGlyphPreservesAmberColor() throws {
-        let renderer = ImageRenderer(content: YankBrandGlyph(size: 18))
+        let renderer = ImageRenderer(content: YankBrandGlyph())
         renderer.scale = 3
 
         let image = try #require(renderer.nsImage)

@@ -79,7 +79,7 @@ struct DictationDestination: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// The App Group values the keyboard and the app share for dictation.
-struct KeyboardDictationBridge: Sendable {
+struct KeyboardDictationBridge: @unchecked Sendable {
     private enum Key {
         static let command = "yank.dictation.command"
         static let snapshot = "yank.dictation.snapshot"

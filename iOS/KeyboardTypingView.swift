@@ -234,7 +234,7 @@ final class KeyboardTypingView: UIView {
         var stop = UIButton.Configuration.filled()
         stop.title = "Stop"
         stop.baseBackgroundColor = .yankText
-        stop.baseForegroundColor = UIColor(Color.yankSurface)
+        stop.baseForegroundColor = .yankDynamic(YankInk.surface)
         stop.cornerStyle = .capsule
         stop.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: Metric.stopInset, bottom: 0, trailing: Metric.stopInset)
         stopButton.configuration = stop

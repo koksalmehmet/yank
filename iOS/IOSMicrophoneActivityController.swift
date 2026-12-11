@@ -11,7 +11,8 @@ final class IOSMicrophoneActivityController {
 
     func show(_ purpose: MicrophoneActivityAttributes.Purpose, state: MicrophoneActivityAttributes.ContentState) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        if let activity {
+        if let current = activity {
+            nonisolated(unsafe) let activity = current
             Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
             return
         }
@@ -26,7 +27,8 @@ final class IOSMicrophoneActivityController {
     }
 
     func end() {
-        guard let activity else { return }
+        guard let current = activity else { return }
+        nonisolated(unsafe) let activity = current
         self.activity = nil
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
     }

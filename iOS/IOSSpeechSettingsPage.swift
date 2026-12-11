@@ -301,11 +301,11 @@ struct IOSSpeechSettingsPage: View {
     }
 
     private func chooseModel(_ id: String) {
-        choose { try $0.setSpeechModel(id, now: $1) }
+        choose { (fields, now) throws(SyncedSettingFieldsError) in try fields.setSpeechModel(id, now: now) }
     }
 
     private func chooseLanguage(_ code: String) {
-        choose { try $0.setSpeechLanguage(code, now: $1) }
+        choose { (fields, now) throws(SyncedSettingFieldsError) in try fields.setSpeechLanguage(code, now: now) }
     }
 
     private func choose(_ change: (inout SyncedSettingFields, Date) throws(SyncedSettingFieldsError) -> Void) {
@@ -371,7 +371,7 @@ private struct IOSVocabularyEditor: View {
     @discardableResult
     private func save(_ next: [SpeechVocabularyEntry]) -> Bool {
         do {
-            try settings.chooseFields { try $0.setVocabulary(next, now: $1) }
+            try settings.chooseFields { (fields, now) throws(SyncedSettingFieldsError) in try fields.setVocabulary(next, now: now) }
             problem = nil
             return true
         } catch {
@@ -426,7 +426,7 @@ private struct IOSReplacementsEditor: View {
     @discardableResult
     private func save(_ next: [WordReplacement]) -> Bool {
         do {
-            try settings.chooseFields { try $0.setReplacements(next, now: $1) }
+            try settings.chooseFields { (fields, now) throws(SyncedSettingFieldsError) in try fields.setReplacements(next, now: now) }
             problem = nil
             return true
         } catch {

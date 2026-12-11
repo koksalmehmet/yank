@@ -177,7 +177,7 @@ final class LauncherAISettings {
 
     /// Looks for the agents again and keeps what it finds.
     func findAgents() async {
-        agentLocation = await AgentCLILocator.locate(in: defaults)
+        agentLocation = await AgentCLILocator.locate()
         if let found = agentLocation, found.executables[agent] == nil, let first = AgentCLI.allCases.first(where: { found.executables[$0] != nil }) {
             agent = first
         }

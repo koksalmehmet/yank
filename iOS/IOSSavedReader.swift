@@ -193,7 +193,7 @@ struct IOSSavedReader: View {
 
     private func summarise() {
         let source = fullText
-        run("Summary") { try await IOSLibraryAI.summary(of: source) }
+        run("Summary") { () async throws(IOSLibraryAIError) -> String in try await IOSLibraryAI.summary(of: source) }
     }
 
     private func ask() {
@@ -201,7 +201,7 @@ struct IOSSavedReader: View {
         question = ""
         guard !asked.isEmpty else { return }
         let source = fullText
-        run(asked) { try await IOSLibraryAI.answer(asked, about: source) }
+        run(asked) { () async throws(IOSLibraryAIError) -> String in try await IOSLibraryAI.answer(asked, about: source) }
     }
 
     private func suggestGroup() {

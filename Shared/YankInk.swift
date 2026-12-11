@@ -23,6 +23,7 @@ enum YankInk {
     static let lateTint = 0xFFE1D8
     static let success = (light: 0x25704A, dark: 0x48BB78)
     static let successFill = (light: 0x2C7A52, dark: 0x48BB78)
+    static let onSuccess = (light: 0xFFFFFF, dark: 0x1A1916)
 
     /// Tag text uses `.primary` for legibility regardless of the digest-selected colour.
     static let tagPalette: [(light: Int, dark: Int)] = [

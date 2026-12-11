@@ -293,8 +293,8 @@ actor SpeechEngine {
         meetingTurns = []
         guard let id else { return }
         let model = try loadSpeakerModel(id)
-        guard model.diarizeInfo.supportsStreaming else { return }
         do {
+            guard try model.diarizeInfo.supportsStreaming else { return }
             meetingStream = try model.diarizeSession().stream()
         } catch {
             speechLog.error("The speech engine could not start telling speakers apart.")
