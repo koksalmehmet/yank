@@ -23,13 +23,16 @@ import {
   unwrapSeedWithPrf,
   wrapSeedWithPrf,
 } from '../crypto/passkey';
+import { rememberHeldChain, requireNotOlderChain } from '../crypto/held-chain';
 import {
   AccountKeys,
   FIXED_RECORD_ID,
   FIXED_RECORD_ID_HEX,
-  PairingRequestState,
-  createPairingRequest,
+  PairingAck,
+  PairingHelloState,
+  createScanOffer,
   deriveAccountKeys,
+  openPairingAck,
   openPairingResponse,
   openRecord,
   sealRecord,
@@ -37,14 +40,16 @@ import {
 import { GrantScope, PasskeySummary, canonicalJsonString, detectBrowserName } from '../models/sync.models';
 import { GrantService, type EstablishedGrant } from './grant.service';
 import type { StoredGrant } from '../crypto/device-store';
+import { KeyChainCollector } from './key-chain-collector.service';
 import { OidcService } from './oidc.service';
+import { WrapKeyService } from './wrap-key.service';
 import { ServerConfigService, validateSyncServerOrigin } from './server-config.service';
 import { AccountAuth, ApiError, SyncApiService } from './sync-api.service';
 
 const insecureSignInMessage = 'Sign in needs HTTPS, or HTTP on this computer.';
 const framedPageMessage = 'Open Yank in its own browser tab to sign in.';
 const returnRouteStorageKey = 'yank.returnRoute';
-const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/libraries', '/devices']);
+const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/saved', '/devices']);
 const pendingWritesBeforeRevokeMs = 5_000;
 
 export function sanitizeReturnRoute(url: string | null | undefined): string | null {
@@ -66,16 +71,26 @@ export interface ActiveSession {
 
 export interface PendingPasskeyUnlock {
   readonly serverOrigin: string;
-  readonly reason: 'no-prf' | 'rotated' | 'unwrapped' | 'browser-no-prf';
+  readonly reason: 'no-prf' | 'unwrapped' | 'browser-no-prf';
   readonly accountId: string;
   readonly passkeyId: string;
   readonly credentialId: string;
   readonly hasPrf: boolean;
 }
 
-export type BoundPairingRequest = PairingRequestState & {
+export type BoundPairingHello = PairingHelloState & {
   readonly serverOrigin: string;
 };
+
+export type BoundScanOffer = BoundPairingHello & {
+  /** What the QR code holds: the sync server address and the code after `#`. */
+  readonly link: string;
+};
+
+export type PairingProgress =
+  | { readonly state: 'waiting' }
+  | { readonly state: 'check'; readonly digits: string }
+  | { readonly state: 'paired' };
 
 export type PasskeySignInResult =
   | { readonly outcome: 'signed-in' }
@@ -99,6 +114,8 @@ function bytesToStandardBase64(bytes: Uint8Array): string {
 export class AuthService {
   private readonly api = inject(SyncApiService);
   private readonly grants = inject(GrantService);
+  private readonly collector = inject(KeyChainCollector);
+  private readonly wrapKeys = inject(WrapKeyService);
   private readonly serverConfig = inject(ServerConfigService);
   private readonly oidc = inject(OidcService);
   private readonly sessionState = signal<ActiveSession | null>(null);
@@ -149,12 +166,6 @@ export class AuthService {
     });
     this.grants.setRejected((address, accountId) => {
       this.signOutMatching(address, accountId);
-    });
-    this.api.setMovedHandler((origin, accountId) => {
-      const active = this.sessionState();
-      if (active && active.serverOrigin === origin && active.keys.accountHeader === accountId) {
-        void this.signOut(false, false, true, true, 'Your account key changed on another device. Sign in again to continue.');
-      }
     });
     this.api.setOidcRequiredHandler(() => {
       this.oidc.clearToken();
@@ -271,7 +282,7 @@ export class AuthService {
         return { outcome: 'cancelled' };
       }
       if (err instanceof DOMException && (err.name === 'NotSupportedError' || err.name === 'ConstraintError')) {
-        throw new Error('This authenticator cannot verify your identity. Use a pairing code instead.');
+        throw new Error('This authenticator cannot verify your identity. Scan the code with Yank on your phone instead.');
       }
       if (err instanceof DOMException && err.name === 'SecurityError') {
         throw new Error('Passkeys require HTTPS or localhost.');
@@ -364,32 +375,43 @@ export class AuthService {
       return { outcome: 'pairing-required', pending };
     }
 
+    const prfOutput = prf.output;
+    const credentialId = base64UrlDecode(finish.credentialId);
     let keys: AccountKeys | null = null;
     let established: EstablishedGrant | null = null;
+    let collectedChain = false;
     try {
       let seed: Uint8Array<ArrayBuffer>;
       try {
-        seed = await unwrapSeedWithPrf(
-          finish.wrappedSeed,
-          finish.prfSalt,
-          prf.output,
-          finish.accountId,
-          base64UrlDecode(finish.credentialId)
-        );
+        seed = await unwrapSeedWithPrf(finish.wrappedSeed, finish.prfSalt, prfOutput, finish.accountId, credentialId);
       } catch {
         throw new Error('Could not unlock account keys with this passkey.');
-      } finally {
-        prf.output.fill(0);
       }
       keys = await deriveAccountKeys(seed);
       if (keys.accountHeader !== finish.accountId) {
         throw new Error('Could not unlock account keys with this passkey.');
+      }
+      const keysAuth: AccountAuth = { serverOrigin, accountId: keys.accountHeader };
+      // A rotation this browser sent and did not see finish: the passkey still holds the chain from before it.
+      const settledChain = await this.collector.settleRotation(keysAuth, keys);
+      if (settledChain) {
+        const settledKeys = await deriveAccountKeys(settledChain);
+        wipeKeys(keys);
+        keys = settledKeys;
       }
       try {
         await this.verifyAccountMarker(keys, { serverOrigin, accountId: keys.accountHeader });
       } catch {
         throw new Error('Could not verify your account with this passkey.');
       }
+      const collected = await this.collector.collect(keysAuth, keys);
+      if (collected.kind === 'new') {
+        const newKeys = await deriveAccountKeys(collected.chain);
+        wipeKeys(keys);
+        keys = newKeys;
+      }
+      collectedChain = settledChain !== null || collected.kind !== 'none';
+      await requireNotOlderChain(serverOrigin, keys);
       if (this.serverConfig.origin() !== serverOrigin) {
         throw new Error('Sync server changed during sign-in.');
       }
@@ -409,6 +431,17 @@ export class AuthService {
       if (signOutGeneration !== this.signOutGeneration) {
         throw new Error('Sign-in was cancelled.');
       }
+      if (collectedChain) {
+        await this.storeCollectedChain(
+          { serverOrigin, accountId: keys.accountHeader },
+          finish.passkeyId,
+          credentialId,
+          keys,
+          prfOutput,
+          collected.kind !== 'none'
+        );
+      }
+      await this.rememberChain(serverOrigin, keys);
       this.sessionState.set({
         serverOrigin,
         keys,
@@ -435,7 +468,44 @@ export class AuthService {
         wipeKeys(keys);
       }
       throw err instanceof Error ? err : new Error('Could not sign in.');
+    } finally {
+      prfOutput.fill(0);
     }
+  }
+
+  /**
+   * Puts the chain this sign-in collected or settled under the passkey, then clears the wrap and the saved rotation.
+   * When that fails they stay, so the next sign-in finds them again, and this sign-in fails.
+   */
+  private async storeCollectedChain(
+    auth: AccountAuth,
+    passkeyId: string,
+    credentialId: Uint8Array,
+    keys: AccountKeys,
+    prfOutput: Uint8Array,
+    wrapWaiting: boolean
+  ): Promise<void> {
+    try {
+      await this.uploadPasskeyChain(auth, passkeyId, credentialId, keys, prfOutput);
+      if (wrapWaiting) {
+        await this.api.acknowledgeWrap(auth);
+      }
+      await this.collector.clearSavedRotation(auth, keys.accountHeader);
+    } catch (err) {
+      console.warn('Could not store the new account key under the passkey.', err);
+      throw new Error(PASSKEY_RETRY_MESSAGE);
+    }
+  }
+
+  private async uploadPasskeyChain(
+    headers: AccountAuth,
+    passkeyId: string,
+    credentialId: Uint8Array,
+    keys: AccountKeys,
+    prfOutput: Uint8Array
+  ): Promise<void> {
+    const wrapped = await wrapSeedWithPrf(keys.chain, prfOutput, keys.accountHeader, credentialId);
+    await this.api.updatePasskeySeed(headers, passkeyId, wrapped.prfSalt, wrapped.wrappedSeed);
   }
 
   async registerPasskey(name: string): Promise<PasskeyRegisterResult | null> {
@@ -485,7 +555,7 @@ export class AuthService {
     if (prf.output) {
       try {
         const wrapped = await wrapSeedWithPrf(
-          active.keys.seed,
+          active.keys.chain,
           prf.output,
           active.keys.accountHeader,
           credentialIdBytes
@@ -528,9 +598,6 @@ export class AuthService {
           if (err.status === 429) {
             throw new Error('Passkey limit reached. Revoke an unused passkey first.');
           }
-          if (err.status === 423) {
-            throw new Error('This account is temporarily frozen.');
-          }
           if (err.status === 413) {
             throw new Error('This authenticator response is too large to store.');
           }
@@ -544,14 +611,14 @@ export class AuthService {
       if (followUpOutput) {
         try {
           const wrapped = await wrapSeedWithPrf(
-            active.keys.seed,
+            active.keys.chain,
             followUpOutput,
             active.keys.accountHeader,
             credentialIdBytes
           );
           await this.api.updatePasskeySeed(headers, passkey.id, wrapped.prfSalt, wrapped.wrappedSeed);
           prfWrapped = true;
-          passkey = { ...passkey, hasPrf: true, hasWrappedSeed: true, seedInvalidated: false };
+          passkey = { ...passkey, hasPrf: true, hasWrappedSeed: true };
         } catch (wrapErr) {
           console.warn('Could not store wrapped key for passkey.', wrapErr);
         } finally {
@@ -564,46 +631,88 @@ export class AuthService {
     return { passkey, prfWrapped };
   }
 
-  async beginPairing(pairingCodeText: string): Promise<BoundPairingRequest> {
+  async beginScanSignIn(): Promise<BoundScanOffer> {
     const serverOrigin = this.requireSafeSignInOrigin();
     const serverAddress = normalizeServerAddress(serverOrigin);
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const request = await createPairingRequest(pairingCodeText, serverAddress, nowSeconds);
-    try {
-      await this.api.postPairingRequest(serverOrigin, request.pairingIdHex, request.message);
-    } catch (err) {
-      request.mlkemSeed.fill(0);
-      throw this.mapSignInError(err, 'Could not start pairing.');
-    }
-    return { ...request, serverOrigin };
+    const thumbprint = await this.grants.deviceKeyThumbprint(serverOrigin);
+    const wrapKey = (await this.wrapKeys.pair(serverOrigin)).publicKeyBytes;
+    const offer = await createScanOffer(serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName(), wrapKey);
+    const bound = await this.postHello(serverOrigin, offer.hello);
+    return { ...bound, link: `${serverOrigin}/pair#${offer.code}` };
   }
 
-  async pollPairing(request: BoundPairingRequest, signal?: AbortSignal): Promise<'waiting' | 'paired'> {
+  private async postHello(serverOrigin: string, hello: PairingHelloState): Promise<BoundPairingHello> {
+    try {
+      await this.api.postPairingRequest(serverOrigin, hello.pairingIdHex, hello.message);
+    } catch (err) {
+      hello.mlkemSeed.fill(0);
+      throw this.mapSignInError(err, 'Could not start pairing.');
+    }
+    return { ...hello, serverOrigin };
+  }
+
+  /**
+   * Reads what the other device has answered. The seed stays sealed until `confirmedDigits` equals the digits of the
+   * only answer there is, which is only after the person compared those digits on this screen with the other device;
+   * without that, anyone who saw the code could sign this browser into their own account.
+   */
+  async pollPairing2(
+    hello: BoundPairingHello,
+    confirmedDigits: string | null,
+    signal?: AbortSignal
+  ): Promise<PairingProgress> {
+    const messages = await this.fetchOpenPairing(hello, signal);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    let ack: PairingAck | null = null;
+    const others: Uint8Array<ArrayBuffer>[] = [];
+    for (const message of messages) {
+      const found = await openPairingAck(message, hello, nowSeconds);
+      if (found === null) {
+        others.push(message);
+      } else if (ack === null) {
+        ack = found;
+      } else {
+        throw new Error('Unexpected pairing response.');
+      }
+    }
+    if (ack === null) {
+      return { state: 'waiting' };
+    }
+    if (others.length > 1) {
+      throw new Error('Unexpected pairing response.');
+    }
+    if (others.length === 0 || confirmedDigits !== ack.digits) {
+      return { state: 'check', digits: ack.digits };
+    }
+    const seed = await openPairingResponse(others[0], hello, nowSeconds, ack.hostPublicKey);
+    await this.completePairing(hello.serverOrigin, seed, hello.requestHash);
+    return { state: 'paired' };
+  }
+
+  private async fetchOpenPairing(
+    request: { readonly serverOrigin: string; readonly expires: number; readonly pairingIdHex: string },
+    signal?: AbortSignal
+  ): Promise<Uint8Array<ArrayBuffer>[]> {
     const serverOrigin = this.requireSafeSignInOrigin();
     if (request.serverOrigin !== serverOrigin) {
       throw new Error('Sync server changed during pairing.');
     }
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    if (nowSeconds >= request.expires) {
-      throw new Error('Pairing code expired.');
+    if (Math.floor(Date.now() / 1000) >= request.expires) {
+      throw new Error('The code expired.');
     }
-    const messages = await this.api.fetchPairingResponses(serverOrigin, request.pairingIdHex, signal);
-    if (messages.length === 0) {
-      return 'waiting';
-    }
-    if (messages.length !== 1) {
-      throw new Error('Unexpected pairing response.');
-    }
-    const responseBytes = base64UrlDecode(messages[0]);
-    const seed = await openPairingResponse(responseBytes, request, Math.floor(Date.now() / 1000));
+    const messages = await this.api.fetchPairing(serverOrigin, 'response', request.pairingIdHex, signal);
+    return messages.map((message) => base64UrlDecode(message));
+  }
+
+  private async completePairing(serverOrigin: string, seed: Uint8Array<ArrayBuffer>, requestHash: Uint8Array): Promise<void> {
     const hadPendingPasskey = this.pendingPasskey !== null;
-    await this.unlockWithSeed(serverOrigin, seed, request.requestHash);
+    await this.unlockWithSeed(serverOrigin, seed, requestHash);
     await this.rewrapPendingPasskeyIfReady();
     this.sessionNoticeState.set(null);
     if (!hadPendingPasskey) {
       this.suggestPasskeyState.set(true);
     }
-    return 'paired';
   }
 
   async signOut(
@@ -701,14 +810,11 @@ export class AuthService {
         }
         return new Error('This client origin is not allowed by the sync server.');
       }
+      if (err.status === 403 && err.code === 'device-not-approved') {
+        return new Error('This account only lets approved devices in. Approve this browser from Devices on one of your devices.');
+      }
       if (err.status === 429) {
         return new Error('Too many attempts. Wait a moment and try again.');
-      }
-      if (err.status === 423) {
-        return new Error('This account is temporarily frozen.');
-      }
-      if (err.status === 410) {
-        return new Error('This account has moved to a new account key.');
       }
       if (err.code === 'invalid_dpop_proof' || err.code === 'use_dpop_nonce') {
         return new Error('Could not prove this browser to the server. Try again.');
@@ -761,6 +867,73 @@ export class AuthService {
     }
   }
 
+  /**
+   * Switches this tab to a longer key chain that was just made or collected, and stores it under the passkey that
+   * signed this tab in. Returns false when that passkey still holds the old chain, which can no longer sign in.
+   */
+  async adoptKeyChain(chain: Uint8Array<ArrayBuffer>): Promise<boolean> {
+    const active = this.sessionState();
+    if (!active) {
+      return true;
+    }
+    const keys = await deriveAccountKeys(chain);
+    if (keys.accountHeader !== active.keys.accountHeader) {
+      wipeKeys(keys);
+      throw new Error('The new key belongs to another account.');
+    }
+    await this.rememberChain(active.serverOrigin, keys);
+    this.sessionState.set({ ...active, keys });
+    active.keys.chain.fill(0);
+    return this.rewrapActivePasskey(active.passkeyId, keys);
+  }
+
+  /** Notes the newest key this browser holds. Failing to note it only weakens the older-key check, so it never blocks. */
+  private async rememberChain(serverOrigin: string, keys: AccountKeys): Promise<void> {
+    try {
+      await rememberHeldChain(serverOrigin, keys);
+    } catch (err) {
+      console.warn('Could not note the newest account key this browser holds.', err);
+    }
+  }
+
+  /** Stores the chain this tab holds under the passkey that signed it in. Returns false when that fails. */
+  storeChainInPasskey(): Promise<boolean> {
+    const active = this.sessionState();
+    return active ? this.rewrapActivePasskey(active.passkeyId, active.keys) : Promise.resolve(true);
+  }
+
+  private async rewrapActivePasskey(passkeyId: string | undefined, keys: AccountKeys): Promise<boolean> {
+    const headers = this.authHeaders;
+    if (!passkeyId || !headers) {
+      return true;
+    }
+    try {
+      const list = await this.api.listPasskeys(headers);
+      const passkey = list.passkeys.find((item) => item.id === passkeyId);
+      if (!passkey?.hasPrf) {
+        return true;
+      }
+      const credentialId = base64UrlDecode(passkey.credentialId);
+      const output = await this.evaluatePrfOnCredential(
+        toBuffer(credentialId),
+        clientRpId(),
+        await passkeyPrfEvalInput()
+      );
+      if (!output) {
+        return false;
+      }
+      try {
+        await this.uploadPasskeyChain(headers, passkey.id, credentialId, keys, output);
+        return true;
+      } finally {
+        output.fill(0);
+      }
+    } catch (err) {
+      console.warn('Could not update the passkey for the new key.', err);
+      return false;
+    }
+  }
+
   private async rewrapPendingPasskeyIfReady(): Promise<void> {
     const pending = this.pendingPasskey;
     const prfOutput = this.pendingPrfOutput;
@@ -781,7 +954,7 @@ export class AuthService {
         return;
       }
       const wrapped = await wrapSeedWithPrf(
-        active.keys.seed,
+        active.keys.chain,
         prfOutput,
         active.keys.accountHeader,
         base64UrlDecode(pending.credentialId)
@@ -837,6 +1010,7 @@ export class AuthService {
       if (signOutGeneration !== this.signOutGeneration) {
         throw new Error('Sign-in was cancelled.');
       }
+      await this.rememberChain(serverOrigin, keys);
       this.sessionState.set({
         serverOrigin,
         keys,
@@ -947,14 +1121,8 @@ export class AuthService {
       if ((err.status === 400 && err.code === 'invalid_grant') || err.status === 401 || err.status === 404) {
         return new Error('No account was found for this key on this server.');
       }
-      if (err.status === 410) {
-        return new Error('This account has moved to a new account key.');
-      }
       if (err.status === 429) {
         return new Error('Too many attempts. Wait a moment and try again.');
-      }
-      if (err.status === 423) {
-        return new Error('This account is temporarily frozen.');
       }
     }
     return err instanceof Error ? err : new Error('Could not reach the sync server.');
@@ -969,7 +1137,7 @@ export class AuthService {
       base64UrlDecode(markerRecord.salt),
       base64UrlDecode(markerRecord.ciphertext),
       keys.accountId,
-      keys.dataKey,
+      keys.dataKeys,
       'account',
       FIXED_RECORD_ID
     );
@@ -1016,14 +1184,18 @@ function isFramedPage(): boolean {
   }
 }
 
+export const PASSKEY_RETRY_MESSAGE = 'Couldn’t update your passkey. Try signing in again.';
+
 function isWebAuthnCancel(err: unknown): boolean {
   return err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'AbortError');
 }
 
 function wipeKeys(keys: AccountKeys): void {
-  keys.seed.fill(0);
+  keys.chain.fill(0);
   keys.authorityKey.fill(0);
-  keys.dataKey.fill(0);
+  for (const dataKey of keys.dataKeys) {
+    dataKey.fill(0);
+  }
   keys.pushKey.fill(0);
   keys.inboxKey.fill(0);
   keys.xwingSeed.fill(0);
@@ -1046,14 +1218,8 @@ function registerFailure(err: unknown): Error {
     if (err.status === 401 || err.status === 404) {
       return new Error('No account was found for this key on this server.');
     }
-    if (err.status === 410) {
-      return new Error('This account has moved to a new account key.');
-    }
     if (err.status === 429) {
       return new Error('Too many attempts. Wait a moment and try again.');
-    }
-    if (err.status === 423) {
-      return new Error('This account is temporarily frozen.');
     }
     return new Error('Could not register this browser.');
   }

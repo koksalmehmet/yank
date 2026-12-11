@@ -152,7 +152,7 @@ func sealInboxDocument(rec inboxKeyRecord, accountID, itemID string, doc inboxDo
 	padded := padJSON(payload)
 	defer clear(padded)
 	if maxPadded > 0 && len(padded) > maxPadded {
-		return nil, nil, errQuota
+		return nil, nil, errItemTooLarge
 	}
 	label := "yank-sync/1/inbox"
 	seal := sealInbox

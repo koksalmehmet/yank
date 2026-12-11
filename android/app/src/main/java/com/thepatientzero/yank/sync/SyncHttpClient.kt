@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -30,6 +31,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -43,13 +45,160 @@ internal class AccountGenerationElement(val generation: Long) : AbstractCoroutin
     companion object Key : CoroutineContext.Key<AccountGenerationElement>
 }
 
+/** `GET /v1/info` lists this when the server runs pairing 2. */
+const val FEATURE_PAIRING_2 = "pairing-2"
+
+/** `GET /v1/info` lists this when the server changes the account key on removal and holds a recovery key apart. */
+const val FEATURE_KEY_ROTATION = "key-rotation"
+
+/** The answer of a gated account to a device that no existing device approved. */
+const val DEVICE_NOT_APPROVED_CODE = "device-not-approved"
+const val DEVICE_NOT_APPROVED_MESSAGE = "This phone isn't approved yet. Approve it on a device you already use."
+
 class SyncHttpException(
     val statusCode: Int,
     val errorCode: String,
     val conflictRecord: RemoteRecord? = null,
-    val movedSuccessor: String? = null,
     val accountGone: Boolean = false,
-) : IOException("Sync server error $statusCode ($errorCode)")
+) : IOException(
+    if (errorCode == DEVICE_NOT_APPROVED_CODE) DEVICE_NOT_APPROVED_MESSAGE else "Sync server error $statusCode ($errorCode)",
+)
+
+/** A device signed in to the account on the server: an app, or a browser that signed in with a passkey. */
+@Serializable
+data class ServerDevice(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val current: Boolean = false,
+    /** SHA-256 of the pairing request that admitted the device, as base64url. */
+    val requestHash: String? = null,
+    /** The device's key thumbprint, its wrap key and the mac that vouches for them, as base64url. */
+    val thumbprint: String? = null,
+    val wrapKey: String? = null,
+    val mac: String? = null,
+    /** When the device was added, in seconds since 1970; 0 when the server does not say. */
+    val createdAt: Long = 0L,
+    /** When the server last saw the device, in seconds since 1970; 0 when it never did. */
+    val lastSeenAt: Long = 0L,
+)
+
+@Serializable
+data class ServerDeviceList(
+    /** Once true, the server signs in only devices that an existing device approved. */
+    val gated: Boolean = false,
+    /** How many times the account key has changed. */
+    val epoch: Int = 0,
+    /** True once the account has a recovery key that is separate from its account key. */
+    val recovery: Boolean = false,
+    /** When the recovery key was made or last replaced, in seconds since 1970; 0 when the account has none. */
+    val recoverySetAt: Long = 0L,
+    /** The public recovery data that a device checks against its mac before it seals a new chain to it. */
+    val recoveryData: ServerRecoveryData? = null,
+    val devices: List<ServerDevice> = emptyList(),
+)
+
+@Serializable
+private data class ApproveDeviceBody(
+    val thumbprint: String,
+    val name: String,
+    val kind: String,
+    val requestHash: String? = null,
+    val wrapKey: String,
+    val mac: String,
+)
+
+@Serializable
+private data class WrapKeyBody(
+    val wrapKey: String,
+    val mac: String,
+    val ref: String,
+)
+
+@Serializable
+private data class RecoveryHandleBody(
+    val handle: String,
+)
+
+/** The recovery data of an account as a device uploads it: the public keys, their mac and the sealed chain (unpadded base64url). */
+@Serializable
+data class ServerRecovery(
+    val handle: String,
+    /** The public recovery authority key. */
+    val key: String,
+    val sealKey: String,
+    val mac: String,
+    val blob: String,
+)
+
+/** The recovery data the server keeps besides the blob. */
+@Serializable
+data class ServerRecoveryData(
+    val handle: String,
+    val key: String,
+    val sealKey: String,
+    val mac: String,
+)
+
+/** New recovery data with the epoch of the chain its blob seals, for `POST /v1/recovery/replace`. */
+@Serializable
+data class ServerRecoveryReplacement(
+    val handle: String,
+    val key: String,
+    val sealKey: String,
+    val mac: String,
+    val blob: String,
+    val epoch: Int,
+)
+
+/**
+ * The entry of the device that rotated the key, as the receiving device checks it. [macs] holds that device's mac
+ * under the data key of each earlier epoch, oldest first, so a device at any earlier epoch can check it.
+ */
+@Serializable
+data class ServerWrapSender(
+    val thumbprint: String,
+    val wrapKey: String,
+    val macs: List<String>,
+    val name: String,
+    val kind: String,
+)
+
+/** One device that stays through a rotation: its new mac and, unless it rotates, the whole new chain wrapped to it. */
+@Serializable
+data class ServerRotationWrap(
+    val id: String,
+    val wrapKey: String,
+    val mac: String,
+    val wrapped: String,
+)
+
+@Serializable
+data class ServerRotation(
+    val from: Int,
+    val to: Int,
+    val remove: String,
+    val authority: String,
+    val recovery: ServerRecovery,
+    val sender: ServerWrapSender,
+    val wraps: List<ServerRotationWrap>,
+    val drop: List<String>,
+)
+
+/** A wrap of a new account key chain, addressed to this device. */
+@Serializable
+data class ServerSelfWrap(
+    val epoch: Int,
+    val sender: ServerWrapSender,
+    val wrapped: String,
+)
+
+@Serializable
+data class ServerRecoveryBlob(
+    val account: String,
+    val epoch: Int,
+    val blob: String,
+)
 
 @Serializable
 data class ServerInfo(
@@ -58,7 +207,11 @@ data class ServerInfo(
     val maxFileBytes: Long = 268435456L,
     val maxWaitSeconds: Int = 30,
     val push: Boolean = false,
-)
+    val features: List<String> = emptyList(),
+    val resumableUpload: Boolean = false,
+) {
+    val rotatesKeys: Boolean get() = FEATURE_KEY_ROTATION in features
+}
 
 @Serializable
 data class RemoteRecord(
@@ -97,10 +250,15 @@ data class PutRecordResponse(
 )
 
 @Serializable
+data class UploadState(
+    val offset: Long,
+    val done: Boolean = false,
+)
+
+@Serializable
 data class ErrorBody(
     val error: String = "unknown",
     val record: RemoteRecord? = null,
-    val successor: String? = null,
 )
 
 @Serializable
@@ -234,7 +392,11 @@ class SyncHttpClient(
         }
     }
 
-    suspend fun signIn(serverAddress: String, keys: AccountKeys) {
+    /**
+     * Signs this device in. With [recoveryAuthorityKey] the proof is made with the recovery key's authority
+     * key and sent with `recovery=1`, which a server accepts from a device that holds the recovery key.
+     */
+    suspend fun signIn(serverAddress: String, keys: AccountKeys, recoveryAuthorityKey: ByteArray? = null) {
         val generation = boundGeneration()
         val name = SyncCrypto.deviceLabel(deviceName())
         singleFlight(keys.accountHeader) {
@@ -244,6 +406,7 @@ class SyncHttpClient(
                 name = name,
                 accountGone = false,
                 generation = generation,
+                recoveryAuthorityKey = recoveryAuthorityKey,
             )
         }
     }
@@ -341,7 +504,7 @@ class SyncHttpClient(
         keys: AccountKeys,
         fileIdHex: String,
         sourceFile: File,
-    ) = withAccountAttempt(serverAddress, "PUT", "/v1/files/$fileIdHex", keys) { headers ->
+    ) = withAccountAttempt(serverAddress, "PUT", "/v1/files/$fileIdHex", keys) { headers, _ ->
         withContext(Dispatchers.IO) {
             val length = sourceFile.length()
             val connection = openConnection(
@@ -377,41 +540,156 @@ class SyncHttpClient(
         }
     }
 
+    suspend fun uploadFileResumable(
+        serverAddress: String,
+        keys: AccountKeys,
+        fileIdHex: String,
+        sourceFile: File,
+    ) {
+        val length = sourceFile.length()
+        var restarts = 0
+        while (true) {
+            try {
+                var state = startUpload(serverAddress, keys, fileIdHex, length)
+                while (!state.done) {
+                    state = sendUploadPart(serverAddress, keys, fileIdHex, sourceFile, length, state.offset)
+                }
+                return
+            } catch (error: IOException) {
+                val refused = error is SyncHttpException && error.statusCode < STATUS_SERVER_ERROR &&
+                    error.statusCode != STATUS_REQUEST_TIMEOUT && error.statusCode != STATUS_TOO_MANY_REQUESTS
+                restarts++
+                if (refused || restarts > MAX_UPLOAD_RESTARTS) throw error
+                Log.w(TAG, "Upload of $fileIdHex stopped, asking the server where to continue: ${error.message}")
+                delay(UPLOAD_RETRY_DELAY_MS * restarts)
+            }
+        }
+    }
+
+    suspend fun abandonUpload(serverAddress: String, keys: AccountKeys, fileIdHex: String) {
+        val response = account(
+            method = "DELETE",
+            serverAddress = serverAddress,
+            path = "/v1/files/$fileIdHex/upload",
+            keys = keys,
+        )
+        if (response.status != 204 && response.status != STATUS_NOT_FOUND) throw parseError(response.status, response.body)
+    }
+
+    private suspend fun startUpload(serverAddress: String, keys: AccountKeys, fileIdHex: String, length: Long): UploadState {
+        val response = sendJson(
+            serverAddress,
+            keys,
+            "POST",
+            "/v1/files/$fileIdHex/upload",
+            """{"length":$length}""".toByteArray(Charsets.UTF_8),
+        )
+        if (response.status == STATUS_PAYLOAD_TOO_LARGE && yankErrorCode(response.body) == FILE_TOO_LARGE_CODE) {
+            throw SyncHttpException(statusCode = STATUS_PAYLOAD_TOO_LARGE, errorCode = SyncEngine.TOO_LARGE_CODE)
+        }
+        ensureOk(response.status, response.body)
+        return decodeJson(UploadState.serializer(), response.body)
+    }
+
+    private suspend fun sendUploadPart(
+        serverAddress: String,
+        keys: AccountKeys,
+        fileIdHex: String,
+        sourceFile: File,
+        length: Long,
+        offset: Long,
+    ): UploadState {
+        val onBoundary = offset == 0L || (offset - 1L) % SEALED_CHUNK_BYTES == 0L
+        if (!onBoundary || offset >= length) throw IOException("The server asked for an upload offset that is not a chunk boundary")
+        val chunksStart = if (offset == 0L) 1L else offset
+        val end = minOf(length, chunksStart + UPLOAD_PART_CHUNKS * SEALED_CHUNK_BYTES)
+        val part = withContext(Dispatchers.IO) {
+            ByteArray((end - offset).toInt()).also { bytes ->
+                RandomAccessFile(sourceFile, "r").use { file ->
+                    file.seek(offset)
+                    file.readFully(bytes)
+                }
+            }
+        }
+        val response = account(
+            method = "PATCH",
+            serverAddress = serverAddress,
+            path = "/v1/files/$fileIdHex/upload",
+            keys = keys,
+            extraHeaders = mapOf(
+                "Content-Type" to "application/octet-stream",
+                UPLOAD_OFFSET_HEADER to offset.toString(),
+            ),
+            body = part,
+            readTimeoutMs = FILE_TRANSFER_TIMEOUT_MS,
+        )
+        if (response.status != STATUS_CONFLICT) ensureOk(response.status, response.body)
+        val state = try {
+            decodeJson(UploadState.serializer(), response.body)
+        } catch (error: SerializationException) {
+            throw parseError(response.status, response.body)
+        }
+        if (!state.done && state.offset <= offset) throw IOException("The server did not take the part of the upload")
+        return state
+    }
+
+    /**
+     * Downloads the sealed file to [destFile]. When [destFile] already holds the first part of the same file, only the rest is
+     * asked for (a Range request), so a large download that broke off carries on where it stopped. The part is kept when the
+     * connection fails and removed when the file is gone from the server or the data is too big.
+     */
     suspend fun downloadFileTo(
         serverAddress: String,
         keys: AccountKeys,
         fileIdHex: String,
         destFile: File,
         maxBytes: Long,
-    ) = withAccountAttempt(serverAddress, "GET", "/v1/files/$fileIdHex", keys) { headers ->
+    ) = withAccountAttempt(serverAddress, "GET", "/v1/files/$fileIdHex", keys) { firstHeaders, newProof ->
         withContext(Dispatchers.IO) {
-            val connection = openConnection(
-                method = "GET",
-                url = "$serverAddress/v1/files/$fileIdHex",
-                headers = headers,
-                readTimeoutMs = FILE_TRANSFER_TIMEOUT_MS,
-            )
-            try {
-                val status = connection.responseCode
-                if (status != 200) {
-                    val errorBody = connection.errorStream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
-                    throw parseError(status, errorBody)
-                }
-                if (isHtmlContentType(connection.contentType)) throw IOException(UNREACHABLE)
-                val declaredLength = connection.contentLengthLong
-                if (declaredLength > maxBytes) {
-                    throw SyncHttpException(statusCode = 413, errorCode = "too-large")
-                }
-                var total = 0L
+            var headers = firstHeaders
+            var restarted = false
+            while (true) {
+                val have = destFile.takeIf { it.isFile }?.length() ?: 0L
+                val resumeFrom = have.takeIf { it in 1 until maxBytes } ?: 0L
+                val requestHeaders = if (resumeFrom > 0L) headers + (RANGE_HEADER to "bytes=$resumeFrom-") else headers
+                val connection = openConnection(
+                    method = "GET",
+                    url = "$serverAddress/v1/files/$fileIdHex",
+                    headers = requestHeaders,
+                    readTimeoutMs = FILE_TRANSFER_TIMEOUT_MS,
+                )
                 try {
+                    val status = connection.responseCode
+                    if (status == STATUS_RANGE_NOT_SATISFIABLE && resumeFrom > 0L && !restarted) {
+                        destFile.delete()
+                        restarted = true
+                        headers = newProof()
+                        continue
+                    }
+                    if (status != 200 && status != STATUS_PARTIAL_CONTENT) {
+                        val errorBody = connection.errorStream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
+                        if (status == STATUS_NOT_FOUND && yankErrorCode(errorBody) != null) destFile.delete()
+                        throw parseError(status, errorBody)
+                    }
+                    if (isHtmlContentType(connection.contentType)) throw IOException(UNREACHABLE)
+                    val appending = status == STATUS_PARTIAL_CONTENT && resumeFrom > 0L &&
+                        connection.getHeaderField(CONTENT_RANGE_HEADER)?.startsWith("bytes $resumeFrom-") == true
+                    val already = if (appending) resumeFrom else 0L
+                    val declaredLength = connection.contentLengthLong
+                    if (declaredLength >= 0L && already + declaredLength > maxBytes) {
+                        destFile.delete()
+                        throw SyncHttpException(statusCode = 413, errorCode = "too-large")
+                    }
+                    var total = already
                     connection.inputStream.use { input ->
-                        FileOutputStream(destFile).use { output ->
+                        FileOutputStream(destFile, appending).use { output ->
                             val buffer = ByteArray(STREAM_BUFFER_SIZE)
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read <= 0) break
                                 total += read
                                 if (total > maxBytes) {
+                                    destFile.delete()
                                     throw SyncHttpException(statusCode = 413, errorCode = "too-large")
                                 }
                                 output.write(buffer, 0, read)
@@ -419,12 +697,10 @@ class SyncHttpClient(
                             output.fd.sync()
                         }
                     }
-                } catch (error: Exception) {
-                    destFile.delete()
-                    throw error
+                    return@withContext
+                } finally {
+                    connection.disconnect()
                 }
-            } finally {
-                connection.disconnect()
             }
         }
     }
@@ -476,6 +752,139 @@ class SyncHttpClient(
             keys = keys,
         )
         if (response.status != 204 && response.status != 404) throw parseError(response.status, response.body)
+    }
+
+    suspend fun listDevices(serverAddress: String, keys: AccountKeys): ServerDeviceList {
+        val response = account(
+            method = "GET",
+            serverAddress = serverAddress,
+            path = "/v1/devices",
+            keys = keys,
+        )
+        ensureOk(response.status, response.body)
+        return decodeJson(ServerDeviceList.serializer(), response.body)
+    }
+
+    /**
+     * Admits the DPoP key of a device that is about to join, with the wrap key and mac that let a later key
+     * change reach it. Do this before the device signs in.
+     */
+    suspend fun approveDevice(
+        serverAddress: String,
+        keys: AccountKeys,
+        thumbprint: ByteArray,
+        name: String,
+        kind: String,
+        requestHash: ByteArray?,
+        wrapKey: ByteArray,
+        mac: ByteArray,
+    ) {
+        val payload = json.encodeToString(
+            ApproveDeviceBody.serializer(),
+            ApproveDeviceBody(
+                thumbprint = SyncCrypto.base64UrlEncode(thumbprint),
+                name = name,
+                kind = kind,
+                requestHash = requestHash?.let(SyncCrypto::base64UrlEncode),
+                wrapKey = SyncCrypto.base64UrlEncode(wrapKey),
+                mac = SyncCrypto.base64UrlEncode(mac),
+            ),
+        ).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/devices/approve", payload))
+    }
+
+    /** Records this device's own wrap key and the mac an approving device made for it. */
+    suspend fun setWrapKey(serverAddress: String, keys: AccountKeys, wrapKey: ByteArray, mac: ByteArray, ref: ByteArray) {
+        val payload = json.encodeToString(
+            WrapKeyBody.serializer(),
+            WrapKeyBody(
+                wrapKey = SyncCrypto.base64UrlEncode(wrapKey),
+                mac = SyncCrypto.base64UrlEncode(mac),
+                ref = SyncCrypto.base64UrlEncode(ref),
+            ),
+        ).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/devices/wrap-key", payload))
+    }
+
+    /** The wrap of the newest account key addressed to this device, or null when none waits. */
+    suspend fun fetchWrap(serverAddress: String, keys: AccountKeys): ServerSelfWrap? {
+        val response = account(method = "GET", serverAddress = serverAddress, path = "/v1/devices/self/wrap", keys = keys)
+        if (response.status == 404) return null
+        ensureOk(response.status, response.body)
+        return decodeJson(ServerSelfWrap.serializer(), response.body)
+    }
+
+    suspend fun acknowledgeWrap(serverAddress: String, keys: AccountKeys) {
+        val response = account(method = "DELETE", serverAddress = serverAddress, path = "/v1/devices/self/wrap", keys = keys)
+        if (response.status != 204 && response.status != 404) throw parseError(response.status, response.body)
+    }
+
+    /** Changes the account to its next key epoch in one step. */
+    suspend fun rotateAccount(serverAddress: String, keys: AccountKeys, rotation: ServerRotation) {
+        val payload = json.encodeToString(ServerRotation.serializer(), rotation).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/account/rotate", payload))
+    }
+
+    /** Stores the first recovery data of an account that has none. The server answers 409 when it has some. */
+    suspend fun createRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
+        val payload = json.encodeToString(ServerRecovery.serializer(), recovery).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/recovery", payload))
+    }
+
+    /** Like [createRecovery], but an account that has recovery data already is left as it is. */
+    suspend fun setRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
+        try {
+            createRecovery(serverAddress, keys, recovery)
+        } catch (error: SyncHttpException) {
+            if (error.statusCode != STATUS_CONFLICT) throw error
+        }
+    }
+
+    /**
+     * Swaps the recovery data of an account that has some, for a blob that seals the chain of [epoch]. The server answers
+     * 404 when there is none to replace and 409 `epoch-mismatch` when the account is at another epoch.
+     */
+    suspend fun replaceRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery, epoch: Int) {
+        val replacement = ServerRecoveryReplacement(recovery.handle, recovery.key, recovery.sealKey, recovery.mac, recovery.blob, epoch)
+        val payload = json.encodeToString(ServerRecoveryReplacement.serializer(), replacement).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/recovery/replace", payload))
+    }
+
+    /** The recovery blob filed under a recovery handle, or null for an unknown handle. Needs no sign-in. */
+    suspend fun fetchRecoveryBlob(serverAddress: String, handle: ByteArray): ServerRecoveryBlob? {
+        val payload = json.encodeToString(
+            RecoveryHandleBody.serializer(),
+            RecoveryHandleBody(SyncCrypto.base64UrlEncode(handle)),
+        ).toByteArray(Charsets.UTF_8)
+        val response = execute(
+            method = "POST",
+            url = "$serverAddress/v1/recovery/fetch",
+            headers = mapOf("Content-Type" to "application/json"),
+            body = payload,
+        )
+        if (response.status == 404) return null
+        ensureOk(response.status, response.body)
+        return decodeJson(ServerRecoveryBlob.serializer(), response.body)
+    }
+
+    private suspend fun sendJson(serverAddress: String, keys: AccountKeys, method: String, path: String, payload: ByteArray): RawHttp =
+        account(
+            method = method,
+            serverAddress = serverAddress,
+            path = path,
+            keys = keys,
+            extraHeaders = mapOf("Content-Type" to "application/json"),
+            body = payload,
+        )
+
+    private fun expectNoContent(response: RawHttp) {
+        if (response.status != 204) throw parseError(response.status, response.body)
+    }
+
+    /** The thumbprint of the key this phone signs in with on [serverAddress]. */
+    suspend fun deviceKeyThumbprint(serverAddress: String): ByteArray = withContext(Dispatchers.IO) {
+        val (x, y) = deviceKeys.coordinates(serverAddress)
+        SyncCrypto.jwkThumbprint(x, y)
     }
 
     suspend fun listInboxTokens(serverAddress: String, keys: AccountKeys): List<InboxTokenInfo> {
@@ -680,19 +1089,19 @@ class SyncHttpClient(
         method: String,
         path: String,
         keys: AccountKeys,
-        block: suspend (Map<String, String>) -> T,
+        block: suspend (headers: Map<String, String>, newProof: suspend () -> Map<String, String>) -> T,
     ): T {
         requirePath(path)
         val token = tokenFor(serverAddress, keys, rejected = null)
         try {
-            return block(proofHeaders(serverAddress, method, path, token))
+            return block(proofHeaders(serverAddress, method, path, token)) { proofHeaders(serverAddress, method, path, token) }
         } catch (error: SyncHttpException) {
             if (error.statusCode != 401 || error.errorCode == "oidc-required" || error.errorCode == "invalid_dpop_proof") {
                 throw error
             }
             val next = tokenFor(serverAddress, keys, rejected = token)
             if (next == token) throw error
-            return block(proofHeaders(serverAddress, method, path, next))
+            return block(proofHeaders(serverAddress, method, path, next)) { proofHeaders(serverAddress, method, path, next) }
         }
     }
 
@@ -760,7 +1169,6 @@ class SyncHttpClient(
             try {
                 return refresh(serverAddress, keys, grant, generation)
             } catch (error: SyncHttpException) {
-                if (error.statusCode == 410) throw error
                 if (!isInvalidGrant(error)) throw error
                 withContext(Dispatchers.IO) { vault.deleteGrant(keys.accountHeader) }
             }
@@ -807,15 +1215,16 @@ class SyncHttpClient(
         name: String,
         accountGone: Boolean,
         generation: Long,
+        recoveryAuthorityKey: ByteArray? = null,
     ): StoredGrant {
         val label = SyncCrypto.deviceLabel(name)
         try {
-            return signInOnce(serverAddress, keys, label, generation)
+            return signInOnce(serverAddress, keys, label, generation, recoveryAuthorityKey)
         } catch (error: SyncHttpException) {
             if (!isInvalidGrant(error)) throw error
         }
         try {
-            return signInOnce(serverAddress, keys, label, generation)
+            return signInOnce(serverAddress, keys, label, generation, recoveryAuthorityKey)
         } catch (error: SyncHttpException) {
             if (isInvalidGrant(error) && accountGone) {
                 throw SyncHttpException(statusCode = 400, errorCode = "invalid_grant", accountGone = true)
@@ -829,6 +1238,7 @@ class SyncHttpClient(
         keys: AccountKeys,
         name: String,
         generation: Long,
+        recoveryAuthorityKey: ByteArray? = null,
     ): StoredGrant {
         if (serverAddress.any { it.code > 0x7f }) throw SyncCryptoException("Server address must be ASCII")
         val challenge = executeNonce(
@@ -856,7 +1266,7 @@ class SyncHttpClient(
         val proof = withContext(Dispatchers.IO) {
             val (x, y) = deviceKeys.coordinates(serverAddress)
             SyncCrypto.authorityProof(
-                authorityKey = keys.authorityKey,
+                authorityKey = recoveryAuthorityKey ?: keys.authorityKey,
                 serverPublicKey = serverKey,
                 accountId = keys.accountId,
                 challengeId = challengeId,
@@ -876,6 +1286,7 @@ class SyncHttpClient(
                 "proof" to SyncCrypto.base64UrlEncode(proof),
                 "name" to name,
                 "kind" to "app",
+                *(if (recoveryAuthorityKey != null) arrayOf("recovery" to "1") else emptyArray()),
             ),
         )
         if (token.status != 200) throw parseError(token.status, token.body)
@@ -1201,7 +1612,6 @@ class SyncHttpClient(
             statusCode = status,
             errorCode = parsed.error,
             conflictRecord = parsed.record,
-            movedSuccessor = parsed.successor,
         )
     }
 
@@ -1379,11 +1789,27 @@ class SyncHttpClient(
 
     companion object {
         private const val TAG = "YankSyncHttp"
+        private const val STATUS_CONFLICT = 409
+        private const val STATUS_PAYLOAD_TOO_LARGE = 413
+        private const val STATUS_SERVER_ERROR = 500
+        private const val STATUS_REQUEST_TIMEOUT = 408
+        private const val STATUS_TOO_MANY_REQUESTS = 429
+        private const val UPLOAD_RETRY_DELAY_MS = 1_000L
+        private const val FILE_TOO_LARGE_CODE = "file-too-large"
+        private const val UPLOAD_OFFSET_HEADER = "Yank-Upload-Offset"
+        private const val SEALED_CHUNK_BYTES = (SyncCrypto.FILE_CHUNK_SIZE + SyncCrypto.GCM_TAG_LENGTH).toLong()
+        private const val UPLOAD_PART_CHUNKS = 3L
+        private const val MAX_UPLOAD_RESTARTS = 5
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         private const val DEFAULT_READ_TIMEOUT_MS = 20_000
         private const val REVOKE_TIMEOUT_MS = 5_000
         private const val FILE_TRANSFER_TIMEOUT_MS = 60_000
         private const val STREAM_BUFFER_SIZE = 32 * 1024
+        private const val RANGE_HEADER = "Range"
+        private const val CONTENT_RANGE_HEADER = "Content-Range"
+        private const val STATUS_PARTIAL_CONTENT = 206
+        private const val STATUS_NOT_FOUND = 404
+        private const val STATUS_RANGE_NOT_SATISFIABLE = 416
         private const val MAX_CONTROL_RESPONSE_BYTES = 16L * 1024L * 1024L
         private const val MAX_ERROR_BODY_BYTES = 2L * 1024L * 1024L
         private const val THUMBPRINT_HEX_LENGTH = SyncCrypto.KEY_LENGTH * 2
@@ -1400,6 +1826,7 @@ class SyncHttpClient(
             "invalid_dpop_proof",
             "oidc-required",
             "forbidden",
+            DEVICE_NOT_APPROVED_CODE,
         )
 
         private fun escapeJsonString(text: String): String {

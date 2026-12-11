@@ -17,7 +17,8 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipRepository
-import com.thepatientzero.yank.data.HistoryClipLimit
+import com.thepatientzero.yank.YankApplication
+import com.thepatientzero.yank.data.LinkCleaner
 import com.thepatientzero.yank.data.RetentionPeriod
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,7 +57,8 @@ object ClipboardCapture {
         return extras.getBoolean(sensitiveKey, false) || extras.getBoolean(LEGACY_IS_SENSITIVE_KEY, false)
     }
 
-    fun isAllowedExternalImageUri(context: Context, uri: Uri, intentFlags: Int): Boolean {
+    /** Whether another app may hand Yank this stream: a content link it granted read access to, and not one of Yank's own. */
+    fun isAllowedExternalFileUri(context: Context, uri: Uri, intentFlags: Int): Boolean {
         if (!"content".equals(uri.scheme, ignoreCase = true)) return false
         val authority = uri.authority?.takeIf { it.isNotBlank() } ?: return false
         if ((intentFlags and Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) return false
@@ -65,6 +67,11 @@ object ClipboardCapture {
         val providerInfo = context.packageManager.resolveContentProvider(authority, 0)
         if (providerInfo != null && providerInfo.applicationInfo?.uid == Process.myUid()) return false
         if (providerInfo != null && providerInfo.packageName == context.packageName) return false
+        return true
+    }
+
+    fun isAllowedExternalImageUri(context: Context, uri: Uri, intentFlags: Int): Boolean {
+        if (!isAllowedExternalFileUri(context, uri, intentFlags)) return false
         val resolvedType = try {
             context.contentResolver.getType(uri)
         } catch (error: Exception) {
@@ -80,17 +87,17 @@ object ClipboardCapture {
         repository: ClipRepository,
         sourceLabel: String = "Clipboard",
         retention: RetentionPeriod? = null,
-        historyLimit: HistoryClipLimit? = null,
+        forgetSensitive: Boolean = true,
     ): CaptureResult {
         if (retention != null) {
-            repository.pruneHistory(retention, historyLimit)
+            repository.pruneHistory(retention)
         }
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             ?: return CaptureResult.Empty
         val clip = manager.primaryClip ?: return CaptureResult.Empty
         if (clip.itemCount == 0) return CaptureResult.Empty
         val description = clip.description
-        if (isSensitive(description)) return CaptureResult.SkippedSensitive
+        if (forgetSensitive && isSensitive(description)) return CaptureResult.SkippedSensitive
 
         val selfCopyNonce = description?.extras?.getString(EXTRA_SELF_COPY_ID)
         if (selfCopyNonce != null && selfCopyNonce == repository.lastSelfCopyNonce) {
@@ -110,8 +117,9 @@ object ClipboardCapture {
                             sourceApp = sourceLabel,
                         )
                         if (saved != null && retention != null) {
-                            repository.pruneHistory(retention, historyLimit)
+                            repository.pruneHistory(retention)
                         }
+                        ClipboardAutoClear.arm(context)
                         if (saved != null) CaptureResult.Saved(saved) else CaptureResult.SkippedDuplicate
                     }
                     ImageReadOutcome.TooLarge ->
@@ -135,10 +143,33 @@ object ClipboardCapture {
             sourceApp = label ?: sourceLabel,
         )
         if (saved != null && retention != null) {
-            repository.pruneHistory(retention, historyLimit)
+            repository.pruneHistory(retention)
+        }
+        val clean = cleanLinkForCopy(context, text)
+        if (clean != text) {
+            // The original stays in history; the clipboard now holds the link without tracking.
+            copyPlainText(context, repository, clean)
+        } else {
+            ClipboardAutoClear.arm(context)
         }
         return if (saved != null) CaptureResult.Saved(saved) else CaptureResult.SkippedDuplicate
     }
+
+    /** The link to put on the clipboard for [text]: without tracking when the setting is on, else [text] itself. */
+    fun cleanLinkForCopy(context: Context, text: String): String {
+        val settings = (context.applicationContext as? YankApplication)?.settingsStore?.settings?.value
+        if (settings?.cleanLinks != true) return text
+        val cleaner = linkCleaner ?: try {
+            LinkCleaner.load(context.applicationContext).also { linkCleaner = it }
+        } catch (error: Exception) {
+            Log.w(TAG, "Unable to read the link rules: ${error.message}", error)
+            return text
+        }
+        return cleaner.clean(text)
+    }
+
+    @Volatile
+    private var linkCleaner: LinkCleaner? = null
 
     suspend fun copyToClipboard(
         context: Context,
@@ -157,6 +188,7 @@ object ClipboardCapture {
                     data.description.extras = PersistableBundle().apply { putString(EXTRA_SELF_COPY_ID, nonce) }
                     repository.lastSelfCopyNonce = nonce
                     manager.setPrimaryClip(data)
+                    ClipboardAutoClear.arm(context)
                     true
                 } catch (error: Exception) {
                     Log.w(TAG, "Unable to copy image clip to clipboard: ${error.message}", error)
@@ -165,7 +197,7 @@ object ClipboardCapture {
             }
         }
         val raw = repository.fullTextFor(clip) ?: return false
-        val text = if (plainTextOnly) stripFormatting(raw) else raw
+        val text = cleanLinkForCopy(context, if (plainTextOnly) stripFormatting(raw) else raw)
         return copyPlainText(context, repository, text, sensitive = false)
     }
 
@@ -191,6 +223,7 @@ object ClipboardCapture {
             }
             data.description.extras = extras
             manager.setPrimaryClip(data)
+            ClipboardAutoClear.arm(context)
             true
         } catch (error: Exception) {
             Log.w(TAG, "Unable to write clipboard text: ${error.message}", error)

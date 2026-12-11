@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,13 +22,7 @@ import (
 const (
 	storageVersion        = 1
 	accountStorageVersion = 2
-	accountMarkerID       = "00000000000000000000000000000000"
 	recordHeaderSize      = 56
-	freezeTime            = time.Hour
-	freezeAttempt         = 24 * time.Hour
-	maxFreezeSuccessors   = 64
-	movedRetention        = 30 * 24 * time.Hour
-	stagedRetention       = 7 * 24 * time.Hour
 	tempPrefix            = ".tmp-"
 	purgePrefix           = ".purge-"
 )
@@ -35,28 +30,26 @@ const (
 var (
 	errExists = errors.New("already exists")
 	errQuota  = errors.New("account quota exceeded")
-	errFrozen = errors.New("account frozen")
 	errDisk   = errors.New("account storage unavailable")
 )
 
+// errItemTooLarge is one item over its own size limit, which is not the account running out of space.
+var errItemTooLarge = errors.New("item too large")
+
 type accountState struct {
-	Version          int       `json:"version"`
-	AuthorityKey     []byte    `json:"authorityKey"`
-	Position         uint64    `json:"position"`
-	FrozenUntil      time.Time `json:"frozenUntil,omitzero"`
-	FreezeStart      time.Time `json:"freezeStart,omitzero"`
-	FreezeThumb      []byte    `json:"freezeThumb,omitempty"`
-	FreezeSuccessors []string  `json:"freezeSuccessors,omitempty"`
-	MovedAt          time.Time `json:"movedAt,omitzero"`
-	Successor        string    `json:"successor,omitempty"`
-	Predecessor      string    `json:"predecessor,omitempty"`
-	CreatedAt        time.Time `json:"createdAt,omitzero"`
-	InboxKey         []byte    `json:"inboxKey,omitempty"`
+	Version      int              `json:"version"`
+	AuthorityKey []byte           `json:"authorityKey"`
+	Position     uint64           `json:"position"`
+	CreatedAt    time.Time        `json:"createdAt,omitzero"`
+	InboxKey     []byte           `json:"inboxKey,omitempty"`
+	Gated        bool             `json:"gated,omitempty"`
+	Devices      []approvedDevice `json:"devices,omitempty"`
+	// Epoch counts key rotations; Recovery is the recovery data of the current epoch.
+	Epoch    int             `json:"epoch,omitempty"`
+	Recovery *recoveryRecord `json:"recovery,omitempty"`
+	// RecoverySetAt is when the recovery data was last set: at account creation, a rotation or a replacement.
+	RecoverySetAt time.Time `json:"recoverySetAt,omitzero"`
 }
-
-type movedError struct{ successor string }
-
-func (movedError) Error() string { return "account moved" }
 
 type recordKey struct {
 	Collection string `json:"collection"`
@@ -82,21 +75,22 @@ type account struct {
 	id  string
 	dir string
 
-	mu          sync.Mutex
-	state       accountState
-	failed      bool
-	purging     bool
-	moveCleaned bool
-	used        int64
-	byKey       []recordEntry
-	byPosition  []recordEntry
-	inbox       []inboxEntry
-	tokens      []tokenEntry
-	shares      []shareEntry
-	grants      []grantEntry
-	passkeys    []passkeyEntry
-	libraryRev  uint64
-	changed     chan struct{}
+	mu               sync.Mutex
+	state            accountState
+	failed           bool
+	purging          bool
+	used             int64
+	uploads          map[string]*pendingUpload
+	redundantUploads map[string][]string
+	byKey            []recordEntry
+	byPosition       []recordEntry
+	inbox            []inboxEntry
+	tokens           []tokenEntry
+	shares           []shareEntry
+	grants           []grantEntry
+	passkeys         []passkeyEntry
+	libraryRev       uint64
+	changed          chan struct{}
 }
 
 type diskStore struct {
@@ -114,7 +108,7 @@ type diskStore struct {
 	invites      map[string]string
 }
 
-func openStore(root string) (*diskStore, error) {
+func openStore(root string, logger *log.Logger) (*diskStore, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -147,7 +141,7 @@ func openStore(root string) (*diskStore, error) {
 		if !entry.IsDir() || !validID(name) {
 			continue
 		}
-		account, err := loadAccount(store, name)
+		account, err := loadAccount(store, name, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -157,11 +151,6 @@ func openStore(root string) (*diskStore, error) {
 		return nil, err
 	}
 	for _, account := range store.accounts {
-		if !account.state.MovedAt.IsZero() {
-			if _, err := store.cleanMovedAccountLocked(account); err != nil {
-				return nil, err
-			}
-		}
 		if err := store.adopt(account); err != nil {
 			return nil, err
 		}
@@ -190,7 +179,7 @@ func makeDataDir(path string) error {
 	return syncDirectory(parent)
 }
 
-func loadAccount(store *diskStore, id string) (*account, error) {
+func loadAccount(store *diskStore, id string, logger *log.Logger) (*account, error) {
 	dir := filepath.Join(store.root, id)
 	if err := cleanTemps(dir); err != nil {
 		return nil, err
@@ -234,6 +223,12 @@ func loadAccount(store *diskStore, id string) (*account, error) {
 	if err := a.pruneOrphanPasskeyGrants(store); err != nil {
 		return nil, err
 	}
+	if err := a.bindUnboundPasskeys(time.Now()); err != nil {
+		return nil, err
+	}
+	if err := a.loadUploads(logger); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 
@@ -245,18 +240,6 @@ func validAccountState(state accountState) bool {
 		rec, ok := storedInboxRecord(state.InboxKey)
 		rec.clear()
 		if !ok {
-			return false
-		}
-	}
-	freezeSet := !state.FrozenUntil.IsZero() || !state.FreezeStart.IsZero() || len(state.FreezeThumb) != 0 || len(state.FreezeSuccessors) != 0
-	if !freezeSet {
-		return true
-	}
-	if len(state.FreezeThumb) != x25519KeySize || state.FreezeStart.IsZero() {
-		return false
-	}
-	for _, id := range state.FreezeSuccessors {
-		if !validID(id) {
 			return false
 		}
 	}
@@ -376,7 +359,7 @@ func (s *diskStore) get(id string) *account {
 	return s.accounts[id]
 }
 
-func (s *diskStore) create(id string, authority []byte, predecessor string, now time.Time) (created *account, err error) {
+func (s *diskStore) create(id string, authority []byte, now time.Time) (created *account, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.accounts[id] != nil {
@@ -388,7 +371,7 @@ func (s *diskStore) create(id string, authority []byte, predecessor string, now 
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 
-	for _, name := range []string{"records", "files", "inbox", "tokens", "shares", "grants", "passkeys"} {
+	for _, name := range []string{"records", "files", "inbox", "tokens", "shares", "grants", "passkeys", uploadsDir} {
 		child := filepath.Join(dir, name)
 		if err := os.Mkdir(child, 0700); err != nil {
 			return nil, err
@@ -398,8 +381,7 @@ func (s *diskStore) create(id string, authority []byte, predecessor string, now 
 		}
 	}
 	state := accountState{
-		Version: accountStorageVersion, AuthorityKey: append([]byte(nil), authority...),
-		Predecessor: predecessor, CreatedAt: now,
+		Version: accountStorageVersion, AuthorityKey: append([]byte(nil), authority...), CreatedAt: now,
 	}
 	if err := writeState(dir, state); err != nil {
 		return nil, err
@@ -408,7 +390,7 @@ func (s *diskStore) create(id string, authority []byte, predecessor string, now 
 	if err := os.Rename(dir, final); err != nil {
 		return nil, err
 	}
-	a := &account{id: id, dir: final, state: state, changed: make(chan struct{})}
+	a := &account{id: id, dir: final, state: state, uploads: make(map[string]*pendingUpload), changed: make(chan struct{})}
 	s.accounts[id] = a
 	if err := syncDirectory(s.root); err != nil {
 		a.failed = true
@@ -417,19 +399,7 @@ func (s *diskStore) create(id string, authority []byte, predecessor string, now 
 	return a, nil
 }
 
-func (s *diskStore) cleanMovedAccountLocked(a *account) ([]string, error) {
-	if a.moveCleaned {
-		return nil, nil
-	}
-	// MovedAt persists before cleanup starts, allowing startup or maintenance to finish it.
-	passkeyErr := s.clearMovedAccountPasskeysLocked(a)
-	notifyIDs, libraryErr := s.detachMovedAccountLibraries(a.id, a.state.MovedAt)
-	err := errors.Join(passkeyErr, libraryErr)
-	a.moveCleaned = err == nil
-	return notifyIDs, err
-}
-
-func (s *diskStore) purge(now time.Time) ([]string, error) {
+func (s *diskStore) purge(now time.Time) error {
 	s.mu.RLock()
 	accounts := make([]*account, 0, len(s.accounts))
 	for _, a := range s.accounts {
@@ -437,51 +407,13 @@ func (s *diskStore) purge(now time.Time) ([]string, error) {
 	}
 	s.mu.RUnlock()
 
-	var notifyIDs []string
 	var failures error
 	for _, a := range accounts {
 		a.mu.Lock()
-		var cleanupErr error
-		if !a.state.MovedAt.IsZero() {
-			var ids []string
-			ids, cleanupErr = s.cleanMovedAccountLocked(a)
-			notifyIDs = append(notifyIDs, ids...)
-			failures = errors.Join(failures, cleanupErr)
-		}
-		if cleanupErr == nil && !a.state.MovedAt.IsZero() && !now.Before(a.state.MovedAt.Add(movedRetention)) {
-			failures = errors.Join(failures, s.remove(a))
-		} else {
-			failures = errors.Join(failures, s.expireLocked(a, now))
-		}
-		predecessor := a.state.Predecessor
+		failures = errors.Join(failures, s.expireLocked(a, now), a.expireUploads(now))
 		a.mu.Unlock()
-		if predecessor != "" {
-			failures = errors.Join(failures, s.settleStaged(a, predecessor, now))
-		}
 	}
-	ids, err := s.purgeLibraries(now)
-	return append(notifyIDs, ids...), errors.Join(failures, err)
-}
-
-func (s *diskStore) settleStaged(a *account, predecessor string, now time.Time) error {
-	p := s.get(predecessor)
-	if p == nil {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return s.remove(a)
-	}
-	defer lockBoth(a, p)()
-	switch {
-	case a.state.Predecessor == "":
-		return nil
-	case p.state.Successor == a.id:
-		state := a.state
-		state.Predecessor = ""
-		return a.saveState(state)
-	case p.state.Successor != "" || !now.Before(a.state.CreatedAt.Add(stagedRetention)):
-		return s.remove(a)
-	}
-	return nil
+	return errors.Join(failures, s.purgeLibraries(now))
 }
 
 func (s *diskStore) remove(a *account) error {
@@ -509,14 +441,8 @@ func (s *diskStore) remove(a *account) error {
 }
 
 func (a *account) check(now time.Time, write bool) error {
-	if !a.state.MovedAt.IsZero() {
-		return movedError{a.state.Successor}
-	}
 	if a.failed {
 		return errDisk
-	}
-	if write && now.Before(a.state.FrozenUntil) {
-		return errFrozen
 	}
 	return nil
 }
@@ -607,14 +533,12 @@ func (s *diskStore) adopt(a *account) error {
 		}
 		s.shares[share.id] = a.id
 	}
-	if a.state.MovedAt.IsZero() {
-		for _, pk := range a.passkeys {
-			loc := passkeyLoc{account: a.id, id: pk.id}
-			if old, ok := s.passkeys[pk.credentialID]; ok && old != loc {
-				return errors.New("repeated passkey")
-			}
-			s.passkeys[pk.credentialID] = loc
+	for _, pk := range a.passkeys {
+		loc := passkeyLoc{account: a.id, id: pk.id}
+		if old, ok := s.passkeys[pk.credentialID]; ok && old != loc {
+			return errors.New("repeated passkey")
 		}
+		s.passkeys[pk.credentialID] = loc
 	}
 	for _, grant := range a.grants {
 		loc := grantLoc{account: a.id, id: grant.id}

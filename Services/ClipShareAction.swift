@@ -5,7 +5,7 @@ import AppKit
 
 @MainActor
 enum ClipShareAction {
-    static func share(_ clip: ClipboardItem, choice: ClipShareChoice, store: ClipboardStore,
+    static func share(_ clip: ClipboardItem, store: ClipboardStore,
                       account: ServerSyncController?) async -> (copied: Bool, message: String) {
         guard let auth = AppLockController.shared.authorizePaste() else {
             return (false, ClipShareSealer.lockedFailureMessage)
@@ -22,7 +22,6 @@ enum ClipShareAction {
         }
         switch await ClipShareSealer.createLink(
             payload: sharePayload,
-            choice: choice,
             account: account,
             shouldContinue: isAuthorized
         ) {
@@ -31,8 +30,11 @@ enum ClipShareAction {
                 await account.deleteShare(id: created.id)
                 return (false, ClipShareSealer.lockedFailureMessage)
             }
-            guard PasteController.copyTextToClipboard(created.url) != nil else { return (false, "Could not copy the link") }
-            return (true, "Copied · \(choice.linkLimits)")
+            guard PasteController.copyTextToClipboard(created.url) != nil else {
+                await account.deleteShare(id: created.id)
+                return (false, "Could not copy the link")
+            }
+            return (true, "Link copied")
         case .failure(let error):
             return (false, error.message)
         }

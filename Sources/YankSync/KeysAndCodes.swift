@@ -10,6 +10,22 @@ public struct AccountKeys: Sendable {
     public let pushKey: Data
     public let inboxKey: Data
     let xwingSeed: Data
+    /// Data keys of the other keys of the chain, newest first. A record is sealed under `dataKey`; a reader that
+    /// tries `dataKeys` in order opens every record the chain still reads.
+    public let retiredDataKeys: [Data]
+
+    init(accountID: Data, authorityKey: Data, dataKey: Data, pushKey: Data, inboxKey: Data, xwingSeed: Data,
+         retiredDataKeys: [Data] = []) {
+        self.accountID = accountID
+        self.authorityKey = authorityKey
+        self.dataKey = dataKey
+        self.pushKey = pushKey
+        self.inboxKey = inboxKey
+        self.xwingSeed = xwingSeed
+        self.retiredDataKeys = retiredDataKeys
+    }
+
+    public var dataKeys: [Data] { [dataKey] + retiredDataKeys }
 
     public var accountHeader: String { Wire.hex(accountID) }
 }
@@ -23,8 +39,22 @@ public extension YankSync {
         try crypto.randomBytes(count: Wire.idSize)
     }
 
+    /// The keys of an account. `seed` is a key chain: the original 20-byte seed first, then up to 15 newer ones.
+    /// Identity, push and inbox keys stay with the first seed; the authority and data keys follow the last.
+    /// The chain does not say how many times the account has rotated; the server does.
     func accountKeys(seed: Data) throws(SyncError) -> AccountKeys {
-        try accountKeys(prk: seedPRK(seed))
+        guard Wire.isKeyChainSize(seed.count) else { throw .invalidLength }
+        let chain = Wire.chainKeys(seed)
+        let first = try accountKeys(prk: seedPRK(chain[0]))
+        guard chain.count > 1 else { return first }
+        let last = try accountKeys(prk: seedPRK(chain[chain.count - 1]))
+        var retired: [Data] = []
+        for earlier in chain.dropLast().reversed() {
+            retired.append(try accountKeys(prk: seedPRK(earlier)).dataKey)
+        }
+        return AccountKeys(accountID: first.accountID, authorityKey: last.authorityKey, dataKey: last.dataKey,
+                           pushKey: first.pushKey, inboxKey: first.inboxKey, xwingSeed: first.xwingSeed,
+                           retiredDataKeys: retired)
     }
 
     func recoveryKey(seed: Data) throws(SyncError) -> String {

@@ -3,6 +3,7 @@
 
 package com.thepatientzero.yank.ui.settings
 
+import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -10,11 +11,11 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,142 +23,112 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.thepatientzero.yank.BuildConfig
-import com.thepatientzero.yank.data.AppLockTimeout
+import com.thepatientzero.yank.data.AiProvider
 import com.thepatientzero.yank.data.ClipRepository
-import com.thepatientzero.yank.data.HistoryClipLimit
 import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.RetentionPeriod
 import com.thepatientzero.yank.data.SettingsStore
-import com.thepatientzero.yank.data.YankAccent
 import com.thepatientzero.yank.data.YankSettings
 import com.thepatientzero.yank.security.AppLockAvailability
 import com.thepatientzero.yank.security.AppLockManager
+import com.thepatientzero.yank.speech.hasMicrophonePermission
+import com.thepatientzero.yank.sync.NoticeNotifier
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
-import com.thepatientzero.yank.ui.components.CopiedCapsule
-import com.thepatientzero.yank.ui.components.DrawnTick
-import com.thepatientzero.yank.ui.components.YankWordmark
+import com.thepatientzero.yank.ui.components.GroupCard
+import com.thepatientzero.yank.ui.components.GroupRow
+import com.thepatientzero.yank.ui.components.GroupTitle
+import com.thepatientzero.yank.ui.components.YankChoiceRow
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
+import com.thepatientzero.yank.ui.components.YankSwitch
+import com.thepatientzero.yank.ui.components.YankToast
 import com.thepatientzero.yank.ui.onboarding.TileAddOutcome
+import com.thepatientzero.yank.ui.onboarding.isYankKeyboardEnabled
 import com.thepatientzero.yank.ui.onboarding.requestAddSaveClipboardTile
-import com.thepatientzero.yank.ui.theme.LocalHapticsEnabled
 import com.thepatientzero.yank.ui.theme.LocalYankColors
-import com.thepatientzero.yank.ui.theme.YankControlTarget
-import com.thepatientzero.yank.ui.theme.YankHairline
 import com.thepatientzero.yank.ui.theme.YankHaptic
 import com.thepatientzero.yank.ui.theme.YankSpace
-import com.thepatientzero.yank.ui.theme.YankTypeScale
+import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val SETTINGS_TAG = "YankSettings"
-private const val CAPSULE_DURATION_MS = 1500L
+private const val TOAST_DURATION_MS = 1500L
 private const val PRIVACY_POLICY_URL = "https://github.com/koksalmehmet/yank/blob/main/PRIVACY.md"
 private const val SUPPORT_URL = "https://github.com/koksalmehmet/yank/blob/main/SUPPORT.md"
 private const val REPORT_ISSUE_URL = "https://github.com/koksalmehmet/yank/issues/new"
+private val TOP_BAR_HEIGHT = 52.dp
+private val TOP_BAR_SIDE = 72.dp
+private val TOAST_BOTTOM = 48.dp
 
-private data class PendingLimitConfirmation(
-    val limit: HistoryClipLimit,
-    val deletingCount: Int,
+/** What "Empty the clipboard in" offers, in seconds. The synced value may be any number up to an hour. */
+private val AUTO_CLEAR_OPTIONS = listOf(
+    0 to "Never",
+    30 to "30 seconds",
+    60 to "1 minute",
+    300 to "5 minutes",
+    900 to "15 minutes",
+    3600 to "1 hour",
 )
+
+private fun autoClearLabel(seconds: Int): String =
+    AUTO_CLEAR_OPTIONS.firstOrNull { it.first == seconds }?.second ?: "$seconds seconds"
 
 private data class PendingRetentionConfirmation(
     val retention: RetentionPeriod,
     val deletingCount: Int,
 )
 
-private enum class SettingsItemId(val section: String, val keywords: List<String>) {
-    ACCENT(
-        "General",
-        listOf(
-            "accent", "colour", "color", "theme", "amber", "terracotta",
-            "rose", "plum", "indigo", "teal", "forest", "graphite",
-        ),
-    ),
-    DYNAMIC_COLOR("General", listOf("dynamic colour", "dynamic color", "wallpaper", "material", "theme")),
-    HAPTICS("General", listOf("haptics", "haptic feedback", "vibration", "touch")),
-    APP_LOCK("General", listOf("lock yank", "biometric", "fingerprint", "face", "pin", "password", "privacy", "security")),
-    APP_LOCK_TIMEOUT("General", listOf("require after", "lock", "timeout", "idle", "after", "privacy")),
-    PAUSE_CAPTURE("Clipboard", listOf("pause capture", "resume", "record clipboard", "stop", "automatic", "clipboard")),
-    CAPTURE_ON_OPEN("Clipboard", listOf("capture when yank opens", "foreground", "sensitive", "clipboard")),
-    HISTORY_LIMIT("Clipboard", listOf("history limit", "keep", "capacity", "maximum clips", "count", "size")),
-    RETENTION("Clipboard", listOf("keep clips for", "keep history", "retention", "expire", "auto-delete", "delete old copies", "age")),
-    KEYBOARD("Clipboard", listOf("yank keyboard", "ime", "input method", "paste")),
-    QUICK_TILE("Clipboard", listOf("quick settings tile", "save clipboard", "shade")),
-    CLEAR_HISTORY("Clipboard", listOf("clear history", "delete all clips", "erase clipboard")),
-    SYNC("Sync", listOf("your server", "sync", "account", "pair", "qr", "recovery key", "devices", "headers", "web", "inbox", "webhook", "disconnect")),
-    ABOUT_VERSION("About", listOf("about yank", "version")),
-    PRIVACY_POLICY("About", listOf("privacy policy", "data", "legal")),
-    SUPPORT("About", listOf("support", "help", "guide", "docs")),
-    REPORT_ISSUE("About", listOf("report an issue", "bug", "feedback", "github")),
-    ;
-
-    fun matches(normalizedQuery: String): Boolean {
-        if (normalizedQuery.isEmpty()) return true
-        if (section.lowercase().contains(normalizedQuery)) return true
-        return keywords.any { it.contains(normalizedQuery) }
-    }
+/** The four pages Settings opens from its top rows, in the order every client shows them. */
+private enum class SettingsPage(val title: String) {
+    GENERAL("General"),
+    HISTORY("History"),
+    DEVICES("Devices"),
+    COMMANDS("Commands"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class AppLockProblem(val message: String, val offersSecuritySettings: Boolean)
+
 @Composable
 fun SettingsScreen(
     settings: YankSettings,
@@ -167,89 +138,77 @@ fun SettingsScreen(
     pendingDeleteController: PendingDeleteController,
     syncEngine: SyncEngine,
     syncState: SyncUiState,
+    aiProvider: AiProvider,
     onBack: () -> Unit,
-    onOpenSync: () -> Unit,
+    onOpenDevices: () -> Unit,
+    onOpenSpeech: () -> Unit,
+    onOpenTypeOn: () -> Unit,
+    onOpenMeetings: () -> Unit,
+    onOpenDigest: () -> Unit,
+    onAddDevice: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val yankColors = LocalYankColors.current
-    val hapticsEnabled = LocalHapticsEnabled.current
+    val colors = LocalYankColors.current
 
-    var searchQuery by remember { mutableStateOf("") }
-    var showHistoryLimitDialog by remember { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    val scrollState = rememberScrollState()
+    BackHandler(enabled = page != null) { page = null }
+    LaunchedEffect(page) { scrollState.scrollTo(0) }
+
     var showRetentionDialog by remember { mutableStateOf(false) }
-    var showLockTimeoutDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
-    var pendingLimitConfirm by remember { mutableStateOf<PendingLimitConfirmation?>(null) }
+    var showAutoClearDialog by remember { mutableStateOf(false) }
+    var showProviderDialog by remember { mutableStateOf(false) }
+    val providerConfig by aiProvider.config.collectAsState()
+    var noticesOn by remember { mutableStateOf(NoticeNotifier.canNotify(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { noticesOn = NoticeNotifier.canNotify(context) }
+
+    fun openNoticeSettings() {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+        )
+    }
+
+    val noticePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) noticesOn = NoticeNotifier.canNotify(context) else openNoticeSettings()
+    }
+    var showAbout by remember { mutableStateOf(false) }
     var pendingRetentionConfirm by remember { mutableStateOf<PendingRetentionConfirmation?>(null) }
+    var appLockProblem by remember { mutableStateOf<AppLockProblem?>(null) }
+    var tileHint by remember { mutableStateOf<String?>(null) }
 
-    var appLockError by remember { mutableStateOf<String?>(null) }
-    var appLockNeedsSecuritySettings by remember { mutableStateOf(false) }
-    var tileInlineHint by remember { mutableStateOf<String?>(null) }
+    var toastVisible by remember { mutableStateOf(false) }
+    var toastLabel by remember { mutableStateOf("") }
+    var toastIsError by remember { mutableStateOf(false) }
+    var toastNonce by remember { mutableIntStateOf(0) }
 
-    var capsuleVisible by remember { mutableStateOf(false) }
-    var capsuleLabel by remember { mutableStateOf("Saved") }
-    var capsuleIsError by remember { mutableStateOf(false) }
-    var capsuleNonce by remember { mutableIntStateOf(0) }
-
-    fun showCapsule(label: String, isError: Boolean = false) {
-        capsuleLabel = label
-        capsuleIsError = isError
-        capsuleNonce += 1
+    fun showToast(label: String, isError: Boolean = false) {
+        toastLabel = label
+        toastIsError = isError
+        toastNonce += 1
     }
 
-    LaunchedEffect(capsuleNonce) {
-        if (capsuleNonce > 0) {
-            capsuleVisible = true
-            delay(CAPSULE_DURATION_MS)
-            capsuleVisible = false
+    LaunchedEffect(toastNonce) {
+        if (toastNonce > 0) {
+            toastVisible = true
+            delay(TOAST_DURATION_MS)
+            toastVisible = false
         }
     }
 
-    fun openExternalLink(url: String) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        runCatching { context.startActivity(intent) }
-            .onFailure { error ->
-                Log.w(SETTINGS_TAG, "Unable to open URL $url: ${error.message}")
-                showCapsule("Could not open link", isError = true)
-            }
-    }
-
-    fun chooseHistoryLimit(option: HistoryClipLimit) {
-        showHistoryLimitDialog = false
-        if (option == settings.historyLimit) return
-        if (!option.isLowerThan(settings.historyLimit)) {
-            settingsStore.setHistoryLimit(option)
-            performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-            return
-        }
-        scope.launch {
-            val deleting = try {
-                repository.countClipsExceedingLimit(option)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(SETTINGS_TAG, "Unable to count clips exceeding limit: ${error.message}", error)
-                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
-                showCapsule("Could not check affected clips", isError = true)
-                return@launch
-            }
-            if (deleting > 0) {
-                pendingLimitConfirm = PendingLimitConfirmation(option, deleting)
-            } else {
-                settingsStore.setHistoryLimit(option)
-                performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-            }
-        }
+    fun applyRetention(option: RetentionPeriod) {
+        settingsStore.setRetention(option)
+        syncEngine.requestBackgroundSync()
     }
 
     fun chooseRetention(option: RetentionPeriod) {
         showRetentionDialog = false
         if (option == settings.retention) return
         if (!option.isShorterThan(settings.retention)) {
-            settingsStore.setRetention(option)
-            performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
+            applyRetention(option)
+            performYankHaptic(view, YankHaptic.TAP)
             return
         }
         scope.launch {
@@ -259,701 +218,337 @@ fun SettingsScreen(
                 throw cancelled
             } catch (error: Exception) {
                 Log.w(SETTINGS_TAG, "Unable to count expired clips: ${error.message}", error)
-                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
-                showCapsule("Could not check affected clips", isError = true)
+                performYankHaptic(view, YankHaptic.REJECT)
+                showToast("Could not check affected clips", isError = true)
                 return@launch
             }
             if (deleting > 0) {
                 pendingRetentionConfirm = PendingRetentionConfirmation(option, deleting)
             } else {
-                settingsStore.setRetention(option)
-                performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
+                applyRetention(option)
+                performYankHaptic(view, YankHaptic.TAP)
             }
         }
     }
 
-    val normalizedQuery = searchQuery.trim().lowercase()
-    val visibleItems = remember(normalizedQuery, settings.appLockEnabled) {
-        SettingsItemId.entries.filter { item ->
-            when (item) {
-                SettingsItemId.DYNAMIC_COLOR ->
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && item.matches(normalizedQuery)
-                SettingsItemId.APP_LOCK_TIMEOUT ->
-                    (settings.appLockEnabled || normalizedQuery.isNotEmpty()) && item.matches(normalizedQuery)
-                else -> item.matches(normalizedQuery)
+    fun setAppLock(enabled: Boolean) {
+        if (enabled) {
+            val (availability, reason) = appLockManager.checkAvailability()
+            if (availability == AppLockAvailability.AVAILABLE) {
+                appLockProblem = null
+                appLockManager.applySettings(true, settings.appLockTimeout)
+                performYankHaptic(view, YankHaptic.TAP)
+            } else {
+                appLockProblem = AppLockProblem(
+                    message = reason ?: "Require screen lock is not available on this phone.",
+                    offersSecuritySettings = availability == AppLockAvailability.NONE_ENROLLED,
+                )
+                performYankHaptic(view, YankHaptic.REJECT)
             }
-        }.toSet()
+            return
+        }
+        val activity = context.findFragmentActivity()
+        if (activity == null) {
+            appLockProblem = AppLockProblem("Could not verify your identity.", offersSecuritySettings = false)
+            return
+        }
+        appLockManager.authenticateToDisable(activity) { disabled, error ->
+            if (disabled) {
+                appLockProblem = null
+                performYankHaptic(view, YankHaptic.TAP)
+            } else if (error != null) {
+                appLockProblem = AppLockProblem(error, offersSecuritySettings = false)
+            }
+        }
     }
 
-    val showGeneral = listOf(
-        SettingsItemId.ACCENT,
-        SettingsItemId.DYNAMIC_COLOR,
-        SettingsItemId.HAPTICS,
-        SettingsItemId.APP_LOCK,
-        SettingsItemId.APP_LOCK_TIMEOUT,
-    ).any { it in visibleItems }
+    fun openExternalLink(url: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        runCatching { context.startActivity(intent) }
+            .onFailure { error ->
+                Log.w(SETTINGS_TAG, "Unable to open URL $url: ${error.message}")
+                showToast("Could not open link", isError = true)
+            }
+    }
 
-    val showClipboard = listOf(
-        SettingsItemId.PAUSE_CAPTURE,
-        SettingsItemId.CAPTURE_ON_OPEN,
-        SettingsItemId.HISTORY_LIMIT,
-        SettingsItemId.RETENTION,
-        SettingsItemId.KEYBOARD,
-        SettingsItemId.QUICK_TILE,
-        SettingsItemId.CLEAR_HISTORY,
-    ).any { it in visibleItems }
-
-    val showSync = SettingsItemId.SYNC in visibleItems
-    val showAbout = listOf(
-        SettingsItemId.ABOUT_VERSION,
-        SettingsItemId.PRIVACY_POLICY,
-        SettingsItemId.SUPPORT,
-        SettingsItemId.REPORT_ISSUE,
-    ).any { it in visibleItems }
-
-    val isDynamicActive = settings.useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
-        topBar = {
-            TopAppBar(
-                title = { Text("Settings") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-            )
-        },
-    ) { innerPadding ->
-        Box(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.canvas),
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .statusBarsPadding(),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                SettingsSearchField(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = YankSpace.xl, vertical = YankSpace.sm),
-                )
-
-                if (visibleItems.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = YankSpace.xxxl),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "No settings matching “${searchQuery.trim()}”",
-                            fontSize = YankTypeScale.title,
-                            color = yankColors.secondaryInk,
-                            textAlign = TextAlign.Center,
-                        )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(TOP_BAR_HEIGHT)
+                    .padding(horizontal = YankSpace.s2),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.width(TOP_BAR_SIDE)) {
+                    if (page != null) {
+                        IconButton(onClick = { page = null }) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to Settings")
+                        }
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .navigationBarsPadding(),
-                    ) {
-                        if (showGeneral) {
-                            item { SettingsSectionHeader("General") }
+                }
+                Text(
+                    text = page?.title ?: "Settings",
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+                YankSecondaryButton(onClick = onBack, modifier = Modifier.padding(end = YankSpace.s2)) {
+                    Text(
+                        text = "Done",
+                        fontSize = YankType.body,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.text,
+                    )
+                }
+            }
 
-                            if (SettingsItemId.ACCENT in visibleItems) {
-                                item {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = YankSpace.xl, vertical = YankSpace.lg),
-                                    ) {
-                                        Text(
-                                            text = "Accent",
-                                            fontSize = YankTypeScale.title,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        Spacer(modifier = Modifier.height(YankSpace.xs))
-                                        Row(
-                                            modifier = Modifier
-                                                .horizontalScroll(rememberScrollState())
-                                                .selectableGroup(),
-                                            horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        ) {
-                                            for (accent in YankAccent.entries) {
-                                                val selected = !isDynamicActive && settings.accent == accent
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(YankControlTarget.touch)
-                                                        .clip(CircleShape)
-                                                        .selectable(
-                                                            selected = selected,
-                                                            role = Role.RadioButton,
-                                                            onClick = {
-                                                                settingsStore.setUseDynamicColor(false)
-                                                                settingsStore.setAccent(accent)
-                                                                performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                                            },
-                                                        )
-                                                        .semantics { contentDescription = accent.label },
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(36.dp)
-                                                            .clip(CircleShape)
-                                                            .background(Color(accent.fillRgb))
-                                                            .then(
-                                                                if (selected) {
-                                                                    Modifier.border(
-                                                                        2.5.dp,
-                                                                        MaterialTheme.colorScheme.onSurface,
-                                                                        CircleShape,
-                                                                    )
-                                                                } else {
-                                                                    Modifier
-                                                                },
-                                                            ),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        if (selected) {
-                                                            Icon(
-                                                                imageVector = Icons.Outlined.Check,
-                                                                contentDescription = null,
-                                                                tint = Color(accent.onAccentRgb),
-                                                                modifier = Modifier.size(18.dp),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (SettingsItemId.DYNAMIC_COLOR in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = { Text("Dynamic colour") },
-                                        supportingContent = { Text("Match system wallpaper colours") },
-                                        trailingContent = {
-                                            Switch(
-                                                checked = settings.useDynamicColor,
-                                                onCheckedChange = { enabled ->
-                                                    settingsStore.setUseDynamicColor(enabled)
-                                                    performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                                },
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.HAPTICS in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = { Text("Haptics") },
-                                        trailingContent = {
-                                            Switch(
-                                                checked = settings.hapticsEnabled,
-                                                onCheckedChange = { enabled ->
-                                                    settingsStore.setHapticsEnabled(enabled)
-                                                    if (enabled) performYankHaptic(view, true, YankHaptic.TAP)
-                                                },
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.APP_LOCK in visibleItems) {
-                                item {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        ListItem(
-                                            headlineContent = { Text("Lock Yank") },
-                                            trailingContent = {
-                                                Switch(
-                                                    checked = settings.appLockEnabled,
-                                                    onCheckedChange = { enabled ->
-                                                        if (enabled) {
-                                                            val (availability, reason) = appLockManager.checkAvailability()
-                                                            if (availability == AppLockAvailability.AVAILABLE) {
-                                                                appLockError = null
-                                                                appLockNeedsSecuritySettings = false
-                                                                appLockManager.applySettings(true, settings.appLockTimeout)
-                                                                performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                                            } else {
-                                                                appLockError = reason
-                                                                appLockNeedsSecuritySettings =
-                                                                    availability == AppLockAvailability.NONE_ENROLLED
-                                                                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
-                                                            }
-                                                        } else {
-                                                            val activity = context.findFragmentActivity()
-                                                            if (activity == null) {
-                                                                appLockError = "Could not verify your identity."
-                                                                appLockNeedsSecuritySettings = false
-                                                                return@Switch
-                                                            }
-                                                            appLockManager.authenticateToDisable(activity) { disabled, error ->
-                                                                if (disabled) {
-                                                                    appLockError = null
-                                                                    appLockNeedsSecuritySettings = false
-                                                                    performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                                                } else if (error != null) {
-                                                                    appLockError = error
-                                                                    appLockNeedsSecuritySettings = false
-                                                                }
-                                                            }
-                                                        }
-                                                    },
-                                                )
-                                            },
-                                        )
-                                        if (appLockError != null) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(
-                                                        start = YankSpace.xl,
-                                                        end = YankSpace.xl,
-                                                        bottom = YankSpace.sm,
-                                                    ),
-                                                verticalArrangement = Arrangement.spacedBy(YankSpace.xs),
-                                            ) {
-                                                Text(
-                                                    text = appLockError.orEmpty(),
-                                                    fontSize = YankTypeScale.body,
-                                                    color = yankColors.danger,
-                                                )
-                                                if (appLockNeedsSecuritySettings) {
-                                                    TextButton(
-                                                        onClick = {
-                                                            runCatching {
-                                                                context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
-                                                            }.onFailure { error ->
-                                                                Log.w(SETTINGS_TAG, "Unable to open security settings: ${error.message}")
-                                                            }
-                                                        },
-                                                    ) {
-                                                        Text("Open settings")
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (SettingsItemId.APP_LOCK_TIMEOUT in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = {
-                                            Text(
-                                                text = "Require after",
-                                                color = if (settings.appLockEnabled) {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                } else {
-                                                    yankColors.secondaryInk
-                                                },
-                                            )
-                                        },
-                                        supportingContent = {
-                                            Text(
-                                                if (settings.appLockEnabled) {
-                                                    settings.appLockTimeout.label
-                                                } else {
-                                                    "Available when Lock Yank is on"
-                                                },
-                                            )
-                                        },
-                                        trailingContent = {
-                                            Icon(
-                                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                                contentDescription = null,
-                                                tint = yankColors.secondaryInk,
-                                            )
-                                        },
-                                        modifier = Modifier.clickable(enabled = settings.appLockEnabled) {
-                                            showLockTimeoutDialog = true
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        if (showClipboard) {
-                            if (showGeneral) {
-                                item { HorizontalDivider(thickness = YankHairline.width, color = yankColors.hairline) }
-                            }
-                            item { SettingsSectionHeader("Clipboard") }
-
-                            if (SettingsItemId.PAUSE_CAPTURE in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = { Text("Pause capture") },
-                                        supportingContent = {
-                                            Text("Stop automatic capture until you resume; manual saves still work")
-                                        },
-                                        trailingContent = {
-                                            Switch(
-                                                checked = settings.capturePaused,
-                                                onCheckedChange = { paused ->
-                                                    settingsStore.setCapturePaused(paused)
-                                                    performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                                },
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.CAPTURE_ON_OPEN in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = {
-                                            Text(
-                                                text = "Capture when Yank opens",
-                                                color = if (settings.capturePaused) {
-                                                    yankColors.secondaryInk
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                            )
-                                        },
-                                        supportingContent = {
-                                            Text(
-                                                if (settings.capturePaused) {
-                                                    "Paused"
-                                                } else {
-                                                    "Sensitive copies are never saved"
-                                                },
-                                            )
-                                        },
-                                        trailingContent = {
-                                            Switch(
-                                                checked = settings.captureOnOpen,
-                                                enabled = !settings.capturePaused,
-                                                onCheckedChange = { enabled ->
-                                                    settingsStore.setCaptureOnOpen(enabled)
-                                                    performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                                },
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.HISTORY_LIMIT in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = { Text("History limit") },
-                                        supportingContent = { Text(settings.historyLimit.label) },
-                                        trailingContent = {
-                                            Icon(
-                                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                                contentDescription = null,
-                                                tint = yankColors.secondaryInk,
-                                            )
-                                        },
-                                        modifier = Modifier.clickable { showHistoryLimitDialog = true },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.RETENTION in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = { Text("Keep clips for") },
-                                        supportingContent = { Text(settings.retention.label) },
-                                        trailingContent = {
-                                            Icon(
-                                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                                contentDescription = null,
-                                                tint = yankColors.secondaryInk,
-                                            )
-                                        },
-                                        modifier = Modifier.clickable { showRetentionDialog = true },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.KEYBOARD in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = { Text("Yank keyboard") },
-                                        supportingContent = { Text("Open system keyboard settings") },
-                                        trailingContent = {
-                                            Icon(
-                                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                                contentDescription = null,
-                                                tint = yankColors.secondaryInk,
-                                            )
-                                        },
-                                        modifier = Modifier.clickable {
-                                            context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-                                        },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.QUICK_TILE in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = { Text("Quick Settings tile") },
-                                        supportingContent = {
-                                            Text(
-                                                tileInlineHint
-                                                    ?: if (settings.tileAdded) "Added" else "Save clipboard from anywhere",
-                                            )
-                                        },
-                                        trailingContent = {
-                                            if (settings.tileAdded) {
-                                                DrawnTick(
-                                                    color = yankColors.success,
-                                                    size = 18.dp,
-                                                    strokeWidth = 2.dp,
-                                                    animationKey = 1,
-                                                    modifier = Modifier.semantics { contentDescription = "Added" },
-                                                )
-                                            } else {
-                                                Icon(
-                                                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                                    contentDescription = null,
-                                                    tint = yankColors.secondaryInk,
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.clickable {
-                                            tileInlineHint = null
-                                            requestAddSaveClipboardTile(context) { outcome ->
-                                                when (outcome) {
-                                                    TileAddOutcome.ADDED -> {
-                                                        settingsStore.setTileAdded(true)
-                                                        performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
-                                                        showCapsule("Tile added")
-                                                    }
-                                                    TileAddOutcome.ALREADY_ADDED -> {
-                                                        settingsStore.setTileAdded(true)
-                                                        performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                                        showCapsule("Tile already added")
-                                                    }
-                                                    TileAddOutcome.NOT_ADDED -> Unit
-                                                    TileAddOutcome.MANUAL_HINT -> {
-                                                        tileInlineHint =
-                                                            "Edit Quick Settings and drag Save clipboard into your tiles."
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.CLEAR_HISTORY in visibleItems) {
-                                item {
-                                    ListItem(
-                                        headlineContent = {
-                                            Text(
-                                                text = "Clear history",
-                                                color = yankColors.danger,
-                                            )
-                                        },
-                                        modifier = Modifier.clickable { showClearDialog = true },
-                                    )
-                                }
-                            }
-                        }
-
-                        if (showSync) {
-                            if (showGeneral || showClipboard) {
-                                item { HorizontalDivider(thickness = YankHairline.width, color = yankColors.hairline) }
-                            }
-                            item { SettingsSectionHeader("Sync") }
-
-                            item {
-                                ListItem(
-                                    headlineContent = { Text("Your server") },
-                                    supportingContent = {
-                                        Text(
-                                            if (syncState.connected) {
-                                                "${syncState.statusText} · ${syncState.serverAddress}"
-                                            } else {
-                                                "Off"
-                                            },
-                                        )
-                                    },
-                                    trailingContent = {
-                                        Icon(
-                                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = yankColors.secondaryInk,
-                                        )
-                                    },
-                                    modifier = Modifier.clickable(onClick = onOpenSync),
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .navigationBarsPadding(),
+            ) {
+                Spacer(modifier = Modifier.height(YankSpace.s3))
+                when (page) {
+                    null -> {
+                        GroupCard {
+                            SettingsPage.entries.forEachIndexed { index, entry ->
+                                GroupRow(
+                                    title = entry.title,
+                                    showChevron = true,
+                                    divider = index < SettingsPage.entries.lastIndex,
+                                    onClick = { page = entry },
                                 )
                             }
                         }
-
-                        if (showAbout) {
-                            if (showGeneral || showClipboard || showSync) {
-                                item { HorizontalDivider(thickness = YankHairline.width, color = yankColors.hairline) }
-                            }
-                            item { SettingsSectionHeader("About") }
-
-                            if (SettingsItemId.ABOUT_VERSION in visibleItems) {
-                                item {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = YankSpace.xl, vertical = YankSpace.xl),
-                                        verticalArrangement = Arrangement.spacedBy(YankSpace.xs),
-                                    ) {
-                                        YankWordmark(
-                                            fontSize = YankTypeScale.display,
-                                            pulseKey = settings.accent.ordinal,
-                                        )
-                                        Text(
-                                            text = "Version ${BuildConfig.VERSION_NAME}",
-                                            fontSize = YankTypeScale.input,
-                                            color = yankColors.secondaryInk,
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (SettingsItemId.PRIVACY_POLICY in visibleItems) {
-                                item {
-                                    AboutLinkRow(
-                                        title = "Privacy policy",
-                                        onClick = { openExternalLink(PRIVACY_POLICY_URL) },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.SUPPORT in visibleItems) {
-                                item {
-                                    AboutLinkRow(
-                                        title = "Support",
-                                        onClick = { openExternalLink(SUPPORT_URL) },
-                                    )
-                                }
-                            }
-
-                            if (SettingsItemId.REPORT_ISSUE in visibleItems) {
-                                item {
-                                    AboutLinkRow(
-                                        title = "Report an issue",
-                                        onClick = { openExternalLink(REPORT_ISSUE_URL) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            CopiedCapsule(
-                visible = capsuleVisible,
-                label = capsuleLabel,
-                nonce = capsuleNonce,
-                isError = capsuleIsError,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = YankSpace.md),
-            )
-        }
-    }
-
-    if (showHistoryLimitDialog) {
-        val visibleLimitOptions = HistoryClipLimit.entries.filter {
-            it != HistoryClipLimit.UNLIMITED || settings.historyLimit == HistoryClipLimit.UNLIMITED
-        }
-        AlertDialog(
-            onDismissRequest = { showHistoryLimitDialog = false },
-            title = { Text("History limit") },
-            text = {
-                Column {
-                    for (option in visibleLimitOptions) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { chooseHistoryLimit(option) }
-                                .padding(vertical = YankSpace.xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = settings.historyLimit == option,
-                                onClick = { chooseHistoryLimit(option) },
+                        Spacer(modifier = Modifier.height(YankSpace.s3))
+                        GroupCard {
+                            GroupRow(
+                                title = "About Yank",
+                                showChevron = true,
+                                divider = false,
+                                onClick = { showAbout = true },
                             )
-                            Spacer(modifier = Modifier.width(YankSpace.md))
-                            Text(option.label)
+                        }
+                    }
+
+                    SettingsPage.GENERAL -> {
+                        GroupCard {
+                            GroupRow(
+                                title = "Yank keyboard",
+                                value = if (isYankKeyboardEnabled(context)) "On" else "Off",
+                                showChevron = true,
+                                onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                            )
+                            GroupRow(
+                                title = "Notices from your devices",
+                                value = if (noticesOn) "On" else "Off",
+                                showChevron = true,
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !noticesOn) {
+                                        noticePermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        openNoticeSettings()
+                                    }
+                                },
+                            )
+                            GroupRow(
+                                title = "Require screen lock",
+                                trailing = {
+                                    YankSwitch(checked = settings.appLockEnabled, onCheckedChange = { setAppLock(it) })
+                                },
+                            )
+                            GroupRow(
+                                title = "Quick Settings tile",
+                                value = tileHint ?: if (settings.tileAdded) "Added" else null,
+                                showChevron = !settings.tileAdded,
+                                divider = false,
+                                onClick = {
+                                    tileHint = null
+                                    requestAddSaveClipboardTile(context) { outcome ->
+                                        when (outcome) {
+                                            TileAddOutcome.ADDED,
+                                            TileAddOutcome.ALREADY_ADDED,
+                                            -> {
+                                                settingsStore.setTileAdded(true)
+                                                performYankHaptic(view, YankHaptic.CONFIRM)
+                                            }
+                                            TileAddOutcome.NOT_ADDED -> Unit
+                                            TileAddOutcome.MANUAL_HINT -> {
+                                                tileHint = "Edit Quick Settings and drag Save clipboard into your tiles."
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        appLockProblem?.let { problem ->
+                            Text(
+                                text = problem.message,
+                                fontSize = YankType.meta,
+                                color = colors.bad,
+                                modifier = Modifier.padding(horizontal = YankSpace.s5, vertical = YankSpace.s2),
+                            )
+                            if (problem.offersSecuritySettings) {
+                                YankSecondaryButton(
+                                    onClick = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) },
+                                    modifier = Modifier.padding(horizontal = YankSpace.s4),
+                                ) {
+                                    Text(text = "Open Android Settings", color = colors.text)
+                                }
+                            }
+                        }
+
+                        GroupTitle("Voice")
+                        GroupCard {
+                            GroupRow(
+                                title = "Dictation",
+                                value = if (hasMicrophonePermission(context)) "On" else "Needs the microphone",
+                                showChevron = true,
+                                onClick = onOpenSpeech,
+                            )
+                            GroupRow(
+                                title = "Type on a computer",
+                                subtitle = "Speak into this phone. A paired computer types it.",
+                                showChevron = true,
+                                onClick = onOpenTypeOn,
+                            )
+                            GroupRow(
+                                title = "Meetings",
+                                subtitle = "Record, write down and save a meeting. The recording is saved with it.",
+                                showChevron = true,
+                                divider = !providerConfig.canTranscribe,
+                                onClick = onOpenMeetings,
+                            )
+                            providerConfig.endpoint?.let { endpoint ->
+                                GroupRow(
+                                    title = "Use my provider for speech",
+                                    subtitle = "Dictation, meetings and voice memos go to ${endpoint.host}.",
+                                    divider = false,
+                                    trailing = {
+                                        YankSwitch(
+                                            checked = settings.useProviderForSpeech,
+                                            onCheckedChange = { settingsStore.setUseProviderForSpeech(it) },
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsPage.HISTORY -> GroupCard {
+                        GroupRow(
+                            title = "Keep clips for",
+                            value = settings.retention.label,
+                            showChevron = true,
+                            onClick = { showRetentionDialog = true },
+                        )
+                        GroupRow(
+                            title = "Forget passwords and one-time codes",
+                            trailing = {
+                                YankSwitch(
+                                    checked = settings.forgetSensitive,
+                                    onCheckedChange = { settingsStore.setForgetSensitive(it) },
+                                )
+                            },
+                        )
+                        GroupRow(
+                            title = "Clean links when copied",
+                            trailing = {
+                                YankSwitch(
+                                    checked = settings.cleanLinks,
+                                    onCheckedChange = {
+                                        settingsStore.setCleanLinks(it)
+                                        syncEngine.requestBackgroundSync()
+                                    },
+                                )
+                            },
+                        )
+                        GroupRow(
+                            title = "Empty the clipboard in",
+                            value = autoClearLabel(settings.autoClearSeconds),
+                            showChevron = true,
+                            onClick = { showAutoClearDialog = true },
+                        )
+                        GroupRow(
+                            title = "Pause",
+                            trailing = {
+                                YankSwitch(
+                                    checked = settings.capturePaused,
+                                    onCheckedChange = { settingsStore.setCapturePaused(it) },
+                                )
+                            },
+                        )
+                        GroupRow(
+                            title = "Clear history…",
+                            titleColor = colors.bad,
+                            divider = false,
+                            onClick = { showClearDialog = true },
+                        )
+                    }
+
+                    SettingsPage.DEVICES -> GroupCard {
+                        GroupRow(
+                            title = "Your devices",
+                            value = if (syncState.connected) syncState.devices.size.toString() else null,
+                            showChevron = true,
+                            onClick = onOpenDevices,
+                        )
+                        GroupRow(
+                            title = "Add device",
+                            showChevron = true,
+                            divider = false,
+                            onClick = onAddDevice,
+                        )
+                    }
+
+                    SettingsPage.COMMANDS -> {
+                        GroupTitle("AI")
+                        GroupCard {
+                            GroupRow(
+                                title = "Your provider",
+                                value = providerConfig.endpoint?.host?.takeIf { providerConfig.isReady } ?: "Off",
+                                showChevron = true,
+                                divider = false,
+                                onClick = { showProviderDialog = true },
+                            )
+                        }
+
+                        GroupTitle("This morning")
+                        GroupCard {
+                            GroupRow(
+                                title = "Daily digest",
+                                value = if (settings.digest.enabled) "On" else "Off",
+                                showChevron = true,
+                                divider = false,
+                                onClick = onOpenDigest,
+                            )
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showHistoryLimitDialog = false }) {
-                    Text("Close")
-                }
-            },
-        )
-    }
-
-    val limitConfirm = pendingLimitConfirm
-    if (limitConfirm != null) {
-        val countNoun = if (limitConfirm.deletingCount == 1) {
-            "1 oldest clip"
-        } else {
-            "${limitConfirm.deletingCount} oldest clips"
+                Spacer(modifier = Modifier.height(YankSpace.s6))
+            }
         }
-        AlertDialog(
-            onDismissRequest = { pendingLimitConfirm = null },
-            title = { Text("Reduce history limit?") },
-            text = {
-                Text(
-                    "This permanently deletes $countNoun on this phone to fit ${limitConfirm.limit.label}. " +
-                        "Pinned, bookmarked, and tagged clips are kept.",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val chosen = limitConfirm.limit
-                        pendingLimitConfirm = null
-                        scope.launch {
-                            try {
-                                if (!repository.pruneHistory(settings.retention, chosen)) {
-                                    performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
-                                    showCapsule("Could not apply history limit", isError = true)
-                                    return@launch
-                                }
-                                settingsStore.setHistoryLimit(chosen)
-                                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (error: Exception) {
-                                Log.w(SETTINGS_TAG, "Unable to prune clips for new history limit: ${error.message}", error)
-                                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
-                                showCapsule("Could not apply history limit", isError = true)
-                            }
-                        }
-                    },
-                ) {
-                    Text("Delete clips", color = yankColors.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingLimitConfirm = null }) {
-                    Text("Cancel")
-                }
-            },
+
+        YankToast(
+            visible = toastVisible,
+            label = toastLabel,
+            nonce = toastNonce,
+            isError = toastIsError,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = TOAST_BOTTOM),
         )
     }
 
@@ -962,28 +557,49 @@ fun SettingsScreen(
             onDismissRequest = { showRetentionDialog = false },
             title = { Text("Keep clips for") },
             text = {
-                Column {
+                Column(modifier = Modifier.selectableGroup()) {
                     for (option in RetentionPeriod.entries) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { chooseRetention(option) }
-                                .padding(vertical = YankSpace.xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = settings.retention == option,
-                                onClick = { chooseRetention(option) },
-                            )
-                            Spacer(modifier = Modifier.width(YankSpace.md))
-                            Text(option.label)
-                        }
+                        SettingsChoice(
+                            label = option.label,
+                            selected = settings.retention == option,
+                            onClick = { chooseRetention(option) },
+                        )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showRetentionDialog = false }) {
-                    Text("Close")
+                YankSecondaryButton(onClick = { showRetentionDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showProviderDialog) ProviderDialog(aiProvider) { showProviderDialog = false }
+
+    if (showAutoClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showAutoClearDialog = false },
+            title = { Text("Empty the clipboard in") },
+            text = {
+                Column(modifier = Modifier.selectableGroup()) {
+                    for ((seconds, label) in AUTO_CLEAR_OPTIONS) {
+                        SettingsChoice(
+                            label = label,
+                            selected = settings.autoClearSeconds == seconds,
+                            onClick = {
+                                showAutoClearDialog = false
+                                settingsStore.setAutoClearSeconds(seconds)
+                                syncEngine.requestBackgroundSync()
+                                performYankHaptic(view, YankHaptic.TAP)
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                YankSecondaryButton(onClick = { showAutoClearDialog = false }) {
+                    Text("Cancel")
                 }
             },
         )
@@ -991,88 +607,41 @@ fun SettingsScreen(
 
     val retentionConfirm = pendingRetentionConfirm
     if (retentionConfirm != null) {
-        val countNoun = if (retentionConfirm.deletingCount == 1) {
-            "1 clip"
-        } else {
-            "${retentionConfirm.deletingCount} clips"
-        }
+        val clipCount = if (retentionConfirm.deletingCount == 1) "1 clip" else "${retentionConfirm.deletingCount} clips"
         AlertDialog(
             onDismissRequest = { pendingRetentionConfirm = null },
-            title = { Text("Delete clips older than ${retentionConfirm.retention.label}?") },
-            text = {
-                Text(
-                    "This permanently deletes $countNoun older than ${retentionConfirm.retention.label} on this phone. " +
-                        "Pinned, bookmarked, and tagged clips are kept.",
-                )
-            },
+            title = { Text("Keep clips for ${retentionConfirm.retention.label}?") },
+            text = { Text("$clipCount older than ${retentionConfirm.retention.label} will be deleted. Saved stays.") },
             confirmButton = {
-                TextButton(
+                YankSecondaryButton(
                     onClick = {
                         val chosen = retentionConfirm.retention
                         pendingRetentionConfirm = null
                         scope.launch {
                             try {
-                                if (!repository.pruneHistory(chosen, settings.historyLimit)) {
-                                    performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
-                                    showCapsule("Could not apply retention limit", isError = true)
+                                if (!repository.pruneHistory(chosen)) {
+                                    performYankHaptic(view, YankHaptic.REJECT)
+                                    showToast("Could not apply the change", isError = true)
                                     return@launch
                                 }
-                                settingsStore.setRetention(chosen)
-                                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                                applyRetention(chosen)
+                                performYankHaptic(view, YankHaptic.CONFIRM)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
                                 Log.w(SETTINGS_TAG, "Unable to prune expired clips: ${error.message}", error)
-                                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
-                                showCapsule("Could not apply retention limit", isError = true)
+                                performYankHaptic(view, YankHaptic.REJECT)
+                                showToast("Could not apply the change", isError = true)
                             }
                         }
                     },
                 ) {
-                    Text("Delete clips", color = yankColors.danger)
+                    Text("Delete clips", color = colors.bad)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingRetentionConfirm = null }) {
+                YankSecondaryButton(onClick = { pendingRetentionConfirm = null }) {
                     Text("Cancel")
-                }
-            },
-        )
-    }
-
-    if (showLockTimeoutDialog) {
-        AlertDialog(
-            onDismissRequest = { showLockTimeoutDialog = false },
-            title = { Text("Require after") },
-            text = {
-                Column {
-                    for (option in AppLockTimeout.entries) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    appLockManager.setTimeout(option)
-                                    showLockTimeoutDialog = false
-                                }
-                                .padding(vertical = YankSpace.xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = settings.appLockTimeout == option,
-                                onClick = {
-                                    appLockManager.setTimeout(option)
-                                    showLockTimeoutDialog = false
-                                },
-                            )
-                            Spacer(modifier = Modifier.width(YankSpace.md))
-                            Text(option.label)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLockTimeoutDialog = false }) {
-                    Text("Close")
                 }
             },
         )
@@ -1081,41 +650,61 @@ fun SettingsScreen(
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
-            title = {
-                Text(
-                    if (syncState.connected) {
-                        "Clear history across devices?"
-                    } else {
-                        "Clear all clips on this phone?"
-                    },
-                )
-            },
+            title = { Text("Clear history?") },
             text = {
                 Text(
                     if (syncState.connected) {
-                        "This permanently deletes every clip, including pinned clips, on this phone and on your synced devices as they sync."
+                        "Every clip, including Saved, is deleted from this phone and from your other devices."
                     } else {
-                        "This permanently deletes every clip, including pinned clips, on this phone."
+                        "Every clip, including Saved, is deleted from this phone."
                     },
                 )
             },
             confirmButton = {
-                TextButton(
+                YankSecondaryButton(
                     onClick = {
                         showClearDialog = false
                         scope.launch {
-                            pendingDeleteController.clearPendingState()
-                            syncEngine.clearHistoryAcrossDevices()
-                            performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                            try {
+                                pendingDeleteController.clearPendingState()
+                                syncEngine.clearHistoryAcrossDevices()
+                                performYankHaptic(view, YankHaptic.CONFIRM)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Log.w(SETTINGS_TAG, "Unable to clear history: ${error.message}", error)
+                                performYankHaptic(view, YankHaptic.REJECT)
+                                showToast("Could not clear history", isError = true)
+                            }
                         }
                     },
                 ) {
-                    Text("Clear history", color = yankColors.danger)
+                    Text("Clear history", color = colors.bad)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
+                YankSecondaryButton(onClick = { showClearDialog = false }) {
                     Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showAbout) {
+        AlertDialog(
+            onDismissRequest = { showAbout = false },
+            title = { Text("About Yank") },
+            text = {
+                Column {
+                    Text(text = "Version ${BuildConfig.VERSION_NAME}", fontSize = YankType.body, color = colors.text2)
+                    AboutLink("Privacy policy") { openExternalLink(PRIVACY_POLICY_URL) }
+                    AboutLink("Support") { openExternalLink(SUPPORT_URL) }
+                    AboutLink("Report an issue") { openExternalLink(REPORT_ISSUE_URL) }
+                }
+            },
+            confirmButton = {
+                YankSecondaryButton(onClick = { showAbout = false }) {
+                    Text("Done")
                 }
             },
         )
@@ -1123,113 +712,29 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val yankColors = LocalYankColors.current
-    Surface(
-        modifier = modifier.heightIn(min = YankControlTarget.touch),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = YankSpace.xl,
-                    end = if (query.isNotEmpty()) YankSpace.xs else YankSpace.xl,
-                    top = YankSpace.xs,
-                    bottom = YankSpace.xs,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(YankSpace.lg),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Search,
-                contentDescription = null,
-                tint = yankColors.secondaryInk,
-                modifier = Modifier.size(20.dp),
-            )
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Search settings",
-                        fontSize = YankTypeScale.title,
-                        color = yankColors.secondaryInk,
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontSize = YankTypeScale.title,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(yankColors.accentForeground),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics { contentDescription = "Search settings" },
-                )
-            }
-            if (query.isNotEmpty()) {
-                IconButton(
-                    onClick = { onQueryChange("") },
-                    modifier = Modifier.size(YankControlTarget.touch),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Clear search",
-                        tint = yankColors.secondaryInk,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
+private fun SettingsChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = LocalYankColors.current
+    YankChoiceRow(selected = selected, onClick = onClick) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            colors = RadioButtonDefaults.colors(selectedColor = colors.ink, unselectedColor = colors.text2),
+        )
+        Text(text = label, fontSize = YankType.body, modifier = Modifier.padding(vertical = YankSpace.s3))
     }
 }
 
 @Composable
-private fun AboutLinkRow(
-    title: String,
-    onClick: () -> Unit,
-) {
-    val yankColors = LocalYankColors.current
-    ListItem(
-        headlineContent = { Text(title) },
-        trailingContent = {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                contentDescription = null,
-                tint = yankColors.secondaryInk,
-                modifier = Modifier.size(18.dp),
-            )
-        },
-        modifier = Modifier.clickable(onClick = onClick),
-    )
-}
-
-@Composable
-private fun SettingsSectionHeader(title: String) {
-    val yankColors = LocalYankColors.current
+private fun AboutLink(label: String, onClick: () -> Unit) {
     Text(
-        text = title,
-        fontSize = YankTypeScale.body,
-        fontWeight = FontWeight.SemiBold,
-        color = yankColors.secondaryInk,
+        text = label,
+        fontSize = YankType.body,
+        color = LocalYankColors.current.text,
+        textDecoration = TextDecoration.Underline,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                start = YankSpace.xl,
-                end = YankSpace.xl,
-                top = YankSpace.xl,
-                bottom = YankSpace.xs,
-            ),
+            .clickable(onClick = onClick)
+            .padding(vertical = YankSpace.s3),
     )
 }
 

@@ -7,11 +7,24 @@ import UserNotifications
 final class NotificationService: UNNotificationServiceExtension {
     private let log = Logger(subsystem: "com.thepatientzero.yank", category: "Push")
 
+    private enum Opened {
+        case clip(SyncPushClip)
+        case notice(SyncPushNotice)
+
+        var claim: PushClaim {
+            switch self {
+            case .clip(let clip): PushClaim(clip)
+            case .notice(let notice): PushClaim(notice)
+            }
+        }
+    }
+
     override func didReceive(_ request: UNNotificationRequest,
                              withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         let content = UNMutableNotificationContent()
         content.title = "Yank"
-        content.body = PushKeychain.fallback
+        content.body = request.content.body == PushKeychain.noticeFallback
+            ? PushKeychain.noticeFallback : PushKeychain.fallback
         defer { contentHandler(content) }
         guard let encoded = request.content.userInfo[PushKeychain.payloadKey] as? String,
               encoded.utf8.count <= Wire.base64URLLength(byteCount: YankSync.pushPayloadLimit),
@@ -20,11 +33,11 @@ final class NotificationService: UNNotificationServiceExtension {
             let keychain = try PushKeychain.shared()
             guard let identity = try keychain.identity() else { return }
             let sync = YankSync(primitives: AppleSyncPrimitives())
-            let message = try sync.openPushClip(payload, now: PushKeychain.now, accountID: identity.accountID,
-                                                deviceID: identity.deviceID, pushKey: identity.key)
-            guard try keychain.claim(message, identity: identity) else { return }
+            let opened = try open(payload, with: sync, identity: identity)
+            let claim = opened.claim
+            guard try keychain.claim(claim, identity: identity) else { return }
             guard try keychain.identity() == identity else {
-                try keychain.removeClaim(message, identity: identity)
+                try keychain.removeClaim(claim, identity: identity)
                 return
             }
             let appLockEnabled: Bool
@@ -34,12 +47,32 @@ final class NotificationService: UNNotificationServiceExtension {
                 log.notice("Could not read app lock policy for notification; keeping generic text.")
                 appLockEnabled = true
             }
-            if !appLockEnabled, !message.text.isEmpty {
-                content.body = message.text
+            switch opened {
+            case .clip(let message):
+                if !appLockEnabled, !message.text.isEmpty {
+                    content.body = message.text
+                }
+                content.userInfo = [PushKeychain.openKey: Wire.base64URL(message.id)]
+            case .notice(let message):
+                if !appLockEnabled {
+                    if !message.title.isEmpty { content.title = message.title }
+                    if !message.body.isEmpty { content.body = message.body }
+                }
+                content.userInfo = [PushKeychain.noticeKey: Wire.base64URL(message.id)]
             }
-            content.userInfo = [PushKeychain.openKey: Wire.base64URL(message.id)]
         } catch {
-            log.notice("Could not open or claim a sent clip.")
+            log.notice("Could not open or claim a pushed message.")
+        }
+    }
+
+    /// A clip first, then a notice: the relay seals both the same way and the contents tell them apart.
+    private func open(_ payload: Data, with sync: YankSync, identity: PushIdentity) throws(SyncError) -> Opened {
+        do {
+            return .clip(try sync.openPushClip(payload, now: PushKeychain.now, accountID: identity.accountID,
+                                               deviceID: identity.deviceID, pushKey: identity.key))
+        } catch {
+            return .notice(try sync.openPushNotice(payload, now: PushKeychain.now, accountID: identity.accountID,
+                                                   deviceID: identity.deviceID, pushKey: identity.key))
         }
     }
 }

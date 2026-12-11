@@ -7,7 +7,6 @@ import Foundation
 enum IOSClipShareAction {
     static func share(
         _ clip: ClipboardItem,
-        choice: ClipShareChoice,
         store: ClipStore,
         account: ServerSyncController?
     ) async -> (copied: Bool, message: String) {
@@ -34,7 +33,6 @@ enum IOSClipShareAction {
         }
         switch await ClipShareSealer.createLink(
             payload: sharePayload,
-            choice: choice,
             account: account,
             shouldContinue: isAuthorized
         ) {
@@ -43,11 +41,20 @@ enum IOSClipShareAction {
                 await account.deleteShare(id: created.id)
                 return (false, ClipShareSealer.lockedFailureMessage)
             }
-            guard store.copyStringToPasteboard(created.url) else { return (false, "Could not copy the link") }
-            return (true, "Copied · \(choice.linkLimits)")
+            guard store.copyStringToPasteboard(created.url) else {
+                await account.deleteShare(id: created.id)
+                return (false, "Could not copy the link")
+            }
+            return (true, copiedMessage())
         case .failure(let error):
             return (false, error.message)
         }
+    }
+
+    private static func copiedMessage() -> String {
+        guard let expires = ClipShareLink.expires(at: Date()) else { return "Link copied" }
+        let date = Date(timeIntervalSince1970: TimeInterval(expires)).formatted(.dateTime.day().month(.abbreviated))
+        return "Link copied · opens once, expires \(date)"
     }
 
     private static func payload(for clip: ClipboardItem, store: ClipStore) async -> ClipSharePayload? {

@@ -70,14 +70,8 @@ public struct SyncLibrarySummary: Decodable, Equatable, Sendable {
     public let keyBox: SyncLibraryKeyBox?
     public let activation: SyncLibraryKeyBox?
     public let rekeyRequired: Bool?
-    public let closed: Bool?
-    public let closesAt: Int64?
 
     public var needsRekey: Bool { rekeyRequired ?? false }
-    public var isClosed: Bool { closed == true }
-    public var closureDate: Date? {
-        closesAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-    }
 }
 
 public struct SyncLibraryInvite: Decodable, Equatable, Sendable {
@@ -153,12 +147,10 @@ public struct SyncOpenedLibrary: Sendable {
     public let members: [SyncLibraryMember]
     public let rekeyRequired: Bool
     public let notice: String?
-    public let closed: Bool?
-    public let closesAt: Date?
 
     public init(id: Data, idHex: String, name: String, key: Data, r: Data, epoch: UInt64, position: UInt64,
                 owner: String, members: [SyncLibraryMember], rekeyRequired: Bool,
-                notice: String? = nil, closed: Bool? = nil, closesAt: Date? = nil) {
+                notice: String? = nil) {
         self.id = id
         self.idHex = idHex
         self.name = name
@@ -170,18 +162,13 @@ public struct SyncOpenedLibrary: Sendable {
         self.members = members
         self.rekeyRequired = rekeyRequired
         self.notice = notice
-        self.closed = closed
-        self.closesAt = closesAt
     }
-
-    public var isClosed: Bool { closed == true }
 }
 
 public struct SyncFetchedSharedLibraries: Sendable {
     public let authorizedIDs: Set<String>
     public let opened: [SyncOpenedLibrary]
     public let failed: [SyncLibraryIssue]
-    public let unopenedClosedLibraries: [String: Date?]
 }
 
 public struct SyncOpenedLibrarySnippet: Sendable {
@@ -615,7 +602,7 @@ public extension SyncAccountCoordinator {
         defer { end() }
         let access = try await activeAccess()
         try await requireWritable(access)
-        let summary = try await requireOpenLibrary(libraryID: libraryID, access: access)
+        let summary = try await currentLibrarySummary(libraryID: libraryID, access: access)
         let opened = try await openSharedLibrary(summary, libraryID: libraryID, access: access, recover: false)
         guard opened.epoch == epoch, opened.key == key else {
             return .conflict(epoch: opened.epoch, remote: nil)
@@ -669,15 +656,10 @@ public extension SyncAccountCoordinator {
         do {
             return try await call()
         } catch let error as SyncHTTPError {
-            let retirement: SyncAccountRetirement
-            switch error {
-            case .moved(let successor): retirement = .moved(successor: successor)
-            case .accountUnknown: retirement = .unknown
-            default: throw .http(error)
-            }
-            do { try await access.state.markRetired(retirement) }
+            guard error == .accountUnknown else { throw .http(error) }
+            do { try await access.state.markRetired(.unknown) }
             catch { throw .state(error) }
-            throw .needsPairingAgain(retirement)
+            throw .needsPairingAgain(.unknown)
         } catch {
             throw .wrap(error)
         }

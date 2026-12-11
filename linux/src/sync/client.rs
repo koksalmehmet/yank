@@ -2,18 +2,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::sync::crypto::{
-    AccountKeys, CryptoError, DeviceSigningKey, ID_SIZE, KEY_SIZE, authority_proof, dpop_proof,
-    normalize_server_address,
+    AccountKeys, CryptoError, DEVICE_LABEL_MAX_BYTES, DeviceSigningKey, FILE_CHUNK_SIZE, ID_SIZE, KEY_SIZE, TAG_SIZE,
+    FileDescriptor, authority_proof, dpop_proof, normalize_server_address, seal_chunks_from,
 };
-use crate::sync::models::{ChangePage, InboxPage, RecordIndexPage, RemoteRecord, ServerInfo};
+use crate::sync::models::{
+    ApproveDeviceBody, ChangePage, InboxPage, InboxTokenList, IssuedInboxToken, RecordIndexPage, RecoveryBody, RecoveryFetchBody,
+    RemoteRecord, RotateBody, ServerDeviceList, ServerInfo, ServerRecoveryBlob, ServerSelfWrap,
+    WrapKeyBody,
+};
 use crate::sync::secret_store::{self, SecretStoreError, StoredGrant};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, redirect::Policy};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use std::collections::HashMap;
 use std::fmt;
+use std::io::SeekFrom;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,11 +29,25 @@ static FLIGHT_IDS: AtomicU64 = AtomicU64::new(1);
 
 const REQUEST_TIMEOUT_SECONDS: u64 = 45;
 const CONNECT_TIMEOUT_SECONDS: u64 = 10;
+/// A large file may take a long time on a slow link; the timeout of one transfer is much longer.
+const FILE_TRANSFER_TIMEOUT_SECONDS: u64 = 30 * 60;
+const FILE_BODY_PIECE: usize = 1 << 20;
+const SEALED_CHUNK_BYTES: u64 = (FILE_CHUNK_SIZE + TAG_SIZE) as u64;
+const SEALED_HEADER_BYTES: u64 = 1;
+const UPLOAD_CHUNKS_PER_REQUEST: u64 = 3;
+const UPLOAD_FAILURES_BEFORE_GIVING_UP: u32 = 3;
+const UPLOAD_OFFSET_HEADER: &str = "Yank-Upload-Offset";
 const REFRESH_WINDOW_SECONDS: u64 = 30;
 const MAX_RETRY_AFTER_SECONDS: u64 = 60;
 const MAX_EXPIRES_IN_SECONDS: i64 = 86_400;
-const DEVICE_LABEL_MAX_BYTES: usize = 64;
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+const DEVICE_NOT_APPROVED_CODE: &str = "device-not-approved";
+const CONFLICT_STATUS: u16 = 409;
+const PAYLOAD_TOO_LARGE_STATUS: u16 = 413;
+const QUOTA_EXCEEDED_CODE: &str = "quota-exceeded";
+/// What the person is told when the account is full on their server.
+pub const OUT_OF_SPACE_MESSAGE: &str = "Your server is out of space.";
+const RECOVERY_FLAG: &str = "1";
 const AUTHORITY_GRANT: &str = "urn:yank:params:oauth:grant-type:authority";
 
 #[derive(Debug, Clone)]
@@ -37,7 +58,6 @@ pub enum SyncApiError {
         status: u16,
         code: String,
         conflict_record: Option<Box<RemoteRecord>>,
-        successor: Option<String>,
     },
     Decode(String),
     Unreachable,
@@ -48,12 +68,19 @@ pub enum SyncApiError {
 }
 
 impl SyncApiError {
+    fn is_retryable_upload_part(&self) -> bool {
+        matches!(
+            self,
+            Self::Http(_) | Self::Unreachable | Self::Status { status: 408 | 429 | 500..=599, .. }
+        )
+    }
+
     pub fn is_record_write_refused(&self) -> bool {
         match self {
             Self::OidcRequired | Self::AccountGone => true,
             Self::Accepted(err) => err.is_record_write_refused(),
             Self::Status {
-                status: 400 | 401 | 403 | 404 | 409 | 410 | 412 | 413 | 423 | 429,
+                status: 400 | 401 | 403 | 404 | 409 | 412 | 413 | 429,
                 ..
             } => true,
             _ => false,
@@ -78,7 +105,7 @@ impl SyncApiError {
                 true
             }
             Self::Status {
-                status: 401 | 410 | 423 | 429 | 500..=599,
+                status: 401 | 429 | 500..=599,
                 ..
             } => true,
             _ => false,
@@ -89,7 +116,6 @@ impl SyncApiError {
         match self {
             Self::AccountGone => true,
             Self::Accepted(err) => err.stops_account(),
-            Self::Status { status: 410, .. } => true,
             _ => false,
         }
     }
@@ -119,13 +145,14 @@ impl SyncApiError {
         }
     }
 
-    pub fn moved_successor(&self) -> Option<String> {
+    /// The account is full: the server refused a write with `quota-exceeded`, not one item that is too large.
+    pub fn is_out_of_space(&self) -> bool {
         match self {
-            Self::Status { status: 410, successor, .. } => {
-                successor.clone().filter(|next| !next.is_empty())
+            Self::Status { status, code, .. } => {
+                *status == PAYLOAD_TOO_LARGE_STATUS && code == QUOTA_EXCEEDED_CODE
             }
-            Self::Accepted(err) => err.moved_successor(),
-            _ => None,
+            Self::Accepted(err) => err.is_out_of_space(),
+            _ => false,
         }
     }
 
@@ -143,12 +170,18 @@ impl fmt::Display for SyncApiError {
         match self {
             Self::InvalidAddress(err) => write!(f, "{err}"),
             Self::Http(err) => write!(f, "network error: {}", err.as_ref()),
-            Self::Status {
-                status: 410,
-                successor: Some(next),
-                ..
-            } => write!(f, "account moved to {next} — pair this device again"),
-            Self::Status { status, code, .. } => write!(f, "server returned {status} ({code})"),
+            Self::Status { status: 403, code, .. } if code == DEVICE_NOT_APPROVED_CODE => {
+                f.write_str("This computer isn't approved yet. Approve it on a device you already use.")
+            }
+            Self::Status { status, code, .. }
+                if *status == PAYLOAD_TOO_LARGE_STATUS && code == QUOTA_EXCEEDED_CODE =>
+            {
+                f.write_str(OUT_OF_SPACE_MESSAGE)
+            }
+            Self::Status { status, code, .. } => match key_change_message(*status, code) {
+                Some(message) => f.write_str(message),
+                None => write!(f, "server returned {status} ({code})"),
+            },
             Self::Decode(msg) => write!(f, "invalid server response: {msg}"),
             Self::Unreachable => f.write_str("could not reach server"),
             Self::HeadersUnavailable(msg) => write!(f, "{msg}"),
@@ -160,6 +193,21 @@ impl fmt::Display for SyncApiError {
 }
 
 impl std::error::Error for SyncApiError {}
+
+/// What a person is told when the server refuses a change of the account key.
+fn key_change_message(status: u16, code: &str) -> Option<&'static str> {
+    if status != CONFLICT_STATUS {
+        return None;
+    }
+    match code {
+        "current-device" => Some("This device cannot remove itself."),
+        "epoch-mismatch" => Some("The account key changed meanwhile. Wait for sync to finish and try again."),
+        "devices-mismatch" => Some("A device joined or left meanwhile. Try again."),
+        "recovery-required" => Some("This account needs a recovery key first."),
+        "exists" => Some("This account already has a recovery key."),
+        _ => None,
+    }
+}
 
 impl From<reqwest::Error> for SyncApiError {
     fn from(value: reqwest::Error) -> Self {
@@ -173,8 +221,6 @@ struct ErrorEnvelope {
     error: String,
     #[serde(default)]
     record: Option<RemoteRecord>,
-    #[serde(default)]
-    successor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -227,6 +273,7 @@ enum FlightJoin {
 enum GrantWork {
     Renew,
     SignIn,
+    Recover,
 }
 
 struct FinishFlight {
@@ -390,6 +437,14 @@ impl SyncClient {
             .map(|_| ())
     }
 
+    /// Signs in with the recovery proof. `keys` carries the recovery authority key in place of the account's own.
+    pub async fn sign_in_with_recovery(&self, keys: &AccountKeys) -> Result<(), SyncApiError> {
+        let generation = secret_store::grant_generation();
+        self.shared_grant(keys, generation, GrantWork::Recover, None)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn get_record(
         &self,
         keys: &AccountKeys,
@@ -486,6 +541,106 @@ impl SyncClient {
         parse_json(&raw)
     }
 
+    pub async fn list_devices(&self, keys: &AccountKeys) -> Result<ServerDeviceList, SyncApiError> {
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/devices", None, Vec::new(), None)
+            .await?;
+        parse_json(&raw)
+    }
+
+    /// Registers this device's wrap key, so a later key change can be sealed to it.
+    pub async fn set_wrap_key(
+        &self,
+        keys: &AccountKeys,
+        body: &WrapKeyBody,
+    ) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/devices/wrap-key", body).await
+    }
+
+    /// Approves a device that has just paired, with the wrap key and mac that the hello carried.
+    pub async fn approve_device(
+        &self,
+        keys: &AccountKeys,
+        body: &ApproveDeviceBody,
+    ) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/devices/approve", body).await
+    }
+
+    /// Stores the first recovery data of an account that has none. The account is gated from then on.
+    pub async fn set_recovery(&self, keys: &AccountKeys, body: &RecoveryBody) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/recovery", body).await
+    }
+
+    /// Replaces the recovery data of an account that has some, so the old recovery key stops working.
+    pub async fn replace_recovery(&self, keys: &AccountKeys, body: &RecoveryBody) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/recovery/replace", body).await
+    }
+
+    /// Switches the account to its next key in one step. A refused request changes nothing.
+    pub async fn rotate_account(&self, keys: &AccountKeys, body: &RotateBody) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/account/rotate", body).await
+    }
+
+    /// The key chain sealed under a recovery handle, or None when the server knows no such handle. Needs no sign-in.
+    pub async fn fetch_recovery_blob(&self, handle: &str) -> Result<Option<ServerRecoveryBlob>, SyncApiError> {
+        let body = serde_json::to_vec(&RecoveryFetchBody {
+            handle: handle.to_string(),
+        })
+        .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .execute(
+                Method::POST,
+                "/v1/recovery/fetch",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        if raw.status == 404 && !is_html_response(&raw) {
+            return Ok(None);
+        }
+        parse_json(&raw).map(Some)
+    }
+
+    /// The new key chain a rotation sealed for this device, or None when none is waiting.
+    pub async fn fetch_self_wrap(&self, keys: &AccountKeys) -> Result<Option<ServerSelfWrap>, SyncApiError> {
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/devices/self/wrap", None, Vec::new(), None)
+            .await?;
+        if raw.status == 404 && !is_html_response(&raw) {
+            return Ok(None);
+        }
+        parse_json(&raw).map(Some)
+    }
+
+    pub async fn acknowledge_self_wrap(&self, keys: &AccountKeys) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(Method::DELETE, keys, "/v1/devices/self/wrap", None, Vec::new(), None)
+            .await?;
+        ensure_success(&raw)
+    }
+
+    async fn send_json(
+        &self,
+        method: Method,
+        keys: &AccountKeys,
+        path: &str,
+        payload: &impl serde::Serialize,
+    ) -> Result<(), SyncApiError> {
+        let body = serde_json::to_vec(payload).map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                method,
+                keys,
+                path,
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
+    }
+
     pub async fn put_file(
         &self,
         keys: &AccountKeys,
@@ -503,6 +658,123 @@ impl SyncClient {
             )
             .await?;
         ensure_success(&raw)
+    }
+
+    /// Uploads a sealed file from disk, read in pieces. An answer of 200 means the server held the same bytes.
+    pub async fn put_file_from(
+        &self,
+        keys: &AccountKeys,
+        file_id_hex: &str,
+        sealed: &Path,
+        length: u64,
+    ) -> Result<(), SyncApiError> {
+        self.file_request(
+            Method::PUT,
+            keys,
+            &format!("/v1/files/{file_id_hex}"),
+            vec![("Content-Type", "application/octet-stream".to_string())],
+            Some(FileBody::Range {
+                path: sealed,
+                start: 0,
+                length,
+            }),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Sends a sealed file. A server that takes resumable uploads gets it in parts of whole sealed chunks and, after
+    /// a failure, is asked how much it holds before the rest goes; an older server gets it in one request.
+    pub async fn upload_file(
+        &self,
+        keys: &AccountKeys,
+        file_id_hex: &str,
+        sealed: SealedSource<'_>,
+        length: u64,
+        resumable: bool,
+    ) -> Result<(), SyncApiError> {
+        if !resumable {
+            return match sealed {
+                SealedSource::Memory(bytes) => self.put_file(keys, file_id_hex, bytes.to_vec()).await,
+                SealedSource::Disk(path) => self.put_file_from(keys, file_id_hex, path, length).await,
+                SealedSource::Resealed { .. } => Err(SyncApiError::Decode(
+                    "a file is sent whole from a sealed file or from memory".to_string(),
+                )),
+            };
+        }
+        let route = format!("/v1/files/{file_id_hex}/upload");
+        let mut state = self.begin_upload(keys, &route, length).await?;
+        let mut failures = 0;
+        while !state.done {
+            if !is_sealed_boundary(state.offset, length) {
+                return Err(SyncApiError::Decode("the server holds a part of a file that does not fit it".to_string()));
+            }
+            let end = next_upload_end(state.offset, length);
+            match self.send_upload_part(keys, &route, &sealed, state.offset, end - state.offset).await {
+                Ok(next) => {
+                    failures = 0;
+                    state = next;
+                }
+                Err(err) => {
+                    failures += 1;
+                    if !err.is_retryable_upload_part() || failures >= UPLOAD_FAILURES_BEFORE_GIVING_UP {
+                        return Err(err);
+                    }
+                    state = self.begin_upload(keys, &route, length).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn begin_upload(&self, keys: &AccountKeys, route: &str, length: u64) -> Result<UploadState, SyncApiError> {
+        let body = serde_json::to_vec(&serde_json::json!({ "length": length }))
+            .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let response = self
+            .file_request(
+                Method::POST,
+                keys,
+                route,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(FileBody::Bytes(&body)),
+            )
+            .await?;
+        upload_state(response).await
+    }
+
+    async fn send_upload_part(
+        &self,
+        keys: &AccountKeys,
+        route: &str,
+        sealed: &SealedSource<'_>,
+        offset: u64,
+        length: u64,
+    ) -> Result<UploadState, SyncApiError> {
+        let headers = vec![
+            ("Content-Type", "application/octet-stream".to_string()),
+            (UPLOAD_OFFSET_HEADER, offset.to_string()),
+        ];
+        let response = self
+            .file_request(Method::PATCH, keys, route, headers, Some(sealed.part(offset, length)?))
+            .await?;
+        upload_state(response).await
+    }
+
+    /// A sealed file from byte `from` on, to be read as a stream. The answer is 206 when the server honoured
+    /// the range and 200 when it sent the whole file.
+    pub async fn get_file_from(
+        &self,
+        keys: &AccountKeys,
+        file_id_hex: &str,
+        from: u64,
+    ) -> Result<reqwest::Response, SyncApiError> {
+        let headers = if from == 0 {
+            Vec::new()
+        } else {
+            vec![("Range", format!("bytes={from}-"))]
+        };
+        self.file_request(Method::GET, keys, &format!("/v1/files/{file_id_hex}"), headers, None)
+            .await
     }
 
     pub async fn get_file(
@@ -534,6 +806,23 @@ impl SyncClient {
                 Method::DELETE,
                 keys,
                 &format!("/v1/files/{file_id_hex}"),
+                None,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        if raw.status == 404 && !is_html_response(&raw) {
+            return Ok(());
+        }
+        ensure_success(&raw)
+    }
+
+    pub async fn delete_upload(&self, keys: &AccountKeys, file_id_hex: &str) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(
+                Method::DELETE,
+                keys,
+                &format!("/v1/files/{file_id_hex}/upload"),
                 None,
                 Vec::new(),
                 None,
@@ -579,6 +868,76 @@ impl SyncClient {
             .account_request(Method::GET, keys, "/v1/inbox", query.as_deref(), Vec::new(), None)
             .await?;
         parse_json(&raw)
+    }
+
+    pub async fn list_inbox_tokens(&self, keys: &AccountKeys) -> Result<InboxTokenList, SyncApiError> {
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/inbox/tokens", None, Vec::new(), None)
+            .await?;
+        parse_json(&raw)
+    }
+
+    pub async fn create_inbox_token(
+        &self,
+        keys: &AccountKeys,
+        name: &str,
+        kind: &str,
+    ) -> Result<IssuedInboxToken, SyncApiError> {
+        let body = serde_json::to_vec(&serde_json::json!({ "name": name, "kind": kind }))
+            .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                Method::POST,
+                keys,
+                "/v1/inbox/tokens",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        let issued: IssuedInboxToken = parse_json(&raw)?;
+        if issued.id.is_empty() || issued.token.is_empty() {
+            return Err(SyncApiError::Decode("The new token was missing a field.".to_string()));
+        }
+        Ok(issued)
+    }
+
+    /// Asks the relay, through the server, to show a sealed alert on one phone.
+    pub async fn push_notice(&self, keys: &AccountKeys, handle: &str, payload: &[u8]) -> Result<(), SyncApiError> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "handle": handle,
+            "kind": "notice",
+            "payload": URL_SAFE_NO_PAD.encode(payload),
+        }))
+        .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                Method::POST,
+                keys,
+                "/v1/push",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
+    }
+
+    pub async fn delete_inbox_token(&self, keys: &AccountKeys, id: &str) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(
+                Method::DELETE,
+                keys,
+                &format!("/v1/inbox/tokens/{id}"),
+                None,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        if raw.status == 404 && !is_html_response(&raw) {
+            return Ok(());
+        }
+        ensure_success(&raw)
     }
 
     pub async fn delete_inbox_item(
@@ -818,6 +1177,10 @@ impl SyncClient {
                 let name = self.remembered_label()?;
                 self.sign_in_replacing(keys, &name, false, generation).await
             }
+            GrantWork::Recover => {
+                let name = self.remembered_label()?;
+                self.sign_in_once(keys, &name, generation, true).await
+            }
         }
     }
 
@@ -949,7 +1312,6 @@ impl SyncClient {
                 .await
             {
                 Ok(saved) => return Ok(saved),
-                Err(err) if is_moved(&err) => return Err(err),
                 Err(err) if err.is_invalid_grant() => {
                     let generation = match secret_store::delete_grant_if_current(
                         &keys.account_header(),
@@ -1017,10 +1379,10 @@ impl SyncClient {
         generation: u64,
     ) -> Result<StoredGrant, SyncApiError> {
         let label = device_label(name);
-        match self.sign_in_once(keys, &label, generation).await {
+        match self.sign_in_once(keys, &label, generation, false).await {
             Ok(grant) => Ok(grant),
             Err(err) if !err.is_invalid_grant() => Err(err),
-            Err(_) => match self.sign_in_once(keys, &label, generation).await {
+            Err(_) => match self.sign_in_once(keys, &label, generation, false).await {
                 Ok(grant) => Ok(grant),
                 Err(err) if account_gone && err.is_invalid_grant() => Err(SyncApiError::AccountGone),
                 Err(err) => Err(err),
@@ -1028,11 +1390,14 @@ impl SyncClient {
         }
     }
 
+    /// Signs in once. With `recovery`, `keys.authority_key` is the recovery authority key and the server admits
+    /// this device's key at once.
     async fn sign_in_once(
         &self,
         keys: &AccountKeys,
         name: &str,
         generation: u64,
+        recovery: bool,
     ) -> Result<StoredGrant, SyncApiError> {
         let account = keys.account_header();
         let challenge_body = form_body(&[("account", account.as_str())]);
@@ -1063,13 +1428,17 @@ impl SyncClient {
         )
         .map_err(crypto_err)?;
         let proof_text = URL_SAFE_NO_PAD.encode(proof);
-        let token_body = form_body(&[
+        let mut fields = vec![
             ("grant_type", AUTHORITY_GRANT),
             ("challenge_id", parsed.challenge_id.as_str()),
             ("proof", proof_text.as_str()),
             ("name", name),
             ("kind", "app"),
-        ]);
+        ];
+        if recovery {
+            fields.push(("recovery", RECOVERY_FLAG));
+        }
+        let token_body = form_body(&fields);
         let token = self
             .nonce_exchange(Method::POST, "/v1/oauth/token", &token_body, None)
             .await?;
@@ -1216,8 +1585,13 @@ impl SyncClient {
     }
 
     async fn thumbprint_hex(&self) -> Result<String, SyncApiError> {
+        Ok(hex::encode(self.device_thumbprint().await?))
+    }
+
+    /// The SHA-256 thumbprint of this device's DPoP key, which the server names the device by.
+    pub async fn device_thumbprint(&self) -> Result<[u8; KEY_SIZE], SyncApiError> {
         let key = self.device_key().await?;
-        Ok(hex::encode(key.thumbprint().map_err(crypto_err)?))
+        key.thumbprint().map_err(crypto_err)
     }
 
     fn remembered_label(&self) -> Result<String, SyncApiError> {
@@ -1262,6 +1636,20 @@ impl SyncClient {
         headers: Vec<(&'static str, String)>,
         body: Option<Vec<u8>>,
     ) -> Result<RawResponse, SyncApiError> {
+        let mut request = self.request_builder(method, path, query, headers).await?;
+        if let Some(bytes) = body {
+            request = request.body(bytes);
+        }
+        raw_response(request.send().await?).await
+    }
+
+    async fn request_builder(
+        &self,
+        method: Method,
+        path: &str,
+        query: Option<&str>,
+        headers: Vec<(&'static str, String)>,
+    ) -> Result<reqwest::RequestBuilder, SyncApiError> {
         require_path(path)?;
         let url = match query {
             Some(value) if !value.is_empty() => format!("{}{path}?{value}", self.state.base_url),
@@ -1286,24 +1674,201 @@ impl SyncClient {
                 .map_err(|_| SyncApiError::Decode("invalid request header".to_string()))?;
             header_map.insert(header_name, header_value);
         }
-        let mut request = self.state.http.request(method, url).headers(header_map);
-        if let Some(bytes) = body {
-            request = request.body(bytes);
-        }
-        let response = request.send().await?;
-        let status = response.status().as_u16();
-        let content_type = header_text(&response, "content-type");
-        let dpop_nonce = header_text(&response, "dpop-nonce");
-        let retry_after = header_text(&response, "retry-after");
-        let body = response.bytes().await?.to_vec();
-        Ok(RawResponse {
-            status,
-            body,
-            content_type,
-            dpop_nonce,
-            retry_after,
-        })
+        Ok(self.state.http.request(method, url).headers(header_map))
     }
+
+    /// One request of a file transfer. The body, when there is one, is read from `upload` in pieces. A response
+    /// that is not a success is turned into its error; a success is handed back unread, to be streamed.
+    async fn file_request(
+        &self,
+        method: Method,
+        keys: &AccountKeys,
+        path: &str,
+        headers: Vec<(&'static str, String)>,
+        upload: Option<FileBody<'_>>,
+    ) -> Result<reqwest::Response, SyncApiError> {
+        let token = self.token_for(keys, None).await?;
+        let mut response = self
+            .file_attempt(method.clone(), path, &token, headers.clone(), upload)
+            .await?;
+        if response.status().as_u16() == 401 {
+            let err = error_from_raw(&raw_response(response).await?);
+            if matches!(err, SyncApiError::OidcRequired | SyncApiError::Unreachable) || is_invalid_dpop(&err) {
+                return Err(err);
+            }
+            let next = self.token_for(keys, Some(token.as_str())).await?;
+            if next == token {
+                return Err(err);
+            }
+            response = self.file_attempt(method, path, &next, headers, upload).await?;
+        }
+        if response.status().is_success() {
+            Ok(response)
+        } else {
+            Err(error_from_raw(&raw_response(response).await?))
+        }
+    }
+
+    async fn file_attempt(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        mut headers: Vec<(&'static str, String)>,
+        upload: Option<FileBody<'_>>,
+    ) -> Result<reqwest::Response, SyncApiError> {
+        let proof = self.dpop(method.as_str(), path, Some(token), None).await?;
+        headers.push(("Authorization", format!("DPoP {token}")));
+        headers.push(("DPoP", proof));
+        let mut request = self
+            .request_builder(method, path, None, headers)
+            .await?
+            .timeout(Duration::from_secs(FILE_TRANSFER_TIMEOUT_SECONDS));
+        match upload {
+            Some(FileBody::Bytes(bytes)) => request = request.body(bytes.to_vec()),
+            Some(FileBody::Range { path, start, length }) => {
+                let mut source = tokio::fs::File::open(path)
+                    .await
+                    .map_err(|err| SyncApiError::Decode(format!("could not read the file to send: {err}")))?;
+                source
+                    .seek(SeekFrom::Start(start))
+                    .await
+                    .map_err(|err| SyncApiError::Decode(format!("could not read the file to send: {err}")))?;
+                request = request
+                    .header(reqwest::header::CONTENT_LENGTH, length)
+                    .body(reqwest::Body::wrap_stream(file_pieces(source.take(length))));
+            }
+            Some(FileBody::Resealed { source, descriptor, offset, length }) => {
+                request = request.body(reseal_part(source, descriptor, offset, length).await?);
+            }
+            None => {}
+        }
+        Ok(request.send().await?)
+    }
+}
+
+/// Where the sealed bytes of an upload are: in memory, or in a file that is read in pieces.
+#[derive(Clone, Copy)]
+pub enum SealedSource<'a> {
+    Memory(&'a [u8]),
+    Disk(&'a Path),
+    /// The file's own bytes at `source`, sealed under the id and key of `descriptor` as each part is sent.
+    Resealed { source: &'a Path, descriptor: &'a FileDescriptor },
+}
+
+impl<'a> SealedSource<'a> {
+    fn part(&self, offset: u64, length: u64) -> Result<FileBody<'a>, SyncApiError> {
+        match *self {
+            Self::Memory(bytes) => {
+                let start = usize::try_from(offset).map_err(|_| SyncApiError::Decode("the file is too large".to_string()))?;
+                let end = usize::try_from(offset + length)
+                    .map_err(|_| SyncApiError::Decode("the file is too large".to_string()))?;
+                bytes
+                    .get(start..end)
+                    .map(FileBody::Bytes)
+                    .ok_or_else(|| SyncApiError::Decode("the server holds more of a file than it was sent".to_string()))
+            }
+            Self::Disk(path) => Ok(FileBody::Range {
+                path,
+                start: offset,
+                length,
+            }),
+            Self::Resealed { source, descriptor } => Ok(FileBody::Resealed {
+                source,
+                descriptor,
+                offset,
+                length,
+            }),
+        }
+    }
+}
+
+/// What a file request sends: bytes held in memory, a stretch of a file, or a stretch of a sealed file that is
+/// sealed from the file's own bytes as it goes.
+#[derive(Clone, Copy)]
+enum FileBody<'a> {
+    Bytes(&'a [u8]),
+    Range { path: &'a Path, start: u64, length: u64 },
+    Resealed { source: &'a Path, descriptor: &'a FileDescriptor, offset: u64, length: u64 },
+}
+
+/// The sealed bytes from `offset` for `length` bytes: the file's own bytes are read from the position of the chunk
+/// that `offset` falls on and sealed again under the original id and key.
+async fn reseal_part(source: &Path, descriptor: &FileDescriptor, offset: u64, length: u64) -> Result<Vec<u8>, SyncApiError> {
+    let unreadable = |err: std::io::Error| SyncApiError::Decode(format!("could not read the file to send: {err}"));
+    let first_chunk = offset.saturating_sub(SEALED_HEADER_BYTES) / SEALED_CHUNK_BYTES;
+    let header = if offset == 0 { SEALED_HEADER_BYTES } else { 0 };
+    let sealed_chunks = (length - header).div_ceil(SEALED_CHUNK_BYTES);
+    let plain_length = length - header - sealed_chunks * TAG_SIZE as u64;
+    let plain_length = usize::try_from(plain_length).map_err(|_| SyncApiError::Decode("the file is too large".to_string()))?;
+    let mut input = tokio::fs::File::open(source).await.map_err(unreadable)?;
+    input
+        .seek(SeekFrom::Start(first_chunk * FILE_CHUNK_SIZE as u64))
+        .await
+        .map_err(unreadable)?;
+    let mut plain = vec![0u8; plain_length];
+    input.read_exact(&mut plain).await.map_err(unreadable)?;
+    let first_chunk = usize::try_from(first_chunk).map_err(|_| SyncApiError::Decode("the file is too large".to_string()))?;
+    seal_chunks_from(descriptor, first_chunk, &plain).map_err(|err| SyncApiError::Decode(err.to_string()))
+}
+
+/// How much of a sealed file the server holds, and whether it has taken the whole file.
+#[derive(Debug, Clone, Copy, Deserialize)]
+struct UploadState {
+    offset: u64,
+    done: bool,
+}
+
+async fn upload_state(response: reqwest::Response) -> Result<UploadState, SyncApiError> {
+    let raw = raw_response(response).await?;
+    parse_json(&raw)
+}
+
+/// Whether the server's offset is one an upload can carry on from: the start, or between two sealed chunks. A sealed
+/// file is one version byte and then chunks of the same size, the last one shorter.
+fn is_sealed_boundary(offset: u64, length: u64) -> bool {
+    offset == 0
+        || (offset > SEALED_HEADER_BYTES
+            && offset < length
+            && (offset - SEALED_HEADER_BYTES) % SEALED_CHUNK_BYTES == 0)
+}
+
+/// Where the next part of an upload ends: after a few more whole chunks, or at the end of the file.
+fn next_upload_end(offset: u64, length: u64) -> u64 {
+    let header = if offset == 0 { SEALED_HEADER_BYTES } else { 0 };
+    (offset + header + UPLOAD_CHUNKS_PER_REQUEST * SEALED_CHUNK_BYTES).min(length)
+}
+
+/// A stretch of a file read in pieces for a request body.
+fn file_pieces(
+    source: tokio::io::Take<tokio::fs::File>,
+) -> impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static {
+    futures_util::stream::unfold(source, |mut source| async move {
+        let mut piece = vec![0u8; FILE_BODY_PIECE];
+        match source.read(&mut piece).await {
+            Ok(0) => None,
+            Ok(read) => {
+                piece.truncate(read);
+                Some((Ok(piece), source))
+            }
+            Err(err) => Some((Err(err), source)),
+        }
+    })
+}
+
+async fn raw_response(response: reqwest::Response) -> Result<RawResponse, SyncApiError> {
+    let status = response.status().as_u16();
+    let content_type = header_text(&response, "content-type");
+    let dpop_nonce = header_text(&response, "dpop-nonce");
+    let retry_after = header_text(&response, "retry-after");
+    let body = response.bytes().await?.to_vec();
+    Ok(RawResponse {
+        status,
+        body,
+        content_type,
+        dpop_nonce,
+        retry_after,
+    })
 }
 
 fn media_type(content_type: Option<&str>) -> Option<&str> {
@@ -1355,7 +1920,7 @@ fn is_yank_auth_error(raw: &RawResponse, code: &str) -> bool {
     }
     match raw.status {
         401 => matches!(code, "unauthorized" | "invalid_dpop_proof" | "oidc-required"),
-        403 => code == "forbidden",
+        403 => code == "forbidden" || code == DEVICE_NOT_APPROVED_CODE,
         _ => false,
     }
 }
@@ -1410,7 +1975,6 @@ fn error_from_raw(raw: &RawResponse) -> SyncApiError {
         status: raw.status,
         code: parsed.error,
         conflict_record: parsed.record.map(Box::new),
-        successor: parsed.successor,
     }
 }
 
@@ -1419,7 +1983,6 @@ fn parsed_error(raw: &RawResponse) -> ErrorEnvelope {
     let mut parsed = serde_json::from_str::<ErrorEnvelope>(&text).unwrap_or(ErrorEnvelope {
         error: String::new(),
         record: None,
-        successor: None,
     });
     if parsed.error.is_empty() {
         parsed.error = "unknown".to_string();
@@ -1433,10 +1996,6 @@ fn is_use_nonce(raw: &RawResponse) -> bool {
 
 fn is_invalid_dpop(err: &SyncApiError) -> bool {
     matches!(err, SyncApiError::Status { status: 401, code, .. } if code == "invalid_dpop_proof")
-}
-
-fn is_moved(err: &SyncApiError) -> bool {
-    matches!(err, SyncApiError::Status { status: 410, .. })
 }
 
 async fn await_shared_grant(
@@ -1485,7 +2044,8 @@ fn valid_device_name(name: &str) -> bool {
         && name.chars().all(|ch| ch >= ' ' && ch != '\u{7f}')
 }
 
-fn device_label(raw: &str) -> String {
+/// The name this device goes by on the server: printable, at most 64 bytes.
+pub fn device_label(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
         .chars()

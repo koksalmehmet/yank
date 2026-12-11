@@ -8,6 +8,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import com.thepatientzero.yank.sync.AccountKeys
+import com.thepatientzero.yank.sync.DeviceWrapKeys
 import com.thepatientzero.yank.sync.SyncCrypto
 import com.thepatientzero.yank.sync.SyncRequestHeader
 import com.thepatientzero.yank.sync.SyncRequestHeaders
@@ -37,6 +38,8 @@ data class StoredSyncConfig(
     val pendingDeviceRegistration: Boolean,
     val pendingRequestHashBase64: String?,
     val pendingClearHistoryAtMs: Long,
+    /** The recovery key the person has not yet confirmed saving, or null. It lives here and nowhere else. */
+    val pendingRecovery: ByteArray?,
 ) {
     val accountIdHex: String get() = accountKeys.accountHeader
 }
@@ -103,28 +106,56 @@ class SyncSeedVault(context: Context) {
         editor.commit()
     }
 
+    /** Keeps [value] sealed under the vault's key, apart from the account; an empty value removes it. */
+    fun saveSecret(name: String, value: String) {
+        val editor = prefs.edit()
+        if (value.isEmpty()) {
+            editor.remove(SECRET_PREFIX + name)
+        } else {
+            editor.putString(SECRET_PREFIX + name, SyncCrypto.base64UrlEncode(sealBytes(value.toByteArray(Charsets.UTF_8))))
+        }
+        editor.commit()
+    }
+
+    /** What [saveSecret] kept under [name], or an empty string when nothing is kept or it can no longer be opened. */
+    fun loadSecret(name: String): String {
+        val sealed = prefs.getString(SECRET_PREFIX + name, null) ?: return ""
+        return try {
+            String(unsealBytes(SyncCrypto.base64UrlDecode(sealed)), Charsets.UTF_8)
+        } catch (error: Exception) {
+            Log.w(TAG, "A kept secret could not be opened: ${error.message}")
+            ""
+        }
+    }
+
     fun loadConfig(): StoredSyncConfig? {
         if (prefs.getBoolean(KEY_PENDING_ACCOUNT_CREATION, false)) return null
         val address = prefs.getString(KEY_SERVER_ADDRESS, null) ?: return null
         val sealedSeed = prefs.getString(KEY_SEALED_SEED, null) ?: return null
         val seed = unsealBytes(SyncCrypto.base64UrlDecode(sealedSeed))
-        if (seed.size != SyncCrypto.SEED_LENGTH) return null
+        if (!SyncCrypto.isKeyChainSize(seed.size)) return null
         val keys = SyncCrypto.deriveAccountKeys(seed)
+        val recoveryConfirmed = prefs.getBoolean(KEY_RECOVERY_CONFIRMED, false)
+        // An account whose recovery key was never separated from its account key shows that key.
+        val pendingRecovery = loadSealed(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.SEED_LENGTH)
+            ?: seed.takeIf { !recoveryConfirmed && it.size == SyncCrypto.SEED_LENGTH }
         return StoredSyncConfig(
             serverAddress = address,
             accountKeys = keys,
             deviceIdHex = deviceIdHex(),
             bookmark = prefs.getLong(KEY_BOOKMARK, 0L),
-            recoveryKeyConfirmed = prefs.getBoolean(KEY_RECOVERY_CONFIRMED, false),
+            recoveryKeyConfirmed = recoveryConfirmed,
             inboxRecordRegistered = prefs.getBoolean(KEY_INBOX_RECORD_REGISTERED, false),
             inboxXWingRegistered = prefs.getBoolean(KEY_INBOX_XWING_REGISTERED, false),
             lastSyncedAtMs = prefs.getLong(KEY_LAST_SYNCED_MS, 0L),
-            needsInventory = prefs.getBoolean(KEY_NEEDS_INVENTORY, false),
+            needsInventory = prefs.getBoolean(KEY_NEEDS_INVENTORY, false) ||
+                prefs.getInt(KEY_INVENTORY_COLLECTIONS, 0) < INVENTORY_COLLECTIONS_VERSION,
             lastInventoryAtMs = prefs.getLong(KEY_LAST_INVENTORY_MS, 0L),
             pendingMarkerWrite = prefs.getBoolean(KEY_PENDING_MARKER_WRITE, false),
             pendingDeviceRegistration = prefs.getBoolean(KEY_PENDING_DEVICE_REG, false),
             pendingRequestHashBase64 = prefs.getString(KEY_PENDING_REQUEST_HASH, null),
             pendingClearHistoryAtMs = prefs.getLong(KEY_PENDING_CLEAR_HISTORY_MS, 0L),
+            pendingRecovery = pendingRecovery,
         )
     }
 
@@ -133,7 +164,7 @@ class SyncSeedVault(context: Context) {
         val address = prefs.getString(KEY_SERVER_ADDRESS, null) ?: return null
         val sealedSeed = prefs.getString(KEY_SEALED_SEED, null) ?: return null
         val seed = unsealBytes(SyncCrypto.base64UrlDecode(sealedSeed))
-        if (seed.size != SyncCrypto.SEED_LENGTH) return null
+        if (!SyncCrypto.isKeyChainSize(seed.size)) return null
         return PendingAccountDraft(
             serverAddress = address,
             accountKeys = SyncCrypto.deriveAccountKeys(seed),
@@ -149,6 +180,9 @@ class SyncSeedVault(context: Context) {
                 .putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealed))
                 .putLong(KEY_BOOKMARK, 0L)
                 .putBoolean(KEY_RECOVERY_CONFIRMED, false)
+                .remove(KEY_SEALED_PENDING_RECOVERY)
+                .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_RETIRED)
                 .putBoolean(KEY_INBOX_RECORD_REGISTERED, false)
                 .putBoolean(KEY_INBOX_XWING_REGISTERED, false)
                 .remove(KEY_INBOX_KEY_REGISTERED)
@@ -188,6 +222,9 @@ class SyncSeedVault(context: Context) {
                 .putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealed))
                 .putLong(KEY_BOOKMARK, 0L)
                 .putBoolean(KEY_RECOVERY_CONFIRMED, recoveryKeyConfirmed)
+                .remove(KEY_SEALED_PENDING_RECOVERY)
+                .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_RETIRED)
                 .putBoolean(KEY_INBOX_RECORD_REGISTERED, false)
                 .putBoolean(KEY_INBOX_XWING_REGISTERED, false)
                 .remove(KEY_INBOX_KEY_REGISTERED)
@@ -230,10 +267,11 @@ class SyncSeedVault(context: Context) {
     }
 
     fun markInventoryCompleted(completedAtMs: Long, fullyComplete: Boolean) {
-        prefs.edit()
+        val editor = prefs.edit()
             .putLong(KEY_LAST_INVENTORY_MS, completedAtMs)
             .putBoolean(KEY_NEEDS_INVENTORY, !fullyComplete)
-            .commit()
+        if (fullyComplete) editor.putInt(KEY_INVENTORY_COLLECTIONS, INVENTORY_COLLECTIONS_VERSION)
+        editor.commit()
     }
 
     fun markMarkerWritten() {
@@ -248,7 +286,98 @@ class SyncSeedVault(context: Context) {
     }
 
     fun markRecoveryConfirmed() {
-        prefs.edit().putBoolean(KEY_RECOVERY_CONFIRMED, true).commit()
+        prefs.edit()
+            .putBoolean(KEY_RECOVERY_CONFIRMED, true)
+            .remove(KEY_SEALED_PENDING_RECOVERY)
+            .commit()
+    }
+
+    /** Keeps a new account's recovery key until the person confirms saving it. */
+    fun savePendingRecovery(recovery: ByteArray) {
+        prefs.edit()
+            .putString(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
+            .putBoolean(KEY_RECOVERY_CONFIRMED, false)
+            .commit()
+    }
+
+    /**
+     * Sets the recovery key that waits for the person. A null [recovery] with [confirmed] true means they hold the
+     * current one. This also puts an earlier state back.
+     */
+    fun setRecoveryState(recovery: ByteArray?, confirmed: Boolean) {
+        val edit = prefs.edit()
+        if (recovery == null) {
+            edit.remove(KEY_SEALED_PENDING_RECOVERY)
+        } else {
+            edit.putString(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
+        }
+        edit.putBoolean(KEY_RECOVERY_CONFIRMED, confirmed).commit()
+    }
+
+    /** True once the server has said this device is no longer in the account. */
+    fun isRetired(): Boolean = prefs.getBoolean(KEY_RETIRED, false)
+
+    /**
+     * Called when the server says this device is no longer in the account. This only sets the flag. The key chain, the
+     * wrap secret and an unsaved recovery key stay, because a restored or misrouted server, or a failed sign-in while
+     * behind a key change, gives the same answer as a removal. They are deleted when the person disconnects or pairs again.
+     */
+    fun retire() {
+        prefs.edit().putBoolean(KEY_RETIRED, true).commit()
+    }
+
+    /** Called when an authenticated sync works again, so a server that came back is no longer shown as having removed this device. */
+    fun clearRetired() {
+        prefs.edit().remove(KEY_RETIRED).commit()
+    }
+
+    /** The recovery key kept until the person confirms saving it, or null. Unlike the config, it never falls back to the account key. */
+    fun loadStoredRecovery(): ByteArray? = loadSealed(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.SEED_LENGTH)
+
+    /** Forgets a recovery key that never reached the server, so the account key stays its recovery key. */
+    fun discardPendingRecovery() {
+        prefs.edit()
+            .remove(KEY_SEALED_PENDING_RECOVERY)
+            .putBoolean(KEY_RECOVERY_CONFIRMED, false)
+            .commit()
+    }
+
+    /** This device's wrap key pair. Its secret is made once and sealed by the Keystore like the account key. */
+    fun wrapKeys(): DeviceWrapKeys = synchronized(grantLock) {
+        val secret = loadSealed(KEY_SEALED_WRAP_SECRET, SyncCrypto.SEED_LENGTH) ?: SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH).also {
+            prefs.edit().putString(KEY_SEALED_WRAP_SECRET, SyncCrypto.base64UrlEncode(sealBytes(it))).commit()
+        }
+        SyncCrypto.deviceWrapKeys(secret)
+    }
+
+    /** The key chain of a rotation that was sent and not yet seen to succeed, or null. */
+    fun loadNextRotation(): ByteArray? = loadSealedChain(KEY_SEALED_NEXT_CHAIN)
+
+    fun saveNextRotation(chain: ByteArray) {
+        prefs.edit().putString(KEY_SEALED_NEXT_CHAIN, SyncCrypto.base64UrlEncode(sealBytes(chain))).commit()
+    }
+
+    fun discardNextRotation() {
+        prefs.edit().remove(KEY_SEALED_NEXT_CHAIN).commit()
+    }
+
+    /** Takes a longer key chain, from a rotation or from a wrap another device sent, and lists every record again under it. */
+    fun saveChain(chain: ByteArray) {
+        prefs.edit()
+            .putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealBytes(chain)))
+            .putBoolean(KEY_NEEDS_INVENTORY, true)
+            .remove(KEY_SEALED_NEXT_CHAIN)
+            .commit()
+    }
+
+    private fun loadSealed(key: String, size: Int): ByteArray? {
+        val sealed = prefs.getString(key, null) ?: return null
+        return unsealBytes(SyncCrypto.base64UrlDecode(sealed)).takeIf { it.size == size }
+    }
+
+    private fun loadSealedChain(key: String): ByteArray? {
+        val sealed = prefs.getString(key, null) ?: return null
+        return unsealBytes(SyncCrypto.base64UrlDecode(sealed)).takeIf { SyncCrypto.isKeyChainSize(it.size) }
     }
 
     fun markInboxKeyRegistered(xwingRegistered: Boolean) {
@@ -397,6 +526,9 @@ class SyncSeedVault(context: Context) {
                 .remove(KEY_SEALED_SEED)
                 .remove(KEY_BOOKMARK)
                 .remove(KEY_RECOVERY_CONFIRMED)
+                .remove(KEY_SEALED_PENDING_RECOVERY)
+                .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_RETIRED)
                 .remove(KEY_INBOX_KEY_REGISTERED)
                 .remove(KEY_INBOX_RECORD_REGISTERED)
                 .remove(KEY_INBOX_XWING_REGISTERED)
@@ -476,12 +608,17 @@ class SyncSeedVault(context: Context) {
         private const val PREFS_NAME = "yank_sync_vault"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "yank_sync_seed_v1"
+        private const val SECRET_PREFIX = "secret_"
         private const val KEYSTORE_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val KEYSTORE_AES_BITS = 256
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_SERVER_ADDRESS = "server_address"
         private const val KEY_WEB_CLIENT_ADDRESS = "web_client_address"
         private const val KEY_SEALED_SEED = "sealed_seed"
+        private const val KEY_SEALED_PENDING_RECOVERY = "sealed_pending_recovery"
+        private const val KEY_SEALED_NEXT_CHAIN = "sealed_next_chain"
+        private const val KEY_SEALED_WRAP_SECRET = "sealed_wrap_secret"
+        private const val KEY_RETIRED = "retired"
         private const val KEY_BOOKMARK = "bookmark"
         private const val KEY_RECOVERY_CONFIRMED = "recovery_confirmed"
         private const val KEY_INBOX_KEY_REGISTERED = "inbox_key_registered"
@@ -490,6 +627,7 @@ class SyncSeedVault(context: Context) {
         private const val KEY_LAST_SYNCED_MS = "last_synced_ms"
         private const val KEY_NEEDS_INVENTORY = "needs_inventory"
         private const val KEY_LAST_INVENTORY_MS = "last_inventory_ms"
+        private const val KEY_INVENTORY_COLLECTIONS = "inventory_collections"
         private const val KEY_PENDING_ACCOUNT_CREATION = "pending_account_creation"
         private const val KEY_PENDING_MARKER_WRITE = "pending_marker_write"
         private const val KEY_PENDING_DEVICE_REG = "pending_device_reg"
@@ -498,6 +636,9 @@ class SyncSeedVault(context: Context) {
         private const val KEY_CLAIMED_PAIRING_CODES = "claimed_pairing_codes"
         private const val KEY_GRANTS = "grants"
         private const val KEY_REQUEST_HEADERS = "request_headers"
+
+        /** Raise it when sync starts reading a new collection or field, so the next sync lists every record again. */
+        private const val INVENTORY_COLLECTIONS_VERSION = 1
     }
 }
 

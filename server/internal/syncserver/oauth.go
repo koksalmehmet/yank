@@ -249,14 +249,8 @@ func (s *Server) oauthChallenge(w http.ResponseWriter, r *http.Request) {
 	holds := false
 	if a := s.store.get(accountID); a != nil {
 		a.mu.Lock()
-		moved := !a.state.MovedAt.IsZero()
-		successor := a.state.Successor
 		holds = a.liveGrantForThumb(proof.thumb, s.now())
 		a.mu.Unlock()
-		if moved {
-			respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-			return
-		}
 	}
 	if !s.allowAuthorityOIDC(w, r, accountID, proof.thumb, holds) {
 		return
@@ -278,17 +272,8 @@ func (s *Server) oauthChallenge(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	scalar := append([]byte(nil), priv.Bytes()...)
 	dummy := true
-	if a := s.store.get(accountID); a != nil {
-		a.mu.Lock()
-		if !a.state.MovedAt.IsZero() {
-			successor := a.state.Successor
-			a.mu.Unlock()
-			clear(scalar)
-			respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-			return
-		}
+	if s.store.get(accountID) != nil {
 		dummy = false
-		a.mu.Unlock()
 	}
 	item := authorityChallenge{account: accountID, scalar: scalar, dummy: dummy, expires: now.Add(authorityChallengeTTL)}
 	if !s.challenges.put(challengeID, item, now) {
@@ -353,7 +338,11 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	}
 	switch fields["grant_type"] {
 	case authorityGrantType:
-		if !exactFields(fields, "grant_type", "challenge_id", "proof", "name", "kind") {
+		keys := []string{"grant_type", "challenge_id", "proof", "name", "kind"}
+		if _, recovery := fields["recovery"]; recovery {
+			keys = append(keys, "recovery")
+		}
+		if !exactFields(fields, keys...) || (fields["recovery"] != "" && fields["recovery"] != "1") {
 			fail(w, http.StatusBadRequest, "bad-request")
 			return
 		}
@@ -399,13 +388,20 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 		s.rejectSignIn(w, r)
 		return
 	}
+	// A recovery sign-in is proven with the recovery key's public half instead of the authority key.
+	recoverySignIn := fields["recovery"] == "1"
 	authorityKey := append([]byte(nil), s.dummyKey...)
 	var account *account
 	if !item.dummy {
 		account = s.store.get(item.account)
 		if account != nil {
 			account.mu.Lock()
-			if len(account.state.AuthorityKey) == x25519KeySize {
+			switch {
+			case recoverySignIn:
+				if account.state.Recovery != nil {
+					authorityKey = append([]byte(nil), account.state.Recovery.Key...)
+				}
+			case len(account.state.AuthorityKey) == x25519KeySize:
 				authorityKey = append([]byte(nil), account.state.AuthorityKey...)
 			}
 			account.mu.Unlock()
@@ -429,29 +425,19 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 		return
 	}
 	account.mu.Lock()
-	moved := !account.state.MovedAt.IsZero()
-	successor := account.state.Successor
 	holds := account.liveGrantForThumb(proof.thumb, s.now())
 	account.mu.Unlock()
-	if moved {
-		s.challenges.consume(fields["challenge_id"], s.now())
-		respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-		return
-	}
 	if !s.allowAuthorityOIDC(w, r, account.id, proof.thumb, holds) {
 		return
 	}
 	account.mu.Lock()
-	if !account.state.MovedAt.IsZero() {
-		successor = account.state.Successor
+	// A recovery sign-in admits a new device, but only as the last step before the grant, so a failure on the
+	// way leaves no approval behind.
+	approved := account.deviceApproved(proof.thumb)
+	if !approved && !recoverySignIn {
 		account.mu.Unlock()
 		s.challenges.consume(fields["challenge_id"], s.now())
-		respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-		return
-	}
-	if s.now().Before(account.state.FrozenUntil) {
-		account.mu.Unlock()
-		fail(w, http.StatusLocked, "frozen")
+		fail(w, http.StatusForbidden, "device-not-approved")
 		return
 	}
 	if account.liveGrantCount(s.now(), proof.thumb) >= maxGrants {
@@ -472,8 +458,31 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 		s.rejectSignIn(w, r)
 		return
 	}
+	var beforeApproval *accountState
+	if !approved {
+		before := account.state
+		if err := account.approveLocked(proof.thumb, approval{Name: fields["name"], Kind: fields["kind"]}, s.now()); err != nil {
+			if fresh {
+				s.releaseOIDC(r)
+			}
+			account.mu.Unlock()
+			if errors.Is(err, errFull) {
+				slowDown(w, time.Minute)
+				return
+			}
+			storeError(w, err)
+			return
+		}
+		beforeApproval = &before
+	}
 	issued, err := account.issueGrantLocked(s.store, fields["name"], fields["kind"], scopeAccount, "", proof.thumb, s.now(), true)
 	if err != nil {
+		if beforeApproval != nil {
+			// The device was admitted only to get this grant, so a failed grant takes the admission back.
+			if undoErr := account.saveState(*beforeApproval); undoErr != nil {
+				s.logger.Printf("could not undo a recovery sign-in approval: %v", undoErr)
+			}
+		}
 		if fresh {
 			s.releaseOIDC(r)
 		}
@@ -524,12 +533,6 @@ func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, fields map
 		fail(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if entry.ended || !account.state.MovedAt.IsZero() {
-		successor := account.state.Successor
-		account.mu.Unlock()
-		respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-		return
-	}
 	if err := account.check(now, false); err != nil {
 		account.mu.Unlock()
 		storeError(w, err)
@@ -555,12 +558,6 @@ func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, fields map
 	if entry.kind != requestKind(r) {
 		account.mu.Unlock()
 		fail(w, http.StatusForbidden, "forbidden")
-		return
-	}
-	if entry.ended || !account.state.MovedAt.IsZero() {
-		successor := account.state.Successor
-		account.mu.Unlock()
-		respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
 		return
 	}
 	if err := account.check(s.now(), false); err != nil {

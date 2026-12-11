@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -19,50 +20,60 @@ using Windows.UI.ViewManagement;
 
 namespace Yank.Windows;
 
-internal sealed class Host
+internal sealed partial class Host
 {
-    private const int HotkeyLauncher = 1;
-    private const int HotkeyClipboard = 2;
+    private const int HotkeyPanel = 1;
     private const int HotkeySettings = 3;
+
+    private const int HotkeyCommandBase = 100;
     private const int HotkeyTaken = 1409;
     private const int PairingMinutes = 10;
+    private const int ShareDefaultDays = 7;
     private const int BgraBytesPerPixel = 4;
+    private const int PanelHideSettleMilliseconds = 150;
     private const string KeyWelcome = "welcome.done";
-    private const string KeyLauncher = "hotkey.launcher";
-    private const string KeyClipboard = "hotkey.clipboard";
-    private const string KeyHistory = "history.limit";
-    private const string KeyRetention = "history.retentionDays";
-    private const string KeySort = "apps.sort";
+    private const string KeyPanel = "hotkey.launcher";
+    private const string KeyPanelMigrated = "hotkey.panelMigrated";
+    private const string KeyAliasesMigrated = "saved.aliasesMigrated";
+    private const string BrowserKind = "browser";
+    private const int MaxMigratedBytes = 64 * 1024;
+    private const int MaxMigratedNameLength = 60;
+    private const string AliasPrefix = "alias.";
+    private const string SnippetIdPrefix = "snippet:";
+    private const string LegacyLauncherKey = "Alt+Space";
+    private const string KeyRetention = KeepFor.DaysKey;
+    private const string KeyForgetSecrets = "capture.forgetSecrets";
+    private const string KeyShowInTray = "ui.showInTray";
     private const string KeyServer = "sync.server";
     private const string KeyWebClient = "sync.webClient";
     private const string KeyProtected = "sync.protected";
+    private const string KeyRetired = "sync.retired";
     private const string KeyPendingServer = "sync.pendingServer";
     private const string KeyPendingProtected = "sync.pendingProtected";
     private const string KeyRecoverySeen = "sync.recoverySeen";
     private const string KeyPaused = "capture.paused";
     private const string KeyStartup = "start.windows";
-    private const string KeyAccent = "theme.accent";
     private const string KeyAppLockEnabled = "app.lock.enabled";
     private const string KeyAppLockTimeout = "app.lock.timeout";
     private const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValue = "Yank";
     private const string SyncLockedMessage = "Unlock Yank to change sync settings.";
+    private const string ConnectNotRecognised = "That is not an invite link, a pairing link or a saved recovery key.";
 
     public static Host Shared { get; } = new();
 
-    private readonly Dictionary<int, string> _binds = [];
+    public static IReadOnlyList<int> RetentionChoices => KeepFor.Choices;
+
     private DispatcherQueue _queue = null!;
     private MessageHook _hook = null!;
     private TrayIcon _tray = null!;
     private HudWindow _hud = null!;
     private Notifier _notifier = null!;
-    private LauncherWindow _launcher = null!;
-    private ClipboardWindow _clipboard = null!;
+    private PanelWindow _panel = null!;
     private MenuWindow _menu = null!;
     private YankWindow _yank = null!;
     private PickerWindow _picker = null!;
     private Window _anchor = null!;
-    private Entry? _pendingAlias;
     private UISettings _ui = null!;
     private readonly CngDeviceKeyStore _deviceKeys = new();
     private readonly ProtectedGrantStore _grants;
@@ -75,10 +86,10 @@ internal sealed class Host
     private readonly object _pendingSeedGate = new();
     private PairingOffer? _offer;
     private CancellationTokenSource? _pairing;
-    private DispatcherTimer? _awakeTimer;
-    private TimeSpan? _awakeFor;
     private Action? _undo;
     private UndoScope _undoScope;
+    private const int ToastTitleChars = 40;
+    private string _lastDeletedTitle = "";
     private readonly List<ClipRecord> _pendingDeletedClips = [];
     private readonly List<SnippetRecord> _pendingDeletedSnippets = [];
     private IReadOnlyList<IndexedApp> _apps = [];
@@ -92,11 +103,14 @@ internal sealed class Host
     private IReadOnlyList<IndexedFile> _files = [];
     private nint _pasteTarget;
     private long _suppressUntil;
-    private int _nextBind = Metrics.BindIdBase;
-    private bool _ignoreNext;
     private bool _syncing;
     private bool _serverEndedAccount;
-    private string _launcherQuery = "";
+    private string _panelQuery = "";
+    private ServerDeviceList? _serverDevices;
+    private bool _serverRotatesKeys;
+    private bool _serverPairsWithoutTyping;
+    private Dictionary<string, string>? _deviceNames;
+    private string _deviceNamesScope = "";
     private DispatcherTimer _debounce = null!;
 
     private Host()
@@ -109,37 +123,38 @@ internal sealed class Host
     public AppLock Lock { get; } = new();
     public event Action? Changed;
     public bool Quitting { get; private set; }
-    public string SyncStatus { get; private set; } = "Not syncing";
+    public bool SyncNeedsAttention { get; private set; }
+
+    /// <summary>The tray line for devices, in the words of the other platforms. A sync that failed says so only here, never with its raw message.</summary>
+    public string DevicesStatus => _syncing ? "Devices: syncing" : SyncNeedsAttention ? "Devices: needs attention" : "Devices: up to date";
+
+    /// <summary>The server ended this PC's place in the account. Clips stay; only adding it again or turning sync off is left.</summary>
+    public bool AccountRemoved => _serverEndedAccount;
     public bool Paused { get; private set; }
     public bool WelcomePending => Database.GetSetting(KeyWelcome) != "1";
     public bool HasAccount => _keys is not null;
     public string Server { get; private set; } = "";
     public string WebClientAddress { get; private set; } = "";
     public string ActiveScope => _keys is null || Server.Length == 0 ? "" : YankDatabase.AccountScope(Server, _keys.AccountId);
-    public string? RecoveryKey => _keys is null || Database.GetSetting(KeyRecoverySeen) == "1" ? null : _keys.RecoveryKey;
+    public string? RecoveryKey => RecoveryKeyText();
     public bool HasPendingUndo => _undo is not null;
     public bool IsSyncing => _syncing;
     public bool SyncBusy { get; private set; }
     public string SyncError { get; private set; } = "";
-    public bool LauncherRegistered { get; private set; }
-    public bool ClipboardRegistered { get; private set; }
-    public HotkeyGesture LauncherKey { get; private set; } = HotkeyGesture.LauncherDefault;
-    public HotkeyGesture ClipboardKey { get; private set; } = HotkeyGesture.ClipboardDefault;
-    public int HistoryLimit { get; private set; } = Metrics.HistoryDefault;
+    public bool PanelRegistered { get; private set; }
+    public HotkeyGesture PanelKey { get; private set; } = HotkeyGesture.PanelDefault;
     public int RetentionDays { get; private set; }
-    public string AppSort { get; private set; } = "most";
+    public bool ForgetSecrets { get; private set; } = true;
     public bool StartWithWindows { get; private set; }
-    public string AccentId { get; private set; } = Accents.Amber.Id;
+    public bool ShowInTray { get; private set; } = true;
     public string OfferCode { get; private set; } = "";
     public string OfferStatus { get; private set; } = "";
     public long OfferExpiresAt => _offer?.ExpiresAt ?? 0;
-    public string OfferQrPayload => _offer is null ? "" : $"yank-pair:{_offer.ServerAddress}#{_offer.Code.Replace("-", "", StringComparison.Ordinal)}";
+    public string OfferQrPayload => _offer is null ? "" : SyncLinks.PairingLinkFor(_offer.ServerAddress, _offer.Code);
     public bool OfferAwaitingConfirmation { get; private set; }
     public bool OfferWaitingForDevice { get; private set; }
     public string JoinConfirmation { get; private set; } = "";
     public long JoinExpiresAt { get; private set; }
-    public bool FilesOnly { get; private set; }
-    public Native.CaretPlace Caret { get; private set; }
 
     public void Start(string[] args, UISettings ui)
     {
@@ -161,8 +176,12 @@ internal sealed class Host
         _hud = new HudWindow();
         _hud.Expired += DropUndo;
         _notifier = new Notifier(this, _queue);
-        _launcher = new LauncherWindow(this);
-        _clipboard = new ClipboardWindow(this);
+        RestoreLeftoverLid();
+        CleanSavedLeftovers();
+        CleanMeetingAudio();
+        StartCallWatch();
+        StartDigestWatch();
+        _panel = new PanelWindow(this);
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
         _picker = new PickerWindow(this);
@@ -179,12 +198,11 @@ internal sealed class Host
                 }
             }
 
-            _clipboard.Refresh();
-            _launcher.Refresh();
+            _panel.Refresh();
             RefreshJumpList();
             Changed?.Invoke();
         };
-        _tray = new TrayIcon(_hook.Handle);
+        _tray = new TrayIcon(_hook.Handle, ShowInTray);
         _tray.SetPaused(Paused);
         RegisterSavedHotkeys();
         var debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Metrics.SyncDelayMilliseconds) };
@@ -214,44 +232,9 @@ internal sealed class Host
         RefreshJumpList();
     }
 
-    public void BeginAlias(Entry entry)
+    public void ShowPanel()
     {
-        _pendingAlias = entry;
-        ShowLauncher();
-    }
-
-    public Entry? TakeAlias()
-    {
-        var entry = _pendingAlias;
-        _pendingAlias = null;
-        return entry;
-    }
-
-    public void ShowLauncher(bool filesOnly = false)
-    {
-        if (WelcomePending)
-        {
-            _pendingAlias = null;
-            _yank.ShowWelcome();
-            return;
-        }
-
-        Lock.CheckIdleExpiry();
-        RememberForeground();
-        _clipboard.Hide();
-        _menu.Hide();
-        if (_launcher.IsOpen)
-        {
-            _launcher.Hide();
-        }
-
-        FilesOnly = filesOnly;
-        _launcher.Show();
-    }
-
-    public void ShowClipboard()
-    {
-        if (WelcomePending)
+        if (WelcomePending && !_yank.IsVisible)
         {
             _yank.ShowWelcome();
             return;
@@ -259,9 +242,14 @@ internal sealed class Host
 
         Lock.CheckIdleExpiry();
         RememberForeground();
-        _launcher.Hide();
         _menu.Hide();
-        _clipboard.Show();
+        if (_panel.IsOpen)
+        {
+            _panel.Hide();
+        }
+
+        _panel.Show();
+        _ = RefreshAgentSessionsAsync();
     }
 
     public void ShowSettings()
@@ -310,29 +298,11 @@ internal sealed class Host
         Lock.ApplySettings(enabled, Lock.Timeout);
     }
 
-    public void SetAppLockTimeout(AppLockTimeout timeout)
-    {
-        Lock.CheckIdleExpiry();
-        if (Lock.IsEnabled && Lock.IsLocked)
-        {
-            Changed?.Invoke();
-            return;
-        }
-
-        Database.SetSetting(KeyAppLockTimeout, ((int)timeout).ToString(CultureInfo.InvariantCulture));
-        Lock.ApplySettings(Lock.IsEnabled, timeout);
-    }
-
     private nint ActiveUnlockWindowHandle()
     {
-        if (_clipboard.IsOpen)
+        if (_panel.IsOpen)
         {
-            return _clipboard.WindowHandle;
-        }
-
-        if (_launcher.IsOpen)
-        {
-            return _launcher.WindowHandle;
+            return _panel.WindowHandle;
         }
 
         if (_yank.IsVisible)
@@ -352,19 +322,28 @@ internal sealed class Host
 
     public void HidePanels()
     {
-        _launcher.Hide();
-        _clipboard.Hide();
+        _panel.Hide();
         _menu.Hide();
         _picker.Hide();
     }
 
-    public void LauncherClosed() => FilesOnly = false;
+    private void ShowPage(PanelPageContent page)
+    {
+        Lock.CheckIdleExpiry();
+        _menu.Hide();
+        _picker.Hide();
+        if (!_panel.IsOpen)
+        {
+            RememberForeground();
+        }
+
+        _panel.ShowPage(page);
+    }
 
     public void FinishWelcome()
     {
         Database.SetSetting(KeyWelcome, "1");
         _yank.Hide();
-        ShowLauncher();
     }
 
     public void HandleActivation(string text)
@@ -379,7 +358,7 @@ internal sealed class Host
         {
             if (!WelcomePending)
             {
-                ShowLauncher();
+                ShowPanel();
             }
 
             return;
@@ -405,40 +384,32 @@ internal sealed class Host
 
     public void OnHotkey(int id)
     {
-        if (id == HotkeyLauncher)
+        if (id == HotkeyPanel)
         {
-            if (_launcher.IsOpen)
+            if (_panel.IsOpen)
             {
-                _launcher.Hide();
+                _panel.Hide();
             }
-            else
+            else if (!BeginHold())
             {
-                ShowLauncher();
-            }
-        }
-        else if (id == HotkeyClipboard)
-        {
-            if (_clipboard.IsOpen)
-            {
-                _clipboard.Hide();
-            }
-            else
-            {
-                ShowClipboard();
+                ShowPanel();
             }
         }
         else if (id == HotkeySettings)
         {
             ShowSettings();
         }
-        else if (_binds.TryGetValue(id, out var entryId))
+        else if (id == HotkeyPastePlain)
         {
-            var entry = LauncherSearch.Find(Snapshot(), entryId);
-            if (entry is not null)
-            {
-                RememberForeground();
-                Activate(entry, reveal: false, plain: false);
-            }
+            Run("pastePlainText");
+        }
+        else if (id == HotkeySaveToLibrary)
+        {
+            Run("save");
+        }
+        else if (id >= HotkeyCommandBase && id - HotkeyCommandBase < CommandCatalog.GlobalKeyed.Count)
+        {
+            Run(CommandCatalog.GlobalKeyed[id - HotkeyCommandBase].Id);
         }
     }
 
@@ -451,13 +422,13 @@ internal sealed class Host
             {
                 TogglePause();
             }
-            else if (_launcher.IsOpen)
+            else if (_panel.IsOpen)
             {
-                _launcher.Hide();
+                _panel.Hide();
             }
             else
             {
-                ShowLauncher();
+                ShowPanel();
             }
 
             return;
@@ -466,8 +437,7 @@ internal sealed class Host
         if (message is Native.WmRButtonUp or Native.WmContextMenu)
         {
             Native.GetCursorPos(out var cursor);
-            _launcher.Hide();
-            _clipboard.Hide();
+            _panel.Hide();
             _menu.Show(cursor.X, cursor.Y);
         }
     }
@@ -482,6 +452,10 @@ internal sealed class Host
         {
             AllowSleep();
         }
+        else if (id == MeetingToast && _meeting is null)
+        {
+            ToggleMeeting();
+        }
     }
 
     public void TogglePause()
@@ -491,12 +465,6 @@ internal sealed class Host
         _tray.SetPaused(Paused);
         RefreshJumpList();
         Changed?.Invoke();
-    }
-
-    public void IgnoreNext()
-    {
-        _ignoreNext = true;
-        ShowHud("The next copy will be ignored.", undo: false);
     }
 
     public void PasteSequence()
@@ -529,10 +497,14 @@ internal sealed class Host
         _pairing?.Cancel();
         _syncCts?.Cancel();
         _debounce.Stop();
-        _awakeTimer?.Stop();
         Lock.Stop();
-        Native.SetThreadExecutionState(Native.EsContinuous);
-        foreach (var id in new[] { HotkeyLauncher, HotkeyClipboard, HotkeySettings }.Concat(_binds.Keys))
+        EndAwake();
+        FlushNote();
+        EndSpeech();
+        EndLan();
+        EndVoiceMemo();
+        StopVoice();
+        foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary }.Concat(Enumerable.Range(HotkeyCommandBase, CommandCatalog.GlobalKeyed.Count)))
         {
             Native.UnregisterHotKey(_hook.Handle, id);
         }
@@ -547,47 +519,60 @@ internal sealed class Host
 
     public IReadOnlyList<Entry> Search(string text)
     {
-        _launcherQuery = text;
+        _panelQuery = text;
         Lock.CheckIdleExpiry();
-        var found = LauncherSearch.Query(Snapshot(), text);
-        if (!FilesOnly)
+        var found = PanelSearch.Query(Snapshot(), text);
+        if (!Lock.IsLocked || text.Trim().Length != 0 || !Database.HasLiveClips())
         {
-            if (Lock.IsLocked && text.Trim().Length == 0 && Database.HasLiveClips())
-            {
-                var withLocked = new List<Entry>(found.Count + 1);
-                withLocked.AddRange(found);
-                withLocked.Add(new Entry
-                {
-                    Id = "applock:clips",
-                    Kind = EntryKind.Command,
-                    Group = ResultGroup.Clips,
-                    Title = "Locked clips",
-                    Detail = "Unlock",
-                    Payload = "applock.unlock",
-                    Section = "Clips",
-                });
-                return withLocked;
-            }
-
             return found;
         }
 
-        var files = found.Where(entry => entry.Kind == EntryKind.File).ToList();
-        var query = text.Trim();
-        if (files.Count == 0 && query.Length > 0)
+        var withLocked = new List<Entry>(found.Count + 1)
         {
-            files.Add(new Entry
+            new()
             {
-                Id = "search-ms:" + query,
-                Kind = EntryKind.File,
-                Group = ResultGroup.Files,
-                Title = "Search files for \"" + query + "\"",
-                Payload = query,
-                Section = "Files",
-            });
+                Id = "applock:clips",
+                Kind = EntryKind.Command,
+                Group = ResultGroup.Clips,
+                Title = "Locked clips",
+                Detail = "Unlock",
+                Icon = RowIcon.Command,
+                Payload = "applock.unlock",
+                Section = PanelSearch.SectionRecent,
+            },
+        };
+        withLocked.AddRange(found);
+        return withLocked;
+    }
+
+    public string PreviewText(Entry entry)
+    {
+        if (Lock.IsLocked)
+        {
+            return "";
         }
 
-        return files;
+        if (entry.Kind == EntryKind.Snippet)
+        {
+            return Database.FindSnippet(entry.Payload) is { Deleted: false } snippet ? snippet.Body : "";
+        }
+
+        if (entry.Kind == EntryKind.Saved)
+        {
+            return SavedPreview(entry.Payload);
+        }
+
+        if (entry.Kind != EntryKind.Clip || Database.FindClip(entry.Payload) is not { Deleted: false } clip)
+        {
+            return "";
+        }
+
+        return clip.Kind switch
+        {
+            "image" => string.IsNullOrEmpty(clip.OcrText) ? clip.Title : clip.OcrText,
+            "files" => clip.Body,
+            _ => clip.FullText,
+        };
     }
 
     public void Activate(Entry entry, bool reveal, bool plain)
@@ -600,7 +585,7 @@ internal sealed class Host
                 return;
             }
 
-            if (Lock.IsLocked && entry.Kind is EntryKind.Clip or EntryKind.Snippet)
+            if (Lock.IsLocked && entry.Kind is EntryKind.Clip or EntryKind.Snippet or EntryKind.Saved)
             {
                 _ = Lock.UnlockAsync(ActiveUnlockWindowHandle(), "Unlock Yank to view your clips");
                 return;
@@ -632,20 +617,18 @@ internal sealed class Host
                     var snippet = Database.FindSnippet(entry.Payload);
                     if (snippet is not null && !snippet.Deleted)
                     {
-                        PasteText(snippet.Body);
+                        PasteSaved(snippet, entry.Argument);
                     }
 
                     return;
-                case EntryKind.Emoji:
+                case EntryKind.Saved:
+                    OpenSaved(entry.Payload, reveal);
+                    return;
                 case EntryKind.Calculation:
                     PasteText(entry.Payload);
                     return;
                 case EntryKind.File:
-                    if (entry.Id.StartsWith("search-ms:", StringComparison.Ordinal))
-                    {
-                        Open("search-ms:query=" + Uri.EscapeDataString(entry.Payload));
-                    }
-                    else if (reveal)
+                    if (reveal)
                     {
                         Reveal(entry.Payload);
                     }
@@ -661,7 +644,17 @@ internal sealed class Host
                     HidePanels();
                     return;
                 case EntryKind.Command:
-                    Run(entry.Payload);
+                    Run(entry.Payload, _panelQuery);
+                    return;
+                case EntryKind.Ask:
+                    AskAgent(entry.Payload);
+                    return;
+                case EntryKind.Digest:
+                    DismissDigest();
+                    ShowDigestCard(BuildDigest());
+                    return;
+                case EntryKind.AskLibrary:
+                    _ = AskLibraryAsync(entry.Payload);
                     return;
                 case EntryKind.Web:
                     Open("https://www.bing.com/search?q=" + Uri.EscapeDataString(entry.Payload));
@@ -676,20 +669,76 @@ internal sealed class Host
         }
     }
 
-    public IReadOnlyList<RowAction> Actions(Entry entry, string query, Action startAlias, Action startKey)
+    private void PasteSaved(SnippetRecord snippet, string argument)
+    {
+        if (SavedText.Opens(snippet))
+        {
+            Open(SavedText.Fill(snippet.Body, argument, forAddress: true));
+            HidePanels();
+            return;
+        }
+
+        PasteText(SavedText.Fill(snippet.Body, argument, forAddress: false));
+    }
+
+    /// Any clip that is not already pinned can be saved to the library.
+    public bool CanSave(Entry entry)
+    {
+        var clip = entry.Kind == EntryKind.Clip ? Database.FindClip(entry.Payload) : null;
+        return clip is { Pinned: false, Deleted: false, Kind: "text" or "link" or "image" or "files" };
+    }
+
+    public IReadOnlyList<RowAction> Actions(Entry entry, Action save)
     {
         var actions = new List<RowAction>();
-        if (entry.Kind is EntryKind.Clip or EntryKind.Snippet or EntryKind.Emoji or EntryKind.Calculation)
+        var clip = entry.Kind == EntryKind.Clip ? Database.FindClip(entry.Payload) : null;
+        var textClip = clip is not null && clip.Kind is "text" or "link" ? clip : null;
+        if (entry.Kind is EntryKind.Clip or EntryKind.Snippet or EntryKind.Calculation)
         {
             actions.Add(new RowAction { Title = "Paste", Accelerator = "Enter", Run = () => Activate(entry, false, false) });
-            actions.Add(new RowAction { Title = "Paste plain", Accelerator = "Shift+Enter", Run = () => Activate(entry, false, true) });
+            actions.Add(new RowAction { Title = "Paste as plain text", Accelerator = "Shift+Enter", Run = () => Activate(entry, false, true) });
         }
-        else
+        else if (entry.Kind != EntryKind.Saved)
         {
             actions.Add(new RowAction { Title = "Open", Accelerator = "Enter", Run = () => Activate(entry, false, false) });
         }
 
-        var clip = entry.Kind == EntryKind.Clip ? Database.FindClip(entry.Payload) : null;
+        if (entry.Kind is EntryKind.Ask or EntryKind.AskLibrary)
+        {
+            foreach (var other in AgentChoices().Where(tool => tool != ChosenAgent))
+            {
+                var choice = other;
+                actions.Add(entry.Kind == EntryKind.Ask
+                    ? new RowAction { Title = "Ask " + choice.Title, Run = () => AskAgent(entry.Payload, choice) }
+                    : new RowAction { Title = "Ask my library with " + choice.Title, Run = () => _ = AskLibraryAsync(entry.Payload, choice) });
+            }
+        }
+
+        var copyText = textClip?.FullText ?? (entry.Kind == EntryKind.Snippet ? Database.FindSnippet(entry.Payload)?.Body : null);
+        if (!string.IsNullOrEmpty(copyText))
+        {
+            actions.Add(new RowAction { Title = "Copy", Run = () => CopyAndSay(copyText) });
+        }
+
+        if (textClip is { Pinned: true })
+        {
+            actions.Add(new RowAction { Title = "Remove from Saved", Run = () => RemoveFromSaved(entry) });
+        }
+        else if (CanSave(entry))
+        {
+            actions.Add(new RowAction { Title = "Save", Accelerator = "Ctrl+S", Run = () => SaveClipNow(entry) });
+        }
+
+        if (clip is not null && HasAccount && CanShare(clip))
+        {
+            actions.Add(new RowAction { Title = "Share link", Run = () => Share(clip, TimeSpan.FromDays(ShareDefaultDays), true) });
+        }
+
+        if (textClip is not null)
+        {
+            actions.Add(new RowAction { Title = "Translate", Run = () => TranslateText(textClip.FullText) });
+        }
+
         if (entry.Kind == EntryKind.File || clip?.Kind == "files")
         {
             actions.Add(new RowAction { Title = "Show in File Explorer", Accelerator = "Ctrl+Enter", Run = () => Activate(entry, true, false) });
@@ -697,32 +746,13 @@ internal sealed class Host
             actions.Add(new RowAction { Title = "Copy path", Accelerator = "Ctrl+Shift+C", Run = () => CopyText(path, false) });
         }
 
-        actions.Add(new RowAction { Title = "Give it a key…", Run = startKey });
-        actions.Add(new RowAction { Title = "Give it an alias…", Run = startAlias });
         if (clip is not null)
         {
-            actions.Add(new RowAction
+            foreach (var agent in HandOffAgents)
             {
-                Title = clip.Pinned ? "Unpin" : "Pin",
-                Accelerator = "Ctrl+Shift+P",
-                Run = () => TogglePin(entry),
-            });
-            if (clip.Kind is "text" or "link")
-            {
-                actions.Add(new RowAction { Title = "Keep as snippet", Run = () => KeepSnippet(clip) });
+                var target = agent;
+                actions.Add(new RowAction { Title = "Send to " + target.Title, Run = () => HandOff(clip, target) });
             }
-
-            if (HasAccount && CanShare(clip))
-            {
-                actions.Add(new RowAction { Title = "Share link (Opens once · expires in 7 days)", Run = () => Share(clip, TimeSpan.FromDays(7), true) });
-                actions.Add(new RowAction { Title = "Share for 1 day", Run = () => Share(clip, TimeSpan.FromDays(1), false) });
-                actions.Add(new RowAction { Title = "Share for 7 days", Run = () => Share(clip, TimeSpan.FromDays(7), false) });
-            }
-        }
-
-        if (query.Trim().Length > 0)
-        {
-            actions.Add(new RowAction { Title = "Keep as top result", Run = () => SetTop(query, entry.Id) });
         }
 
         if (entry.Kind is EntryKind.Clip or EntryKind.Snippet)
@@ -730,19 +760,33 @@ internal sealed class Host
             actions.Add(new RowAction { Title = "Delete", Accelerator = "Shift+Del", Danger = true, Run = () => DeleteEntry(entry) });
         }
 
+        if (entry.Kind == EntryKind.Saved)
+        {
+            AddSavedActions(actions, entry, save);
+        }
+
+        if (entry.Kind == EntryKind.Digest)
+        {
+            actions.Add(new RowAction { Title = "Dismiss", Run = DismissDigest });
+        }
+        else if (entry.Kind == EntryKind.Saved && entry.Section == PanelSearch.SectionMorning)
+        {
+            actions.Add(new RowAction { Title = "Dismiss", Run = () => DismissResurfaced(entry.Payload) });
+        }
+
         return actions;
     }
 
-    public void Run(string commandId)
+    private void CopyAndSay(string text)
+    {
+        CopyText(text, false);
+        ShowHud("Copied", undo: false);
+    }
+
+    public void Run(string commandId, string query = "")
     {
         switch (commandId)
         {
-            case CommandCatalog.LauncherId:
-                ShowLauncher();
-                break;
-            case CommandCatalog.ClipboardId:
-                ShowClipboard();
-                break;
             case CommandCatalog.SettingsId:
                 HidePanels();
                 ShowSettings();
@@ -750,23 +794,64 @@ internal sealed class Host
             case CommandCatalog.PauseId:
                 TogglePause();
                 break;
-            case CommandCatalog.IgnoreId:
-                IgnoreNext();
-                break;
             case CommandCatalog.SequenceId:
                 PasteSequence();
                 break;
-            case CommandCatalog.QuitId:
-                Quit();
+            case "pastePlainText":
+                PastePlainText();
+                break;
+            case "cleanLink":
+                CleanLinkOnClipboard();
+                break;
+            case "emptyClipboardLater":
+                EmptyClipboardSoon();
+                break;
+            case "captureArea":
+                CaptureArea();
                 break;
             case "grabText":
                 GrabText();
                 break;
+            case "readQR":
+                ReadQrCode();
+                break;
             case "pickColour":
                 PickColour();
                 break;
+            case "note":
+                NewNote();
+                break;
+            case "save":
+                SaveToLibrary();
+                break;
+            case "readAloud":
+                ReadSelectionAloud();
+                break;
+            case "digest":
+                ShowDigestNow();
+                break;
+            case "meeting":
+                if (_meeting is not null)
+                {
+                    ShowLiveMeeting();
+                }
+                else
+                {
+                    ToggleMeeting();
+                }
+
+                break;
+            case "dictate":
+                ToggleDictation();
+                break;
+            case "voiceMemo":
+                ToggleVoiceMemo();
+                break;
+            case "pasteLastDictation":
+                PasteLastDictation();
+                break;
             case "translate":
-                Translate();
+                TranslateText(query.Trim());
                 break;
             case "awakeOneHour":
                 KeepAwake(TimeSpan.FromHours(1));
@@ -774,30 +859,27 @@ internal sealed class Host
             case "awakeThreeHours":
                 KeepAwake(TimeSpan.FromHours(3));
                 break;
-            case "awakeUntilOff":
+            case "awakeIndefinitely":
                 KeepAwake(null);
                 break;
             case "allowSleep":
                 AllowSleep();
                 break;
-            case "searchFiles":
-                ShowLauncher(filesOnly: true);
+            case "keepAwakeForAgents":
+                _ = KeepAwakeForAgentsAsync();
                 break;
-            case "webSearch":
-                var query = _launcherQuery.Trim().TrimStart('>');
-                if (query.Length == 0)
-                {
-                    ShowLauncher();
-                }
-                else
-                {
-                    Open("https://www.bing.com/search?q=" + Uri.EscapeDataString(query));
-                    HidePanels();
-                }
-
+            case "keepAwakeUntilCommandEnds":
+                ShowAwakeSettings();
+                break;
+            case "handOffToAgent":
+                HandOffNewestClip();
                 break;
             default:
-                ShowHud("That command is not available.", undo: false);
+                if (!TryRunLayout(commandId))
+                {
+                    ShowHud("That command is not available.", undo: false);
+                }
+
                 break;
         }
     }
@@ -817,7 +899,13 @@ internal sealed class Host
             clip.ApplyTombstone(now);
             Database.SaveLocalClip(clip, ActiveScope);
             _pendingDeletedClips.Add(snapshot);
+            _lastDeletedTitle = ShortTitle(entry.Title);
             ArmPendingDeletionUndo();
+        }
+        else if (entry.Kind == EntryKind.Saved)
+        {
+            DeleteSaved(entry);
+            return;
         }
         else if (entry.Kind == EntryKind.Snippet)
         {
@@ -830,11 +918,15 @@ internal sealed class Host
             var snapshot = snippet.Clone();
             Database.DeleteSnippet(snippet.Id, now, ActiveScope);
             _pendingDeletedSnippets.Add(snapshot);
+            _lastDeletedTitle = ShortTitle(entry.Title);
             ArmPendingDeletionUndo();
         }
 
         AfterLocalChange();
     }
+
+    private static string ShortTitle(string title) =>
+        title.Length > ToastTitleChars ? title[..ToastTitleChars] + "…" : title;
 
     private void ArmPendingDeletionUndo()
     {
@@ -845,8 +937,8 @@ internal sealed class Host
         }
 
         var undoLabel = count == 1
-            ? "Deleted · Ctrl+Z"
-            : $"{count.ToString(CultureInfo.InvariantCulture)} deleted · Ctrl+Z";
+            ? $"Deleted “{_lastDeletedTitle}”"
+            : $"{count.ToString(CultureInfo.InvariantCulture)} clips deleted";
         var scope = _pendingDeletedClips.Count > 0 ? UndoScope.Clip : UndoScope.Snippet;
         ArmUndo(undoLabel, scope, RestorePendingDeletions);
     }
@@ -894,6 +986,7 @@ internal sealed class Host
                 AiTitle = item.AiTitle,
                 AiEnrichedAt = item.AiEnrichedAt,
                 DeviceOrigin = deviceOrigin,
+                DeviceName = DeviceNames.Normalize(null),
                 SourceJson = item.SourceJson,
                 ExtrasJson = item.ExtrasJson,
                 FromInbox = item.FromInbox,
@@ -927,43 +1020,34 @@ internal sealed class Host
         }
     }
 
-    public void TogglePin(Entry entry)
+    public void RemoveFromSaved(Entry entry)
     {
         var clip = Database.FindClip(entry.Payload);
-        if (clip is null || clip.Deleted)
+        if (clip is null || clip.Deleted || !clip.Pinned)
         {
             return;
         }
 
-        var was = clip.Pinned;
         var now = NowMillis();
-        clip.Pinned = !was;
+        clip.Pinned = false;
         clip.PinnedAt = now;
         clip.Changed = now;
         Database.SaveLocalClip(clip, ActiveScope);
-        if (_pendingDeletedClips.Count > 0 || _pendingDeletedSnippets.Count > 0)
+        ArmUndo("Removed from Saved", UndoScope.Clip, () =>
         {
-            ShowHud(clip.Pinned ? "Pinned." : "Unpinned.", undo: false);
-        }
-        else
-        {
-            ArmUndo((clip.Pinned ? "Pinned" : "Unpinned") + " · Ctrl+Z", UndoScope.Clip, () =>
+            var current = Database.FindClip(clip.Id);
+            if (current is null || current.Deleted)
             {
-                var current = Database.FindClip(clip.Id);
-                if (current is null || current.Deleted)
-                {
-                    return;
-                }
+                return;
+            }
 
-                var undoAt = NowMillis();
-                current.Pinned = was;
-                current.PinnedAt = undoAt;
-                current.Changed = undoAt;
-                Database.SaveLocalClip(current, ActiveScope);
-                AfterLocalChange();
-            });
-        }
-
+            var undoAt = NowMillis();
+            current.Pinned = true;
+            current.PinnedAt = undoAt;
+            current.Changed = undoAt;
+            Database.SaveLocalClip(current, ActiveScope);
+            AfterLocalChange();
+        });
         AfterLocalChange();
     }
 
@@ -1034,17 +1118,17 @@ internal sealed class Host
 
     public void ShowHud(string label, bool undo) => _hud.Show(label, undo ? Undo : null);
 
-    public bool SetLauncherKey(HotkeyGesture gesture)
+    public bool SetPanelKey(HotkeyGesture gesture)
     {
-        var previous = LauncherKey;
-        var previousRegistered = LauncherRegistered;
-        if (!TryRegister(HotkeyLauncher, gesture))
+        var previous = PanelKey;
+        var previousRegistered = PanelRegistered;
+        if (!TryRegister(HotkeyPanel, gesture))
         {
-            LauncherRegistered = previousRegistered && TryRegister(HotkeyLauncher, previous);
-            if (!LauncherRegistered && gesture.Text == HotkeyGesture.LauncherDefault.Text)
+            PanelRegistered = previousRegistered && TryRegister(HotkeyPanel, previous);
+            if (!PanelRegistered && gesture.Text == HotkeyGesture.PanelDefault.Text)
             {
-                LauncherKey = gesture;
-                Database.SetSetting(KeyLauncher, gesture.Text);
+                PanelKey = gesture;
+                Database.SetSetting(KeyPanel, gesture.Text);
             }
 
             Changed?.Invoke();
@@ -1052,71 +1136,11 @@ internal sealed class Host
             return false;
         }
 
-        LauncherKey = gesture;
-        LauncherRegistered = true;
-        Database.SetSetting(KeyLauncher, gesture.Text);
+        PanelKey = gesture;
+        PanelRegistered = true;
+        Database.SetSetting(KeyPanel, gesture.Text);
         Changed?.Invoke();
         return true;
-    }
-
-    public bool SetClipboardKey(HotkeyGesture gesture)
-    {
-        var previous = ClipboardKey;
-        var previousRegistered = ClipboardRegistered;
-        if (!TryRegister(HotkeyClipboard, gesture))
-        {
-            ClipboardRegistered = previousRegistered && TryRegister(HotkeyClipboard, previous);
-            Changed?.Invoke();
-            ShowHud("Windows is using " + gesture.Text + ".", undo: false);
-            return false;
-        }
-
-        ClipboardKey = gesture;
-        ClipboardRegistered = true;
-        Database.SetSetting(KeyClipboard, gesture.Text);
-        Changed?.Invoke();
-        return true;
-    }
-
-    public bool TryBind(Entry entry, HotkeyGesture gesture)
-    {
-        var id = _nextBind++;
-        if (!TryRegister(id, gesture))
-        {
-            ShowHud("Windows is using " + gesture.Text + ".", undo: false);
-            return false;
-        }
-
-        Database.SetSetting("bind." + gesture.Text, entry.Id);
-        _binds[id] = entry.Id;
-        ShowHud(gesture.Text + " opens it.", undo: false);
-        return true;
-    }
-
-    public void SetAlias(string alias, string entryId)
-    {
-        var key = alias.Trim().ToLowerInvariant();
-        if (key.Length == 0)
-        {
-            return;
-        }
-
-        Database.SetSetting("alias." + key, entryId);
-        ShowHud("Alias saved.", undo: false);
-        RefreshOpen();
-    }
-
-    public void SetTop(string query, string entryId)
-    {
-        var key = query.Trim().ToLowerInvariant();
-        if (key.Length == 0)
-        {
-            return;
-        }
-
-        Database.SetSetting("top." + key, entryId);
-        ShowHud("Kept as the top result.", undo: false);
-        RefreshOpen();
     }
 
     public void SetStartWithWindows(bool enabled)
@@ -1145,23 +1169,22 @@ internal sealed class Host
         }
     }
 
-    public int CountExcessClips(int limit) => Database.CountClipsExceedingLimit(limit);
+    public void SetShowInTray(bool visible)
+    {
+        ShowInTray = visible;
+        Database.SetSetting(KeyShowInTray, visible ? "1" : "0");
+        _tray.SetVisible(visible);
+        Changed?.Invoke();
+    }
 
     public int CountOlderClips(int days) =>
         days <= 0 ? 0 : Database.CountClipsOlderThan(NowMillis() - days * 86_400_000L);
 
-    public void SetHistoryLimit(int limit)
-    {
-        HistoryLimit = Math.Clamp(limit, 1, Metrics.HistoryLimitMax);
-        Database.SetSetting(KeyHistory, HistoryLimit.ToString(CultureInfo.InvariantCulture));
-        Database.TrimHistory(HistoryLimit, ActiveScope);
-        AfterLocalChange();
-    }
-
     public void SetRetentionDays(int days)
     {
-        RetentionDays = days is 7 or 30 or 90 ? days : 0;
+        RetentionDays = RetentionChoices.Contains(days) ? days : 0;
         Database.SetSetting(KeyRetention, RetentionDays.ToString(CultureInfo.InvariantCulture));
+        Database.SetSetting(KeepFor.ChosenAtKey, NowMillis().ToString(CultureInfo.InvariantCulture));
         PruneOlderClips();
         AfterLocalChange();
     }
@@ -1178,19 +1201,6 @@ internal sealed class Host
         InvalidateClipUndo();
         AfterLocalChange();
         ShowHud(synced ? "Clipboard history cleared on all devices." : "Clipboard history cleared.", undo: false);
-    }
-
-    public void OpenUrl(string url)
-    {
-        try
-        {
-            Open(url);
-        }
-        catch (Exception ex)
-        {
-            Log.Write("Open", ex);
-            ShowHud(ex.Message, undo: false);
-        }
     }
 
     public void ClearSyncError()
@@ -1211,7 +1221,8 @@ internal sealed class Host
             return;
         }
 
-        var pruned = Database.PruneOlderThan(NowMillis() - RetentionDays * 86_400_000L, ActiveScope);
+        var cutoff = NowMillis() - RetentionDays * 86_400_000L;
+        var pruned = Database.PruneOlderThan(cutoff, ActiveScope) + SavedItems.DeleteExpiredFileClips(cutoff);
         if (pruned > 0)
         {
             ScheduleSync();
@@ -1220,20 +1231,10 @@ internal sealed class Host
         }
     }
 
-    public void SetAppSort(string sort)
+    public void SetForgetSecrets(bool enabled)
     {
-        AppSort = sort is "recent" or "name" ? sort : "most";
-        Database.SetSetting(KeySort, AppSort);
-        RefreshOpen();
-        Changed?.Invoke();
-    }
-
-    public void SetAccent(string id)
-    {
-        var accent = Accents.FromId(id);
-        AccentId = accent.Id;
-        Database.SetSetting(KeyAccent, AccentId);
-        Theme.SetAccent(accent);
+        ForgetSecrets = enabled;
+        Database.SetSetting(KeyForgetSecrets, enabled ? "1" : "0");
         Changed?.Invoke();
     }
 
@@ -1257,41 +1258,33 @@ internal sealed class Host
         Changed?.Invoke();
     }
 
-    public void CreateAccount(string server, string enrol)
+    /// <summary>Connects with what the person pasted: an invite link, a pairing link or a saved recovery key.</summary>
+    public void Connect(string text)
     {
-        if (RequireUnlocked(SyncLockedMessage))
+        if (!RequireUnlocked(SyncLockedMessage))
         {
-            _ = CreateAccountAsync(server, enrol);
-        }
-    }
-
-    public void Join(string server, string code)
-    {
-        if (RequireUnlocked(SyncLockedMessage))
-        {
-            _ = JoinAsync(server, code);
-        }
-    }
-
-    public void UseRecovery(string server, string recovery)
-    {
-        if (RequireUnlocked(SyncLockedMessage))
-        {
-            _ = RecoveryAsync(server, recovery);
-        }
-    }
-
-    public IReadOnlyList<SyncRequestHeader> LoadSyncHeaders(string server) =>
-        Lock.IsLocked ? [] : _grants.LoadHeaders(server);
-
-    public void SaveSyncHeaders(string server, IReadOnlyList<SyncRequestHeader> headers)
-    {
-        if (Lock.IsLocked)
-        {
-            throw new InvalidOperationException(SyncLockedMessage);
+            return;
         }
 
-        _grants.SaveHeaders(server, headers);
+        if (SyncLinks.ParseRecoveryNote(text) is { } note)
+        {
+            _ = RecoveryAsync(note.ServerAddress, note.Key);
+            return;
+        }
+
+        switch (SyncLinks.Parse(text))
+        {
+            case InviteLink:
+                _ = CreateAccountAsync(text);
+                break;
+            case PairingLink:
+                _ = JoinAsync(text);
+                break;
+            default:
+                SyncError = ConnectNotRecognised;
+                Changed?.Invoke();
+                break;
+        }
     }
 
     public bool CopyRecoveryKey()
@@ -1301,7 +1294,7 @@ internal sealed class Host
             return false;
         }
 
-        return CopyTextSafe(recovery, excludeFromHistory: true);
+        return CopyTextSafe(SyncLinks.RecoveryNoteFor(Server, recovery), excludeFromHistory: true);
     }
 
     public bool CopyTextSafe(string text, bool excludeFromHistory)
@@ -1318,7 +1311,35 @@ internal sealed class Host
         }
     }
 
-    public void BeginOffer(string server)
+    public void BeginOffer(string server) =>
+        StartOffer(() => Pairing.CreateOffer(server.Length == 0 ? Server : server, NowSeconds(), _serverPairsWithoutTyping));
+
+    /// <summary>Answers the code that a new device shows, from the link the person pasted.</summary>
+    public void BeginScannedOffer(string text)
+    {
+        if (SyncLinks.Parse(text) is not PairingLink link)
+        {
+            FailOffer("That is not a pairing link.");
+            return;
+        }
+
+        if (link.ServerAddress != ServerAddress.Canonical(Server))
+        {
+            FailOffer("That code is for a different server.");
+            return;
+        }
+
+        StartOffer(() => Pairing.CreateScannedOffer(link.Code, link.ServerAddress, NowSeconds()));
+    }
+
+    /// <summary>Shows why a pasted link was not used and keeps the code that is on offer.</summary>
+    private void FailOffer(string problem)
+    {
+        SyncError = problem;
+        Changed?.Invoke();
+    }
+
+    private void StartOffer(Func<PairingOffer> make)
     {
         if (!RequireUnlocked(SyncLockedMessage))
         {
@@ -1335,7 +1356,7 @@ internal sealed class Host
         SyncError = "";
         try
         {
-            var offer = Pairing.CreateOffer(server.Length == 0 ? Server : server, NowSeconds());
+            var offer = make();
             var keys = Pairing.KeysFor(offer.Commitment);
             if (Database.IsPairingConsumed("offer", SyncCrypto.Hex(keys.Id), NowSeconds()))
             {
@@ -1353,11 +1374,13 @@ internal sealed class Host
         }
 
         OfferCode = _offer.Code;
-        OfferStatus = "Waiting for the other device…";
+        OfferStatus = "Waiting for the other device";
         OfferAwaitingConfirmation = false;
         OfferWaitingForDevice = false;
+        OfferPairingTwo = Pairing.IsPairingTwo(_offer.Capability);
+        OfferScanned = Pairing.IsScannedCode(_offer.Capability);
         _pairing = new CancellationTokenSource(TimeSpan.FromMinutes(PairingMinutes));
-        _ = PollOffer(_offer, _pairing.Token);
+        _ = OfferPairingTwo ? PollOfferTwo(_offer, _pairing.Token) : PollOffer(_offer, _pairing.Token);
         Changed?.Invoke();
     }
 
@@ -1387,6 +1410,7 @@ internal sealed class Host
         OfferWaitingForDevice = false;
         JoinConfirmation = "";
         JoinExpiresAt = 0;
+        ResetPairingTwo();
         SyncBusy = false;
         SyncError = "";
         Changed?.Invoke();
@@ -1404,11 +1428,26 @@ internal sealed class Host
         var engine = _engine;
         var generation = _accountGeneration;
         var token = _syncCts?.Token ?? CancellationToken.None;
+        var client = _client;
         _ = Task.Run(async () =>
         {
             try
             {
+                if (await MaintainKeysAsync(client, engine, generation, token).ConfigureAwait(false) is { } rotatedKeys)
+                {
+                    _queue.TryEnqueue(() =>
+                    {
+                        if (generation == _accountGeneration)
+                        {
+                            AdoptKeys(rotatedKeys);
+                            SyncNow();
+                        }
+                    });
+                    return;
+                }
+
                 var result = await engine.SyncOnceAsync(token).ConfigureAwait(false);
+                var (listed, info, tokens) = await ReadServerDevicesAsync(client, token).ConfigureAwait(false);
                 _queue.TryEnqueue(() =>
                 {
                     if (generation != _accountGeneration)
@@ -1417,7 +1456,21 @@ internal sealed class Host
                     }
 
                     _syncing = false;
-                    _serverEndedAccount = false;
+                    if (_serverEndedAccount)
+                    {
+                        _serverEndedAccount = false;
+                        UpdateLan();
+                    }
+                    Database.DeleteSetting(KeyRetired);
+                    _serverDevices = listed ?? _serverDevices;
+                    _inboxTokens = tokens ?? _inboxTokens;
+                    if (info is not null)
+                    {
+                        _serverMaxWaitSeconds = info.MaxWaitSeconds;
+                        _serverRotatesKeys = info.RotatesKeys && info.ListsDevices;
+                        _serverPairsWithoutTyping = info.PairsWithoutTyping;
+                    }
+
                     if (result.Issues.Count > 0)
                     {
                         foreach (var issue in result.Issues)
@@ -1425,15 +1478,21 @@ internal sealed class Host
                             Log.Write("Sync", new InvalidOperationException(issue));
                         }
 
-                        SyncStatus = result.Issues.Count == 1
-                            ? "Synced with 1 issue: " + result.Issues[0]
-                            : "Synced with " + result.Issues.Count.ToString(CultureInfo.InvariantCulture) + " issues.";
+                        SyncNeedsAttention = true;
                     }
                     else
                     {
-                        SyncStatus = "Synced just now";
+                        SyncNeedsAttention = false;
                     }
 
+                    ReportVoiceMemoSyncIssues(result.Issues);
+                    _deviceNames = null;
+                    ForgetDigest();
+                    TypePhoneText();
+                    WatchForPhones();
+                    LoadRetention();
+                    PruneOlderClips();
+                    MigratePinned();
                     RefreshOpen();
                     RefreshJumpList();
                     Changed?.Invoke();
@@ -1464,14 +1523,15 @@ internal sealed class Host
                     }
 
                     _syncing = false;
-                    if (ex is AccountUnknownException || ex is SyncException { Status: 410 })
+                    if (ex is AccountUnknownException)
                     {
                         _serverEndedAccount = true;
+                        MarkRetired();
                     }
 
                     if (!Quitting)
                     {
-                        SyncStatus = ex.Message;
+                        SyncNeedsAttention = true;
                         Changed?.Invoke();
                     }
                 });
@@ -1479,8 +1539,28 @@ internal sealed class Host
         });
     }
 
+    /// <summary>
+    /// The server no longer knows this PC, which a removal looks like, but so does a restored or misrouted server. The retirement is
+    /// stored, so the next start still says the PC was removed, and the grants are let go. The key chain, the wrap secret and the
+    /// recovery key not yet saved stay until the person disconnects or pairs again, because they may be the only copy of the account.
+    /// </summary>
+    private void MarkRetired()
+    {
+        StopLan();
+        Database.SetSetting(KeyRetired, "1");
+        try
+        {
+            _grants.EndAccount();
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException)
+        {
+            Log.Write("Sync", ex);
+        }
+    }
+
     public void RecoverySaved()
     {
+        ClearPendingRecovery();
         Database.SetSetting(KeyRecoverySeen, "1");
         Changed?.Invoke();
     }
@@ -1520,12 +1600,18 @@ internal sealed class Host
         _client = null;
         _engine = null;
         _keys = null;
+        _serverDevices = null;
+        _inboxTokens = [];
+        EmailKeysToShow = null;
         Server = "";
-        SyncStatus = "Not syncing";
+        SyncNeedsAttention = false;
         try
         {
             _grants.EndAccount();
             ClearPendingSeed();
+            ClearPendingRecovery();
+            Database.DeleteSetting(KeyPendingChain);
+            Database.DeleteSetting(KeyWrapSecret);
             if (server.Length > 0)
             {
                 _deviceKeys.Delete(server);
@@ -1538,6 +1624,7 @@ internal sealed class Host
 
         Database.DeleteSetting(KeyProtected);
         Database.DeleteSetting(KeyServer);
+        Database.DeleteSetting(KeyRetired);
         Database.DeleteSetting(KeyRecoverySeen);
         Changed?.Invoke();
     }
@@ -1584,7 +1671,47 @@ internal sealed class Host
         }
     }
 
-    public IReadOnlyList<(string Name, string Platform)> PairedDevices()
+    // The device list is a convenience: when the server cannot be reached the rows come from the encrypted list.
+    private static async Task<(ServerDeviceList? Listed, ServerInfo? Info, IReadOnlyList<InboxTokenInfo>? Tokens)> ReadServerDevicesAsync(SyncClient client, CancellationToken token)
+    {
+        try
+        {
+            var info = await client.Info(token).ConfigureAwait(false);
+            var listed = await client.ListDevices(token).ConfigureAwait(false);
+            var tokens = await client.ListInboxTokens(token).ConfigureAwait(false);
+            return (listed, info, tokens);
+        }
+        catch (Exception ex) when (ex is SyncException or HttpRequestException)
+        {
+            Log.Write("Devices", ex);
+            return (null, null, null);
+        }
+    }
+
+    /// <summary>The devices the server lists, or null before it has been asked or while it cannot be reached.</summary>
+    public IReadOnlyList<ListedDevice>? ListedDevices()
+    {
+        if (_serverDevices is not { } listed)
+        {
+            return null;
+        }
+
+        var platformsByName = PairedDevices().GroupBy(device => device.Name).ToDictionary(group => group.Key, group => group.First().Platform);
+        return listed.Devices
+            .Select(device => new ListedDevice(
+                device.Id,
+                device.Name.Length == 0 ? "Device" : device.Name,
+                device.Kind == BrowserKind ? "web" : platformsByName.GetValueOrDefault(device.Name, ""),
+                device.Current,
+                device.LastSeenAt,
+                CanRemove: !device.Current && _serverRotatesKeys,
+                NeedsPairAgain: _serverRotatesKeys && !device.Current && device.WrapKey is null))
+            .OrderByDescending(device => device.IsThisDevice)
+            .ThenBy(device => device.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    public IReadOnlyList<PairedDevice> PairedDevices()
     {
         var scope = ActiveScope;
         if (scope.Length == 0)
@@ -1592,7 +1719,8 @@ internal sealed class Host
             return [];
         }
 
-        var rows = new List<(string Name, string Platform)>();
+        var thisDevice = SyncCrypto.Hex(Database.DeviceId());
+        var rows = new List<PairedDevice>();
         foreach (var (deviceId, json) in Database.ListDeviceRecords(scope))
         {
             try
@@ -1604,7 +1732,7 @@ internal sealed class Host
 
                 var device = SyncDeviceRecord.DecodeItem(deviceId, item, new Dictionary<string, SyncFileDescriptor>());
                 var name = device.Name.Length == 0 ? "Device" : device.Name;
-                rows.Add((name, SyncDeviceRecord.PlatformLabel(device.Platform)));
+                rows.Add(new PairedDevice(deviceId, name, device.Platform, deviceId == thisDevice));
             }
             catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException)
             {
@@ -1695,14 +1823,8 @@ internal sealed class Host
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(WebClientAddress))
-        {
-            ShowHud("Set a web client address in Sync settings before sharing links.", undo: false);
-            return;
-        }
-
         var engine = _engine;
-        var webClient = WebClientAddress;
+        var webClient = string.IsNullOrWhiteSpace(WebClientAddress) ? Server : WebClientAddress;
         var lockGeneration = Lock.LockGeneration;
         _shareCts ??= new CancellationTokenSource();
         var linked = _syncCts is not null
@@ -1719,22 +1841,18 @@ internal sealed class Host
                     Lock.CheckIdleExpiry();
                     if (Lock.IsLocked || Lock.LockGeneration != lockGeneration)
                     {
-                        _ = Task.Run(async () =>
-                        {
-                            try
-                            {
-                                await engine.DeleteShare(created.Id, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception ex)
-                            {
-                                Log.Write("Share", ex);
-                            }
-                        });
+                        DeleteShareQuietly(engine, created.Id);
                         return;
                     }
 
-                    CopyText(created.Link, excludeFromHistory: true);
-                    ShowHud("Link copied.", undo: false);
+                    if (!CopyTextSafe(created.Link, excludeFromHistory: true))
+                    {
+                        DeleteShareQuietly(engine, created.Id);
+                        ShowHud("Could not copy the link", undo: false);
+                        return;
+                    }
+
+                    ShowHud($"Link copied · opens once, expires {DateTime.Now.Add(lifetime).ToString("d MMM", CultureInfo.CurrentCulture)}", undo: false);
                 });
             }
             catch (OperationCanceledException)
@@ -1751,6 +1869,20 @@ internal sealed class Host
             }
         });
     }
+
+    /// <summary>Takes a share back from the server when its link was never handed to the person.</summary>
+    private static void DeleteShareQuietly(SyncEngine engine, byte[] id) =>
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await engine.DeleteShare(id, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Share", ex);
+            }
+        });
 
     public void CopyText(string text, bool excludeFromHistory)
     {
@@ -1802,18 +1934,25 @@ internal sealed class Host
     public void RememberForeground()
     {
         var hwnd = Native.GetForegroundWindow();
-        if (hwnd == 0 || IsOurs(hwnd))
+        var welcomeTryIt = WelcomePending && hwnd == Chrome.Handle(_yank.Window);
+        if (hwnd == 0 || (IsOurs(hwnd) && !welcomeTryIt))
         {
             return;
         }
 
         _pasteTarget = hwnd;
-        Caret = Native.ReadCaret();
     }
 
     public void OnClipboard()
     {
-        if (Quitting || Environment.TickCount64 < _suppressUntil)
+        if (Quitting)
+        {
+            return;
+        }
+
+        // Every change counts, whether another app or Yank made it, so the clipboard is emptied after the chosen time.
+        ArmClipboardClear(AutoClearSeconds);
+        if (Environment.TickCount64 < _suppressUntil)
         {
             return;
         }
@@ -1833,15 +1972,8 @@ internal sealed class Host
             return;
         }
 
-        if (Native.ClipboardSequence() != sequence || excluded)
+        if (Native.ClipboardSequence() != sequence || (excluded && ForgetSecrets))
         {
-            return;
-        }
-
-        if (_ignoreNext)
-        {
-            _ignoreNext = false;
-            ShowHud("Ignored that copy.", undo: false);
             return;
         }
 
@@ -1959,6 +2091,7 @@ internal sealed class Host
                 if (!string.IsNullOrEmpty(text))
                 {
                     StoreText(source, text);
+                    CleanCopiedLink(text, sequence);
                 }
             }
         }
@@ -2063,6 +2196,7 @@ internal sealed class Host
                 Created = now,
                 Changed = now,
                 DeviceOrigin = deviceOrigin,
+                DeviceName = DeviceNames.Normalize(null),
             };
             TextCapturePlan.Apply(existing, body);
         }
@@ -2072,11 +2206,12 @@ internal sealed class Host
             existing.Created = now;
             existing.Changed = now;
             existing.DeviceOrigin = deviceOrigin;
+            existing.DeviceName = DeviceNames.Normalize(null);
         }
 
         existing.SourceApp = source;
         Database.SaveLocalClip(existing, ActiveScope);
-        Database.TrimHistory(HistoryLimit, ActiveScope);
+        Database.TrimHistory(Metrics.HistoryLimitMax, ActiveScope);
         _tray.Dip();
         AfterLocalChange();
     }
@@ -2098,6 +2233,7 @@ internal sealed class Host
                 Changed = now,
                 Image = pngBytes,
                 DeviceOrigin = deviceOrigin,
+                DeviceName = DeviceNames.Normalize(null),
             };
         }
         else
@@ -2105,11 +2241,12 @@ internal sealed class Host
             existing.Created = now;
             existing.Changed = now;
             existing.DeviceOrigin = deviceOrigin;
+            existing.DeviceName = DeviceNames.Normalize(null);
         }
 
         existing.SourceApp = source;
         Database.SaveLocalClip(existing, ActiveScope);
-        Database.TrimHistory(HistoryLimit, ActiveScope);
+        Database.TrimHistory(Metrics.HistoryLimitMax, ActiveScope);
         _tray.Dip();
         AfterLocalChange();
     }
@@ -2141,7 +2278,7 @@ internal sealed class Host
 
         existing.SourceApp = source;
         Database.SaveLocalClip(existing, ActiveScope);
-        Database.TrimHistory(HistoryLimit, ActiveScope);
+        Database.TrimHistory(Metrics.HistoryLimitMax, ActiveScope);
         _tray.Dip();
         AfterLocalChange();
     }
@@ -2167,33 +2304,106 @@ internal sealed class Host
 
     private void GrabText()
     {
-        var hwnd = _pasteTarget;
         HidePanels();
-        _ = GrabAsync(hwnd);
+        _ = GrabAsync();
     }
 
-    private async Task GrabAsync(nint hwnd)
+    private async Task GrabAsync()
     {
         try
         {
-            var text = await ScreenText.Read(hwnd);
-            _queue.TryEnqueue(() =>
+            if (await PickAreaAsync() is not { } area)
             {
-                if (text.Trim().Length == 0)
-                {
-                    ShowHud("No text was found.", undo: false);
-                    return;
-                }
+                return;
+            }
 
-                StoreText("", text);
-                PasteText(text);
-            });
+            var text = await ScreenText.Read(area.Bgra, area.Width, area.Height);
+            if (text.Trim().Length == 0)
+            {
+                ShowHud("No text was found.", undo: false);
+                return;
+            }
+
+            StoreText("", text);
+            PasteText(text);
         }
         catch (Exception ex)
         {
             Log.Write("Grab", ex);
-            _queue.TryEnqueue(() => ShowHud(ex.Message, undo: false));
+            ShowHud(ex.Message, undo: false);
         }
+    }
+
+    private void ReadQrCode()
+    {
+        HidePanels();
+        _ = ReadQrCodeAsync();
+    }
+
+    private async Task ReadQrCodeAsync()
+    {
+        try
+        {
+            if (await PickAreaAsync() is not { } area)
+            {
+                return;
+            }
+
+            var code = await Task.Run(() => QrCodeReader.Read(area.Bgra, area.Width, area.Height));
+            if (code is null)
+            {
+                ShowHud("No QR code found.", undo: false);
+                return;
+            }
+
+            StoreText("", code);
+            CopyText(code, false);
+            ShowHud("Code copied", undo: false);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("QrCode", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    private void CaptureArea()
+    {
+        HidePanels();
+        _ = CaptureAreaAsync();
+    }
+
+    private async Task CaptureAreaAsync()
+    {
+        try
+        {
+            if (await PickAreaAsync() is not { } area)
+            {
+                return;
+            }
+
+            var png = await ScreenCapture.EncodePngAsync(area.Bgra, area.Width, area.Height);
+            if (png.Length > Metrics.MaxImageBytes)
+            {
+                ShowHud("That capture is larger than " + (Metrics.MaxImageBytes / (1024 * 1024)).ToString(CultureInfo.InvariantCulture) + " MB, so Yank left it out.", undo: false);
+                return;
+            }
+
+            RememberImageClip("", png);
+            ShowHud("Saved to your clips", undo: false);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Capture", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    /// <summary>Lets the panels finish hiding, then asks the person to drag over part of the screen.</summary>
+    private static async Task<CapturedArea?> PickAreaAsync()
+    {
+        await Task.Delay(PanelHideSettleMilliseconds);
+        return await AreaPicker.Pick();
     }
 
     private void PickColour()
@@ -2203,14 +2413,8 @@ internal sealed class Host
         _picker.Show();
     }
 
-    private void Translate()
+    private void TranslateText(string text)
     {
-        var text = _launcherQuery.Trim();
-        if (text.StartsWith('>'))
-        {
-            text = "";
-        }
-
         HidePanels();
         _ = TranslateAsync(text);
     }
@@ -2237,36 +2441,7 @@ internal sealed class Host
         }
     }
 
-    private void KeepAwake(TimeSpan? duration)
-    {
-        Native.SetThreadExecutionState(Native.EsContinuous | Native.EsSystemRequired | Native.EsDisplayRequired);
-        _awakeFor = duration;
-        _awakeTimer?.Stop();
-        if (duration is null)
-        {
-            ShowHud("Awake until turned off.", undo: false);
-            return;
-        }
-
-        _awakeTimer = new DispatcherTimer { Interval = duration.Value };
-        _awakeTimer.Tick += (_, _) =>
-        {
-            _awakeTimer?.Stop();
-            Native.SetThreadExecutionState(Native.EsContinuous);
-            _notifier.Show("Awake ended", [new ToastAction { Title = "Keep awake", Id = "awake" }, new ToastAction { Title = "Allow sleep", Id = "sleep" }]);
-        };
-        _awakeTimer.Start();
-        ShowHud("Awake.", undo: false);
-    }
-
-    private void AllowSleep()
-    {
-        _awakeTimer?.Stop();
-        Native.SetThreadExecutionState(Native.EsContinuous);
-        ShowHud("Sleep is allowed.", undo: false);
-    }
-
-    private async Task CreateAccountAsync(string server, string enrol)
+    private async Task CreateAccountAsync(string inviteLink)
     {
         if (SyncBusy)
         {
@@ -2278,11 +2453,25 @@ internal sealed class Host
         Changed?.Invoke();
         SyncClient? client = null;
         AccountKeys? keys = null;
+        string? webClient = null;
         try
         {
-            if (string.IsNullOrWhiteSpace(enrol))
+            if (string.IsNullOrWhiteSpace(inviteLink))
             {
-                throw new InvalidOperationException("Enter the server's enrolment token.");
+                throw new InvalidOperationException("Paste the invite link from your server.");
+            }
+
+            if (SyncLinks.Parse(inviteLink) is not InviteLink invite)
+            {
+                throw new InvalidOperationException("That invite link is not valid.");
+            }
+
+            var server = invite.ServerAddress;
+            var token = invite.Token;
+            webClient = invite.WebClientAddress;
+            if (invite.Headers.Count > 0)
+            {
+                _grants.SaveHeaders(invite.ServerAddress, invite.Headers);
             }
 
             var createdKeys = ReservePendingSeed(server);
@@ -2290,7 +2479,7 @@ internal sealed class Host
             client = OpenAccountClient(server, createdKeys);
             client.AccountAccepted = origin => PersistAcceptedSeed(origin, createdKeys);
             await client.Info(CancellationToken.None).ConfigureAwait(false);
-            await client.CreateAccount(enrol.Trim(), CancellationToken.None).ConfigureAwait(false);
+            await client.CreateAccount(token, CancellationToken.None).ConfigureAwait(false);
             PersistAcceptedSeed(client.Origin, createdKeys);
             await SyncEngine.WriteAccountMarkerAsync(client, CancellationToken.None).ConfigureAwait(false);
             var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
@@ -2298,12 +2487,18 @@ internal sealed class Host
             Database.SaveSyncAccountState(engine.Scope, state with { MarkerReady = true });
             await engine.RegisterInboxKeyAsync(CancellationToken.None).ConfigureAwait(false);
             await engine.RegisterDeviceAsync(null, CancellationToken.None).ConfigureAwait(false);
+            await EstablishRecoveryAsync(client, engine, createdKeys, CancellationToken.None).ConfigureAwait(false);
             var origin = client.Origin;
             _queue.TryEnqueue(() =>
             {
                 SyncBusy = false;
                 SyncError = "";
                 SaveAccount(origin, createdKeys, seen: false);
+                if (webClient is not null && SetWebClientAddress(webClient) is { } webError)
+                {
+                    Log.Write("Sync", new InvalidOperationException(webError));
+                }
+
                 SyncNow();
             });
         }
@@ -2343,64 +2538,22 @@ internal sealed class Host
         }
     }
 
-    private async Task RecoveryAsync(string server, string recovery)
+    private async Task JoinAsync(string pairingLink)
     {
         if (SyncBusy)
         {
             return;
         }
 
-        SyncBusy = true;
-        SyncError = "";
-        Changed?.Invoke();
-        SyncClient? client = null;
-        AccountKeys? keys = null;
-        try
+        if (SyncLinks.Parse(pairingLink) is not PairingLink link)
         {
-            var account = AccountKeys.FromRecoveryKey(recovery);
-            keys = account;
-            client = OpenAccountClient(server, account);
-            await client.Info(CancellationToken.None).ConfigureAwait(false);
-            await client.SignIn(CancellationToken.None).ConfigureAwait(false);
-            await SyncEngine.VerifyAccountMarkerAsync(client, CancellationToken.None).ConfigureAwait(false);
-            var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
-            await engine.RegisterDeviceAsync(null, CancellationToken.None).ConfigureAwait(false);
-            var origin = client.Origin;
-            _queue.TryEnqueue(() =>
-            {
-                SyncBusy = false;
-                SyncError = "";
-                SaveAccount(origin, account, seen: true);
-                SyncNow();
-            });
-        }
-        catch (Exception ex)
-        {
-            Log.Write("Sync", ex);
-            if (client is not null && keys is not null)
-            {
-                AbandonAttempt(client.Origin, keys);
-            }
-
-            _queue.TryEnqueue(() =>
-            {
-                SyncBusy = false;
-                SyncError = ex.Message;
-                Changed?.Invoke();
-            });
-        }
-        finally
-        {
-            client?.Dispose();
-        }
-    }
-
-    private async Task JoinAsync(string server, string code)
-    {
-        if (SyncBusy)
-        {
+            SyncError = "That is not a pairing link.";
+            Changed?.Invoke();
             return;
         }
+
+        var server = link.ServerAddress;
+        var code = link.Code;
 
         CancelPairing();
         SyncBusy = true;
@@ -2420,6 +2573,12 @@ internal sealed class Host
         {
             var canonicalServer = ServerAddress.Canonical(server);
             var parsed = Pairing.ReadCode(code);
+            if (Pairing.IsPairingTwo(parsed.Capability))
+            {
+                await JoinTwoAsync(canonicalServer, code, parsed, token).ConfigureAwait(false);
+                return;
+            }
+
             var keys = Pairing.KeysFor(parsed.Commitment);
             var now = NowSeconds();
             var expiresAt = now + SyncCrypto.PairingWindowSeconds;
@@ -2430,7 +2589,7 @@ internal sealed class Host
 
             secret = SyncCrypto.Random(SyncCrypto.X25519Size);
             var publicKey = SyncCrypto.X25519Public(secret);
-            mlkemSeed = parsed.Capability == PostQuantum.HybridCapability && PostQuantum.MlKemWorks
+            mlkemSeed = Pairing.IsHybrid(parsed.Capability) && PostQuantum.MlKemWorks
                 ? PostQuantum.GenerateMlKemSeed()
                 : [];
             var mlkemPublic = mlkemSeed.Length == 0 ? [] : PostQuantum.MlKemPublic(mlkemSeed);
@@ -2480,7 +2639,7 @@ internal sealed class Host
                         JoinExpiresAt = 0;
                         SaveAccount(origin, account, seen: true);
                         SyncNow();
-                        ShowHud("Paired with your account.", undo: false);
+                        ShowHud("Device added", undo: false);
                     });
                     return;
                 }
@@ -2624,7 +2783,7 @@ internal sealed class Host
             }
 
             var ephemeral = SyncCrypto.Random(SyncCrypto.X25519Size);
-            var sealedSeed = Pairing.SealSeed(activeKeys.Seed, offer, keys, approval.RecipientPublicKey, approval.MlKemPublicKey, approval.RequestMessage, ephemeral);
+            var sealedSeed = Pairing.SealSeed(activeKeys.Chain, offer, keys, approval.RecipientPublicKey, approval.MlKemPublicKey, approval.RequestMessage, ephemeral);
             var nonce = SyncCrypto.Random(SyncCrypto.GcmNonceSize);
             var response = Pairing.SealResponse(offer, keys, approval.RecipientPublicKey, approval.RequestMessage, sealedSeed, nonce);
 
@@ -2634,44 +2793,7 @@ internal sealed class Host
             }
 
             await client.PostPairing("response", SyncCrypto.Hex(keys.Id), response, token).ConfigureAwait(false);
-            _queue.TryEnqueue(() =>
-            {
-                if (ReferenceEquals(_offer, offer))
-                {
-                    SyncBusy = false;
-                    OfferAwaitingConfirmation = false;
-                    OfferWaitingForDevice = true;
-                    OfferStatus = "Waiting for the new device to join…";
-                    Changed?.Invoke();
-                }
-            });
-
-            var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
-            while (NowSeconds() < offer.ExpiresAt && !token.IsCancellationRequested)
-            {
-                var pairedDeviceId = await engine.FindPairedDeviceAsync(approval.RequestHash, token).ConfigureAwait(false);
-                if (pairedDeviceId is not null)
-                {
-                    _queue.TryEnqueue(() =>
-                    {
-                        CancelPairing();
-                        ShowHud("Device paired.", undo: false);
-                    });
-                    return;
-                }
-
-                await Task.Delay(Metrics.PairingPollMilliseconds, token).ConfigureAwait(false);
-            }
-
-            if (!token.IsCancellationRequested)
-            {
-                _queue.TryEnqueue(() =>
-                {
-                    CancelPairing();
-                    SyncError = "The other device did not finish joining in time.";
-                    Changed?.Invoke();
-                });
-            }
+            await AwaitPairedDeviceAsync(client, offer, approval.RequestHash, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -2697,6 +2819,49 @@ internal sealed class Host
         }
     }
 
+    /// <summary>After the key chain was sent: waits until the new device has registered itself, and tells the person.</summary>
+    private async Task AwaitPairedDeviceAsync(SyncClient client, PairingOffer offer, byte[] requestHash, CancellationToken token)
+    {
+        _queue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_offer, offer))
+            {
+                SyncBusy = false;
+                OfferAwaitingConfirmation = false;
+                OfferWaitingForDevice = true;
+                OfferStatus = "Waiting for the new device to join…";
+                Changed?.Invoke();
+            }
+        });
+
+        var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
+        while (NowSeconds() < offer.ExpiresAt && !token.IsCancellationRequested)
+        {
+            var pairedDeviceId = await engine.FindPairedDeviceAsync(requestHash, token).ConfigureAwait(false);
+            if (pairedDeviceId is not null)
+            {
+                _queue.TryEnqueue(() =>
+                {
+                    CancelPairing();
+                    ShowHud("Device added", undo: false);
+                });
+                return;
+            }
+
+            await Task.Delay(Metrics.PairingPollMilliseconds, token).ConfigureAwait(false);
+        }
+
+        if (!token.IsCancellationRequested)
+        {
+            _queue.TryEnqueue(() =>
+            {
+                CancelPairing();
+                SyncError = "The other device did not finish joining in time.";
+                Changed?.Invoke();
+            });
+        }
+    }
+
     private SyncClient OpenAccountClient(string server, AccountKeys keys) =>
         new(server, keys, deviceKeys: _deviceKeys, grants: _grants, requestHeaders: _grants.LoadHeaders);
 
@@ -2704,7 +2869,7 @@ internal sealed class Host
     private void PersistAcceptedSeed(string server, AccountKeys keys)
     {
         Database.SetSetting(KeyServer, ServerAddress.Canonical(server));
-        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Seed));
+        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Chain));
         Database.SetSetting(KeyRecoverySeen, "0");
         ClearPendingSeed();
     }
@@ -2729,7 +2894,7 @@ internal sealed class Host
 
             var created = AccountKeys.CreateNew();
             Database.SetSetting(KeyPendingServer, origin);
-            Database.SetSetting(KeyPendingProtected, Secrets.Protect(created.Seed));
+            Database.SetSetting(KeyPendingProtected, Secrets.Protect(created.Chain));
             var storedServer = Database.GetSetting(KeyPendingServer);
             var storedSeed = Database.GetSetting(KeyPendingProtected);
             if (!string.Equals(storedServer, origin, StringComparison.Ordinal) || string.IsNullOrEmpty(storedSeed))
@@ -2755,7 +2920,7 @@ internal sealed class Host
         var plain = Secrets.Unprotect(protectedSeed);
         try
         {
-            return AccountKeys.FromSeed(plain);
+            return AccountKeys.FromChain(plain);
         }
         finally
         {
@@ -2823,7 +2988,8 @@ internal sealed class Host
         _keys = keys;
         Server = nextServer;
         Database.SetSetting(KeyServer, Server);
-        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Seed));
+        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Chain));
+        Database.DeleteSetting(KeyRetired);
         Database.SetSetting(KeyRecoverySeen, seen ? "1" : "0");
         ClearPendingSeed();
         Connect();
@@ -2858,7 +3024,7 @@ internal sealed class Host
             var plain = Secrets.Unprotect(seed);
             try
             {
-                _keys = AccountKeys.FromSeed(plain);
+                _keys = AccountKeys.FromChain(plain);
             }
             finally
             {
@@ -2866,12 +3032,19 @@ internal sealed class Host
             }
 
             Server = ServerAddress.Canonical(server);
+            if (Database.GetSetting(KeyRetired) == "1")
+            {
+                _serverEndedAccount = true;
+                SyncNeedsAttention = true;
+                return;
+            }
+
             Connect();
         }
         catch (Exception ex)
         {
             Log.Write("Sync", ex);
-            SyncStatus = ex.Message;
+            SyncNeedsAttention = true;
         }
     }
 
@@ -2887,6 +3060,7 @@ internal sealed class Host
         _client = OpenAccountClient(Server, _keys);
         _engine = new SyncEngine(Database, _client, _client.DeviceName, onError: Log.Write);
         _syncCts = new CancellationTokenSource();
+        UpdateLan();
     }
 
     private void CancelActiveSync()
@@ -2896,40 +3070,168 @@ internal sealed class Host
         _syncCts?.Cancel();
         _syncCts?.Dispose();
         _syncCts = null;
+        StopLan();
+    }
+
+    // The choice may also arrive from another device in a sync pass.
+    private void LoadRetention()
+    {
+        if (int.TryParse(Database.GetSetting(KeyRetention), out var retention) && RetentionChoices.Contains(retention))
+        {
+            RetentionDays = retention;
+        }
     }
 
     private void LoadSettings()
     {
         Paused = Database.GetSetting(KeyPaused) == "1";
-        AppSort = Database.GetSetting(KeySort) ?? "most";
         StartWithWindows = Database.GetSetting(KeyStartup) == "1";
-        var savedAccent = Accents.FromId(Database.GetSetting(KeyAccent));
-        AccentId = savedAccent.Id;
-        Theme.SetAccent(savedAccent);
-        if (int.TryParse(Database.GetSetting(KeyHistory), out var limit))
+        ForgetSecrets = Database.GetSetting(KeyForgetSecrets) != "0";
+        LoadAwakeSettings();
+        LoadAgentSettings();
+        ShowInTray = Database.GetSetting(KeyShowInTray) != "0";
+        LoadRetention();
+
+        var savedKey = Database.GetSetting(KeyPanel);
+        if (Database.GetSetting(KeyPanelMigrated) != "1")
         {
-            HistoryLimit = Math.Clamp(limit, 1, Metrics.HistoryLimitMax);
+            Database.SetSetting(KeyPanelMigrated, "1");
+            if (string.Equals(savedKey, LegacyLauncherKey, StringComparison.OrdinalIgnoreCase))
+            {
+                savedKey = HotkeyGesture.PanelDefault.Text;
+                Database.SetSetting(KeyPanel, savedKey);
+            }
         }
 
-        if (int.TryParse(Database.GetSetting(KeyRetention), out var retention) && retention is 0 or 7 or 30 or 90)
-        {
-            RetentionDays = retention;
-        }
-
-        LauncherKey = ParseGesture(Database.GetSetting(KeyLauncher), HotkeyGesture.LauncherDefault);
-        ClipboardKey = ParseGesture(Database.GetSetting(KeyClipboard), HotkeyGesture.ClipboardDefault);
+        PanelKey = ParseGesture(savedKey, HotkeyGesture.PanelDefault);
+        MigrateAliases();
+        MigratePinned();
         var lockEnabled = Database.GetSetting(KeyAppLockEnabled) == "1";
         var lockTimeout = AppLockTimeoutMeta.Parse(Database.GetSetting(KeyAppLockTimeout));
         Lock.Configure(lockEnabled, lockTimeout);
     }
 
+    // A pinned text clip becomes a Saved text item with the clip's own id, so a device that migrates later reaches the same record.
+    // Pinned images and files, and text too long to paste, stay pinned.
+    private void MigratePinned()
+    {
+        var clips = new List<ClipRecord>();
+        var items = new List<SnippetRecord>();
+        var now = NowMillis();
+        foreach (var summary in Database.ListLiveClips().Where(clip => clip.Pinned && clip.Kind is "text" or "link"))
+        {
+            var clip = Database.FindClip(summary.Id);
+            if (clip is null || clip.Deleted || !clip.Pinned || clip.HasTextFile)
+            {
+                continue;
+            }
+
+            var text = clip.FullText;
+            if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > MaxMigratedBytes)
+            {
+                continue;
+            }
+
+            if (Database.FindSnippet(clip.Id) is null)
+            {
+                var stamp = Math.Max(clip.PinnedAt, Math.Max(clip.BookmarkedAt, clip.TagsAt));
+                stamp = stamp > 0 ? stamp : clip.Changed;
+                items.Add(new SnippetRecord
+                {
+                    Id = clip.Id,
+                    Kind = SavedKind.Text,
+                    CreatedAt = clip.Created,
+                    Name = SavedNameOf(clip, text),
+                    NameChangedAt = stamp,
+                    Body = text,
+                    TextChangedAt = stamp,
+                    KeywordChangedAt = stamp,
+                    Group = FirstTag(clip.TagsJson),
+                    GroupChangedAt = stamp,
+                    DeletedChangedAt = stamp,
+                });
+            }
+
+            clip.Pinned = false;
+            clip.PinnedAt = now;
+            clip.Bookmarked = false;
+            clip.BookmarkedAt = now;
+            clip.TagsJson = "[]";
+            clip.TagsAt = now;
+            clips.Add(clip);
+        }
+
+        if (clips.Count == 0)
+        {
+            return;
+        }
+
+        Database.SaveLocalBatch(clips, items, ActiveScope);
+        ScheduleSync();
+    }
+
+    private static string SavedNameOf(ClipRecord clip, string text)
+    {
+        var title = clip.AiTitle?.Trim() ?? "";
+        var name = title.Length > 0 ? title : TextCapturePlan.FirstLine(text, MaxMigratedNameLength);
+        return name.Length > MaxMigratedNameLength ? name[..(MaxMigratedNameLength - 1)] + "…" : name;
+    }
+
+    private static string FirstTag(string tagsJson)
+    {
+        try
+        {
+            return JsonNode.Parse(tagsJson) is JsonArray tags && tags.Count > 0 ? tags[0]?.GetValue<string>()?.Trim() ?? "" : "";
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            return "";
+        }
+    }
+
+    // Saved keywords replace per-item aliases: an alias for a Saved item becomes its keyword once.
+    private void MigrateAliases()
+    {
+        if (Database.GetSetting(KeyAliasesMigrated) == "1")
+        {
+            return;
+        }
+
+        foreach (var (key, value) in Database.ListSettings())
+        {
+            if (!key.StartsWith(AliasPrefix, StringComparison.Ordinal) || !value.StartsWith(SnippetIdPrefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var alias = key[AliasPrefix.Length..].TrimStart(';');
+            var snippet = Database.FindSnippet(value[SnippetIdPrefix.Length..]);
+            if (snippet is null || snippet.Deleted || snippet.Keyword.Length > 0 || alias.Length == 0 || alias.Any(char.IsWhiteSpace))
+            {
+                continue;
+            }
+
+            if (Database.ListSnippets().Any(item => string.Equals(item.Keyword, alias, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var now = NowMillis();
+            snippet.Keyword = alias;
+            snippet.KeywordChangedAt = now;
+            Database.SaveLocalSnippet(snippet, ActiveScope);
+            Database.DeleteSetting(key);
+        }
+
+        Database.SetSetting(KeyAliasesMigrated, "1");
+    }
+
     private void RegisterSavedHotkeys()
     {
-        LauncherRegistered = TryRegister(HotkeyLauncher, LauncherKey);
-        ClipboardRegistered = TryRegister(HotkeyClipboard, ClipboardKey);
-        if (!ClipboardRegistered)
+        PanelRegistered = TryRegister(HotkeyPanel, PanelKey);
+        if (!PanelRegistered)
         {
-            Log.Write("Hotkey", new InvalidOperationException(ClipboardKey.Text + " is already in use."));
+            Log.Write("Hotkey", new InvalidOperationException(PanelKey.Text + " is already in use."));
         }
 
         if (!TryRegister(HotkeySettings, HotkeyGesture.SettingsDefault))
@@ -2937,25 +3239,22 @@ internal sealed class Host
             Log.Write("Hotkey", new InvalidOperationException("Ctrl+, is already in use."));
         }
 
-        foreach (var (key, value) in Database.ListSettings())
+        if (!TryRegister(HotkeyPastePlain, HotkeyGesture.PastePlainDefault))
         {
-            if (!key.StartsWith("bind.", StringComparison.Ordinal))
-            {
-                continue;
-            }
+            Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.PastePlainDefault.Text + " is already in use."));
+        }
 
-            try
+        if (!TryRegister(HotkeySaveToLibrary, HotkeyGesture.SaveDefault))
+        {
+            Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.SaveDefault.Text + " is already in use."));
+        }
+
+        for (var index = 0; index < CommandCatalog.GlobalKeyed.Count; index++)
+        {
+            var gesture = HotkeyGesture.Parse(CommandCatalog.GlobalKeyed[index].Shortcut);
+            if (!TryRegister(HotkeyCommandBase + index, gesture))
             {
-                var gesture = HotkeyGesture.Parse(key["bind.".Length..]);
-                var id = _nextBind++;
-                if (TryRegister(id, gesture))
-                {
-                    _binds[id] = value;
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Write("Hotkey", ex);
+                Log.Write("Hotkey", new InvalidOperationException(gesture.Text + " is already in use."));
             }
         }
     }
@@ -2977,26 +3276,6 @@ internal sealed class Host
         return false;
     }
 
-    private void KeepSnippet(ClipRecord clip)
-    {
-        var now = NowMillis();
-        Database.SaveLocalSnippet(new SnippetRecord
-        {
-            Id = SyncCrypto.Hex(SyncCrypto.Random(SyncCrypto.IdSize)),
-            CreatedAt = now,
-            Name = clip.Title,
-            NameChangedAt = now,
-            Body = clip.FullText,
-            TextChangedAt = now,
-            Keyword = "",
-            KeywordChangedAt = now,
-            Deleted = false,
-            DeletedChangedAt = now,
-        }, ActiveScope);
-        ShowHud("Kept as a snippet.", undo: false);
-        AfterLocalChange();
-    }
-
     private void ArmUndo(string label, UndoScope scope, Action undo)
     {
         _undo = undo;
@@ -3006,6 +3285,7 @@ internal sealed class Host
 
     private void AfterLocalChange()
     {
+        ForgetDigest();
         ScheduleSync();
         RefreshOpen();
         RefreshJumpList();
@@ -3027,14 +3307,9 @@ internal sealed class Host
 
     private void RefreshOpen()
     {
-        if (_launcher.IsOpen)
+        if (_panel.IsOpen)
         {
-            _launcher.Refresh();
-        }
-
-        if (_clipboard.IsOpen)
-        {
-            _clipboard.Refresh();
+            _panel.Refresh();
         }
     }
 
@@ -3086,31 +3361,37 @@ internal sealed class Host
             usage[row.Key] = row;
         }
 
-        var tops = new Dictionary<string, string>();
-        var aliases = new Dictionary<string, string>();
-        foreach (var (key, value) in Database.ListSettings())
-        {
-            if (key.StartsWith("top.", StringComparison.Ordinal))
-            {
-                tops[key["top.".Length..]] = value;
-            }
-            else if (key.StartsWith("alias.", StringComparison.Ordinal))
-            {
-                aliases[key["alias.".Length..]] = value;
-            }
-        }
-
+        var items = SavedSnapshot();
         return new Library
         {
             Clips = Lock.IsLocked ? [] : Database.ListLiveClips(),
             Snippets = Lock.IsLocked ? [] : Database.ListSnippets(),
+            Items = items,
+            PageMinutes = PageMinutes(items),
             Apps = _apps,
             Files = _files,
             Usage = usage,
-            AppSort = AppSort,
-            Tops = tops,
-            Aliases = aliases,
+            DeviceNames = DeviceNamesById(),
+            LocalDevice = SyncCrypto.Hex(Database.DeviceId()),
+            AskAgent = AskAgentTitle,
+            AgentSessions = _agentSessions,
+            Digest = Lock.IsLocked ? null : DigestForPanel(),
+            MeetingRunning = MeetingRunning,
+            VoiceMemoRunning = _voiceRecorder is not null,
         };
+    }
+
+    // Rebuilt after each sync pass and whenever the account changes, not on every keystroke.
+    private Dictionary<string, string> DeviceNamesById()
+    {
+        var scope = ActiveScope;
+        if (_deviceNames is null || _deviceNamesScope != scope)
+        {
+            _deviceNames = PairedDevices().ToDictionary(device => device.Id, device => device.Name, StringComparer.Ordinal);
+            _deviceNamesScope = scope;
+        }
+
+        return _deviceNames;
     }
 
     private bool IsExcluded(string source)
@@ -3132,7 +3413,7 @@ internal sealed class Host
         return false;
     }
 
-    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_launcher.Window) || hwnd == Chrome.Handle(_clipboard.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window);
+    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window);
 
     private void Suppress() => _suppressUntil = Environment.TickCount64 + Metrics.ClipboardSuppressMilliseconds;
 

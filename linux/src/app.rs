@@ -1,29 +1,35 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::clipboard::ClipboardMonitor;
+use crate::capture::{self, Captured};
+use crate::clipboard::{CleanLinkOutcome, ClipboardMonitor};
 use crate::commands::{CommandId, PreferencesPageId};
+use crate::keep_awake;
+use crate::sync::notices::{Notice, NoticeEntry, TYPE_KEEP_AWAKE};
+use crate::sync::saved::FileOrigin;
+use crate::window_layout::{self, Placement, Rect};
 use crate::config::{
-    APP_ID, AppearanceMode, Settings, SyncMode, database_path, load_settings, save_settings,
+    APP_ID, RetentionDays, Settings, SyncMode, database_path, load_settings, save_settings,
 };
 use crate::portal::{
-    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_CLIPBOARD, SHORTCUT_ID_LAUNCHER,
-    bind_global_shortcuts, init_portals, request_background_portal,
+    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_PANEL, SHORTCUT_ID_SAVE, available_command_shortcuts,
+    bind_global_shortcuts, command_for_shortcut, init_portals, request_background_portal,
 };
 use crate::storage::{ClipItem, SnippetItem, Storage, now_millis};
 use crate::sync::{
-    SyncError, SyncSession, SyncedDevice,
+    EmailKeys, PairingJoin, SyncError, SyncSession, SyncedDevice,
     crypto::{
-        PairingOffer, ID_SIZE, SEED_SIZE, derive_account_keys, normalize_server_address,
-        random_bytes,
+        ID_SIZE, PairingHello, PairingOffer, SEED_SIZE, derive_account_keys, encode_recovery_key,
+        is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
     },
-    models::ShareExpiryChoice,
+    links::{InviteLink, PairingLink},
+    client::OUT_OF_SPACE_MESSAGE,
+    models::{InboxToken, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
 use crate::theme::{apply_theme, install_theme_watchers};
 use crate::ui::{
-    clipboard_window::ClipboardWindow, first_run::FirstRunWindow, launcher::LauncherWindow,
-    preferences::present_preferences,
+    SettingsDialogExt, first_run::FirstRunWindow, panel::PanelWindow, preferences::present_preferences,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -31,18 +37,53 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+mod ask;
+mod awake;
+mod clipboard_commands;
+mod hand_off;
+mod library;
+mod library_ai;
+mod daily_digest;
+mod meetings;
+mod read_aloud;
+mod voice;
 
 const SYNC_POLL_WAIT_SECONDS: u64 = 20;
 const SYNC_RECONNECT_BACKOFF_SECONDS: u64 = 5;
 const PAIRING_POLL_INTERVAL_SECONDS: u64 = 2;
+const KEY_CHAIN_CHECK_SECONDS: u64 = 60;
+/// The value of `sync_stopped` once the server no longer knows the account.
+const ACCOUNT_GONE: &str = "gone";
+/// The value of `sync_stopped` while sync is being turned off, so a quit before it ends finishes it at the next start.
+const TURNING_OFF: &str = "turning-off";
+const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
+const CONNECTING_STOPPED: &str = "Connecting stopped. Try again.";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
+const KEEP_AWAKE_NOTIFICATION_ID: &str = "keep-awake";
+/// The desktop notification that says what a command did. A newer one replaces it.
+const RESULT_NOTIFICATION_ID: &str = "result";
+const MILLISECONDS_PER_MINUTE: f64 = 60_000.0;
+const SECONDS_PER_MINUTE: u64 = 60;
+/// A little under the day the protocol allows, so a phone with a slow clock still accepts the alert.
+const PHONE_ALERT_LIFETIME_SECONDS: u64 = 23 * 60 * 60;
+const CAPTURE_SOURCE: &str = "Screen capture";
+const GRAB_TEXT_SOURCE: &str = "Grab text";
+const PICK_COLOUR_SOURCE: &str = "Colour picker";
+const READ_QR_SOURCE: &str = "QR code";
+const CAPTURE_NOT_KEPT: &str = "Could not keep the capture";
+const PASTE_SEVERAL_HINT: &str = "Mark clips with Ctrl+Space, then press Enter";
+const SAVE_DIALOG_WIDTH: i32 = 440;
+const SAVE_DIALOG_TEXT_HEIGHT: i32 = 120;
 
 #[derive(Debug, Clone)]
 pub enum SyncPersistence {
@@ -58,19 +99,72 @@ pub enum AddDeviceProgress {
     Failed(String),
 }
 
+/// How a device that is joining an account with a code is doing.
+#[derive(Debug, Clone)]
+pub enum JoinStep {
+    /// Pairing 1: type this code on the device that offered the code.
+    Type { code: String, expires: u64 },
+    /// Pairing 2: the other device has not answered yet.
+    Waiting { expires: u64 },
+    /// Pairing 2: the other device answered. Both devices show these six digits.
+    Compare { digits: String, expires: u64 },
+}
+
+/// What a person is told before a device is removed.
+#[derive(Debug, Clone, Default)]
+pub struct RemovalPreview {
+    /// Devices that cannot take the new account key and must pair again afterwards.
+    pub must_pair_again: Vec<String>,
+}
+
+/// What the Devices page shows about the recovery key.
+#[derive(Debug, Clone, Default)]
+pub struct RecoverySummary {
+    /// The server can keep a recovery key of its own, so one can be made.
+    pub available: bool,
+    /// The account has recovery data of its own. Without it the recovery key is the account's first key.
+    pub has_own: bool,
+    /// When the server last stored recovery data, in seconds.
+    pub set_at: Option<i64>,
+    /// A recovery key was made and the person has not confirmed saving it.
+    pub unsaved: bool,
+}
+
+/// How removing a device ended.
+pub struct RemovalNotice {
+    /// A recovery key made on the way. It is shown once, whether or not the removal finished.
+    pub recovery_key: Option<String>,
+    /// The names of the devices that must pair again, or what went wrong.
+    pub result: Result<Vec<String>, String>,
+}
+
+/// What the person did on the device that offered the code.
+pub enum PairingApproval {
+    /// Pairing 1: the code the new device shows, typed here.
+    Typed(String),
+    /// Pairing 2: the device the person picked, after the digits matched.
+    Hello(Box<PairingHello>),
+}
+
 enum SyncUiMessage {
     PassCompleted {
         generation: u64,
         updated: usize,
         deleted: usize,
-        snippets_changed: bool,
+        library_changed: bool,
         inbox: usize,
-        pending_issues: usize,
         unopenable_inbox: usize,
     },
-    Status {
+    Devices {
         generation: u64,
-        text: String,
+        /// The recovery generation when the list was asked for.
+        recovery_generation: u64,
+        list: ServerDeviceList,
+        info: ServerInfo,
+    },
+    KeysChanged {
+        generation: u64,
+        chain: Vec<u8>,
     },
     ShareCreated {
         generation: u64,
@@ -82,9 +176,10 @@ enum SyncUiMessage {
     },
     AccountHeld {
         generation: u64,
-        text: String,
         kind: String,
-        successor: String,
+    },
+    SignInNeeded {
+        generation: u64,
     },
     SetupFinished {
         generation: u64,
@@ -109,8 +204,8 @@ struct EnrollSuccess {
     recovery: String,
     persistence: SyncPersistence,
     start_worker: bool,
-    hold: Option<(String, String)>,
-    status: Option<String>,
+    hold: Option<String>,
+    notice: Option<SyncNotice>,
 }
 
 struct EnrollFailure {
@@ -128,11 +223,7 @@ enum PassAction {
 }
 
 enum PassOutcome {
-    Retired {
-        kind: String,
-        successor: String,
-        text: String,
-    },
+    Retired { kind: String },
     Oidc(String),
     Pause,
 }
@@ -140,6 +231,32 @@ enum PassOutcome {
 struct SyncWorkerHandle {
     handle: tokio::task::JoinHandle<()>,
     wake: Arc<tokio::sync::Notify>,
+    /// Set to make the worker look for a newer account key at its next pass, instead of at its next check.
+    recheck_keys: Arc<AtomicBool>,
+}
+
+/// A device as the server lists it, with when it was last seen and what can be done to it.
+#[derive(Debug, Clone)]
+pub struct ListedDevice {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub is_this_device: bool,
+    pub last_seen_at: i64,
+    pub can_remove: bool,
+}
+
+/// A sync state the person has to act on. The Devices page shows it at the top until it is settled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SyncNotice {
+    /// The server wants a separate sign-in, which Yank on Linux cannot do.
+    SignInRequired,
+    /// The saved account key is missing or does not match, so the computer has to pair again.
+    ReconnectRequired,
+    /// Account creation stopped before it finished, so the computer has to connect again.
+    SetupUnfinished,
+    /// The keyring did not answer, so the saved account key could not be read.
+    KeyringUnavailable,
 }
 
 #[derive(Clone)]
@@ -152,7 +269,14 @@ pub struct AppContext {
     pub runtime: Arc<tokio::runtime::Runtime>,
     pub sync_session: Rc<RefCell<Option<SyncSession>>>,
     pub sync_persistence: Rc<RefCell<Option<SyncPersistence>>>,
-    pub sync_status: Rc<RefCell<String>>,
+    sync_notice: Rc<Cell<Option<SyncNotice>>>,
+    speech: Rc<RefCell<voice::SpeechState>>,
+    reading: Rc<RefCell<Option<read_aloud::Reading>>>,
+    server_devices: Rc<RefCell<Option<(ServerDeviceList, ServerInfo)>>>,
+    unsaved_recovery: Rc<RefCell<Option<String>>>,
+    /// The requests that set up or replace recovery data. While one is in flight, or a device list was fetched
+    /// around one, the keyring copy of the recovery key made for it is not cleaned up.
+    recovery_requests: Arc<RecoveryActivity>,
     sync_generation: Arc<AtomicU64>,
     sync_worker: Rc<RefCell<Option<SyncWorkerHandle>>>,
     pairing_join_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
@@ -160,28 +284,43 @@ pub struct AppContext {
     clip_delete_timer: Rc<RefCell<Option<glib::SourceId>>>,
     sync_ui_tx: tokio::sync::mpsc::UnboundedSender<SyncUiMessage>,
     portal_tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
-    launcher: Rc<RefCell<Option<LauncherWindow>>>,
-    clipboard_win: Rc<RefCell<Option<ClipboardWindow>>>,
+    panel: Rc<RefCell<Option<PanelWindow>>>,
     first_run: Rc<RefCell<Option<FirstRunWindow>>>,
-    preferences_dialog: Rc<RefCell<Option<adw::PreferencesDialog>>>,
+    preferences_dialog: Rc<RefCell<Option<adw::Dialog>>>,
     bg_hold: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
     enrollment_reserved: Rc<Cell<bool>>,
+    /// The window that was in front when the panel opened, the one a layout command moves.
+    front_window: Rc<RefCell<Option<String>>>,
+    /// Watches for agents while Keep awake for agents is on.
+    keep_awake: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
+    /// Keeps the computer awake until it is turned off or a program ends.
+    awake_hold: Rc<RefCell<Option<awake::AwakeHold>>>,
+    /// The frame each window had before Yank last moved it, for "Restore window".
+    window_frames: Rc<RefCell<HashMap<String, Rect>>>,
+    lan: Rc<RefCell<Option<crate::lan::Service>>>,
+}
+
+/// Names in a sentence: "Claude Code", "Claude Code and Codex", "Claude Code, Codex and Grok".
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 impl AppContext {
     pub fn update_settings<F: FnOnce(&mut Settings)>(&self, f: F) {
-        let snapshot = {
+        {
             let mut s = self.settings.borrow_mut();
             f(&mut s);
+            crate::provider::set_enabled(s.speech_provider_on);
             if let Err(err) = save_settings(&s) {
                 eprintln!("yank: could not save settings: {err}");
             }
-            s.clone()
-        };
-        // Release the settings borrow before calling libadwaita, which notifies synchronously.
-        apply_theme(&snapshot);
-        if let Some(launcher) = self.launcher.borrow().as_ref() {
-            launcher.refresh_if_visible();
+        }
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.refresh_if_visible();
         }
     }
 
@@ -189,26 +328,21 @@ impl AppContext {
         self.clipboard.capture_now(&self.storage, &self.settings);
     }
 
-    pub fn show_launcher(&self) {
-        if let Some(w) = self.launcher.borrow().as_ref() {
-            w.show_folded();
-        }
-    }
-
-    pub fn toggle_launcher(&self) {
-        if let Some(w) = self.launcher.borrow().as_ref() {
-            w.toggle();
-        }
-    }
-
-    pub fn show_clipboard(&self) {
-        if let Some(w) = self.clipboard_win.borrow().as_ref() {
+    pub fn show_panel(&self) {
+        if let Some(w) = self.panel.borrow().as_ref() {
             w.show();
         }
     }
 
-    pub fn toggle_clipboard(&self) {
-        if let Some(w) = self.clipboard_win.borrow().as_ref() {
+    /// Opens the panel on an empty note.
+    fn open_new_note(&self) {
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.open_new_note();
+        }
+    }
+
+    pub fn toggle_panel(&self) {
+        if let Some(w) = self.panel.borrow().as_ref() {
             w.toggle();
         }
     }
@@ -225,11 +359,11 @@ impl AppContext {
 
     pub fn request_portal_shortcuts(&self) {
         let s = self.settings.borrow();
-        let l_pref = s.launcher_shortcut.clone();
-        let c_pref = s.clipboard_shortcut.clone();
+        let panel_pref = s.panel_shortcut.clone();
+        let commands = available_command_shortcuts(&s);
         let tx = self.portal_tx.clone();
         self.runtime.spawn(async move {
-            bind_global_shortcuts(l_pref, c_pref, tx).await;
+            bind_global_shortcuts(panel_pref, commands, tx).await;
         });
     }
 
@@ -302,36 +436,19 @@ impl AppContext {
     }
 
     fn active_parent_widget(&self) -> Option<gtk4::Widget> {
-        if let Some(cb) = self.clipboard_win.borrow().as_ref()
-            && cb.widget().is_visible()
+        if let Some(panel) = self.panel.borrow().as_ref()
+            && panel.widget().is_visible()
         {
-            return Some(cb.widget().clone().upcast());
-        }
-        if let Some(l) = self.launcher.borrow().as_ref()
-            && l.widget().is_visible()
-        {
-            return Some(l.widget().clone().upcast());
+            return Some(panel.widget().clone().upcast());
         }
         None
     }
 
     pub fn run_command(&self, cmd: CommandId) {
         match cmd {
-            CommandId::OpenLauncher => self.show_launcher(),
-            CommandId::OpenClipboard => self.show_clipboard(),
             CommandId::OpenPreferences => self.open_preferences(None),
-            CommandId::OpenSyncSettings => self.open_preferences(Some(PreferencesPageId::Sync)),
+            CommandId::OpenDevices => self.open_preferences(Some(PreferencesPageId::Devices)),
             CommandId::OpenFirstRun => self.show_first_run(),
-            CommandId::ToggleDarkAppearance => {
-                let is_dark = adw::StyleManager::default().is_dark();
-                self.update_settings(|s| {
-                    s.appearance = if is_dark {
-                        AppearanceMode::Light
-                    } else {
-                        AppearanceMode::Dark
-                    };
-                });
-            }
             CommandId::TogglePauseCapture => {
                 let paused = !self.settings.borrow().capture_paused;
                 self.update_settings(|s| s.capture_paused = paused);
@@ -345,37 +462,288 @@ impl AppContext {
                 self.clipboard.set_ignore_next();
                 self.toast_active_window("Next copy will be ignored");
             }
-            CommandId::SyncNow => {
-                self.trigger_sync_once();
+            CommandId::NewSavedItem => self.open_save_dialog(None),
+            CommandId::NewNote => self.open_new_note(),
+            CommandId::Save => self.save_selection(),
+            CommandId::Dictate => self.toggle_dictation(),
+            CommandId::PasteLastDictation => self.paste_last_dictation(),
+            CommandId::PastePlainText => self.paste_newest_as_plain_text(),
+            CommandId::EmptyClipboardLater => self.empty_clipboard_later(),
+            CommandId::ReadAloud => self.toggle_read_selection(),
+            CommandId::RecordMeeting => self.toggle_meeting(),
+            CommandId::Digest => self.open_digest(),
+            CommandId::CleanLink => self.clean_link_on_clipboard(),
+            CommandId::PasteSeveral => {
+                self.show_panel();
+                self.toast_active_window(PASTE_SEVERAL_HINT);
             }
-            CommandId::NewSnippet => {
-                self.open_new_snippet_dialog();
-            }
+            CommandId::Layout(placement) => self.place_front_window(placement),
+            CommandId::RestoreWindow => self.restore_front_window(),
+            CommandId::KeepAwakeForAgents => self.toggle_keep_awake(),
+            CommandId::KeepAwakeUntilCommandEnds => self.keep_awake_until_program_ends(),
+            CommandId::AwakeOneHour => self.keep_awake_for_one_hour(),
+            CommandId::AwakeIndefinitely => self.toggle_awake_indefinitely(),
+            CommandId::Ask => self.open_ask(),
+            CommandId::HandOffToAgent => self.hand_off_to_agent(),
+            CommandId::CaptureArea => self.capture_area(),
+            CommandId::GrabText => self.grab_text(),
+            CommandId::ReadQr => self.read_qr(),
+            CommandId::PickColour => self.pick_colour(),
             CommandId::ClearClipboardHistory => {
                 let parent = self.active_parent_widget();
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
             }
-            CommandId::Quit => {
-                drop(self.stop_sync_worker());
-                let _ = self.bg_hold.borrow_mut().take();
-                self.app.quit();
-            }
+            CommandId::Quit => self.quit_application(),
         }
     }
 
-    pub fn refresh_clip_history(&self) {
-        if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-            cb.refresh();
+    /// Ends the program, after keeping a meeting that is still being recorded.
+    pub fn quit_application(&self) {
+        self.keep_meeting_at_quit();
+        drop(self.stop_sync_worker());
+        let _ = self.bg_hold.borrow_mut().take();
+        self.app.quit();
+    }
+
+    /// Keeps `clip` as the newest clip and tells the person.
+    fn keep_capture(&self, clip: ClipItem, message: &str) {
+        if self.clipboard.keep_own_clip(&clip, &self.storage) {
+            self.tell(message);
+        } else {
+            self.tell(CAPTURE_NOT_KEPT);
         }
-        if let Some(l) = self.launcher.borrow().as_ref() {
-            l.refresh_if_visible();
+    }
+
+    /// Whether Keep awake for agents is watching.
+    pub fn is_keeping_agents_awake(&self) -> bool {
+        self.keep_awake.borrow().as_ref().is_some_and(|task| !task.is_finished())
+    }
+
+    /// Starts watching for agents, or stops when it is already on.
+    fn toggle_keep_awake(&self) {
+        if let Some(task) = self.keep_awake.borrow_mut().take() {
+            let watching = !task.is_finished();
+            task.abort();
+            if watching {
+                self.tell("Keep awake for agents is off");
+                return;
+            }
+        }
+        let options = {
+            let settings = self.settings.borrow();
+            keep_awake::Options {
+                extra_programs: settings.keep_awake_programs.clone(),
+                lid_closed: settings.keep_awake_lid_closed,
+            }
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.keep_awake.borrow_mut() = Some(self.runtime.spawn(keep_awake::watch(options, tx)));
+        let ctx = self.clone();
+        glib::spawn_future_local(async move {
+            while let Some(event) = rx.recv().await {
+                ctx.on_keep_awake_event(event);
+            }
+        });
+        self.tell("Keeping this computer awake while an agent runs");
+    }
+
+    fn on_keep_awake_event(&self, event: keep_awake::Event) {
+        match event {
+            keep_awake::Event::Finished { session, ended_at_ms } | keep_awake::Event::ProgramEnded { session, ended_at_ms } => {
+                let minutes = ((ended_at_ms - session.started_at_ms) as f64 / MILLISECONDS_PER_MINUTE).round().max(1.0);
+                self.keep_awake_alert(
+                    format!("{} finished", join_names(&session.agents)),
+                    format!("Ran for {minutes} min. This computer can sleep again."),
+                    "finished",
+                    &session,
+                    ended_at_ms,
+                );
+            }
+            keep_awake::Event::Stalled { session } => {
+                let minutes = keep_awake::STALL_WINDOW.as_secs() / SECONDS_PER_MINUTE;
+                self.keep_awake_alert(
+                    format!("{} stopped answering", join_names(&session.agents)),
+                    format!("No activity for {minutes} minutes. This computer is still awake."),
+                    "stalled",
+                    &session,
+                    now_millis(),
+                );
+            }
+            keep_awake::Event::NoAgent => self.tell("No agent started, so nothing is kept awake"),
+            keep_awake::Event::CannotHold => self.tell("Could not keep this computer awake"),
+            keep_awake::Event::LidHeld(true) => self.tell("Working with the lid closed"),
+            keep_awake::Event::LidHeld(false) => self.tell("On battery, so the lid works as usual"),
+            keep_awake::Event::LidHot => self.tell("Too warm, so the lid works as usual"),
+            keep_awake::Event::LidFailed => self.tell("Could not keep working with the lid closed"),
+            keep_awake::Event::TimeUp => self.tell("The hour is up. This computer can sleep again"),
+        }
+    }
+
+    /// Shows the alert on this computer and, when the person wants it, writes it to the `notices` collection and
+    /// sends it to their phones.
+    fn keep_awake_alert(&self, title: String, body: String, state: &str, session: &keep_awake::Session, ended_at_ms: i64) {
+        let note = gio::Notification::new(&title);
+        note.set_body(Some(&body));
+        self.app.send_notification(Some(KEEP_AWAKE_NOTIFICATION_ID), &note);
+        if self.settings.borrow().keep_awake_tell_phone {
+            self.send_keep_awake_notice(&title, &body, state, session, ended_at_ms);
+        }
+    }
+
+    fn send_keep_awake_notice(&self, title: &str, body: &str, state: &str, session: &keep_awake::Session, ended_at_ms: i64) {
+        let Some(sync) = self.sync_session.borrow().clone() else {
+            return;
+        };
+        let device_id = self.settings.borrow().device_id_hex.clone();
+        let record_id = hex::encode(random_bytes::<ID_SIZE>());
+        let detail = serde_json::json!({
+            "agent": join_names(&session.agents),
+            "state": state,
+            "startedAt": session.started_at_ms,
+            "endedAt": ended_at_ms,
+        });
+        let notice = Notice::alert(record_id.clone(), TYPE_KEEP_AWAKE, &device_id, now_millis())
+            .with_message(title, body)
+            .with_detail(detail);
+        if let Err(err) = self.storage.borrow().put_notice(&NoticeEntry::Live(notice)) {
+            eprintln!("yank: could not write an agent alert for the other devices: {err}");
+            return;
+        }
+        self.wake_sync();
+        let (title, body) = (title.to_string(), body.to_string());
+        let expires = now_unix_seconds() + PHONE_ALERT_LIFETIME_SECONDS;
+        self.runtime.spawn(async move {
+            if let Err(err) = sync
+                .push_notice_to_phones(TYPE_KEEP_AWAKE, &title, &body, Some(&record_id), expires)
+                .await
+            {
+                eprintln!("yank: could not alert the phones: {err}");
+            }
+        });
+    }
+
+    /// Notes the window in front, before the panel takes the focus.
+    pub fn note_front_window(&self) {
+        let front = if window_layout::available() { window_layout::front_window() } else { None };
+        *self.front_window.borrow_mut() = front;
+    }
+
+    fn place_front_window(&self, placement: Placement) {
+        let Some(window) = self.front_window.borrow().clone() else {
+            self.tell(window_layout::NO_WINDOW_TO_MOVE);
+            return;
+        };
+        let ctx = self.clone();
+        self.run_background(window_layout::work_area(), move |work_area| {
+            // The displays can only be read on the interface thread, so the move starts from here.
+            let screens = window_layout::screens(work_area);
+            let moved = window.clone();
+            let ctx_done = ctx.clone();
+            ctx.run_background(
+                async move { window_layout::place(&moved, placement, &screens).await },
+                move |result| match result {
+                    Ok(previous) => {
+                        ctx_done.window_frames.borrow_mut().insert(window, previous);
+                    }
+                    Err(message) => ctx_done.tell(&message),
+                },
+            );
+        });
+    }
+
+    fn restore_front_window(&self) {
+        let Some(window) = self.front_window.borrow().clone() else {
+            self.tell(window_layout::NO_WINDOW_TO_MOVE);
+            return;
+        };
+        let Some(frame) = self.window_frames.borrow_mut().remove(&window) else {
+            self.tell(window_layout::NOTHING_TO_RESTORE);
+            return;
+        };
+        let ctx = self.clone();
+        self.run_background(
+            async move { window_layout::restore(&window, frame).await },
+            move |result| {
+                if let Err(message) = result {
+                    ctx.tell(&message);
+                }
+            },
+        );
+    }
+
+    fn capture_area(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::capture_area(), move |result| match result {
+            Ok(Captured::Done(bytes)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_image(bytes, Some(CAPTURE_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "Capture copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn grab_text(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::grab_text(), move |result| match result {
+            Ok(Captured::Done(text)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_text(text, Some(GRAB_TEXT_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "Text copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn read_qr(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::read_qr(), move |result| match result {
+            Ok(Captured::Done(text)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_text(text, Some(READ_QR_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "QR code copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn pick_colour(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::pick_colour(), move |result| match result {
+            Ok(Captured::Done(hex)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_text(hex, Some(PICK_COLOUR_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "Colour copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn clean_link_on_clipboard(&self) {
+        let ctx = self.clone();
+        self.clipboard.clean_link_on_clipboard(move |outcome| {
+            ctx.tell(match outcome {
+                CleanLinkOutcome::Cleaned => "Link cleaned",
+                CleanLinkOutcome::NothingToClean => "No tracking found",
+                CleanLinkOutcome::Failed => "Could not clean the link",
+            });
+        });
+    }
+
+    pub fn refresh_clip_history(&self) {
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.refresh_if_visible();
         }
     }
 
     fn finalize_clip_deletions(&self) {
         let result = self.storage.borrow().finalize_expired_clip_deletes(self.sync_configured());
-        if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-            cb.refresh_undo_toast();
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.refresh_undo_toast();
         }
         match result {
             Ok(count) => {
@@ -425,26 +793,25 @@ impl AppContext {
         }
     }
 
-    pub fn apply_history_limit(&self) {
-        let Some(max_clips) = self.settings.borrow().history_limit.max_clips() else {
+    /// The person's "Keep clips for" choice: kept here and published to the other devices.
+    pub fn choose_retention(&self, choice: RetentionDays) {
+        self.update_settings(|s| s.retention = choice);
+        if let Err(err) = self.storage.borrow().choose_keep_for(choice.days()) {
+            eprintln!("yank: could not record the Keep clips for choice: {err}");
+        }
+        self.prune_expired_clips();
+        self.wake_sync();
+    }
+
+    /// Takes the choice another device synced.
+    fn adopt_synced_retention(&self) {
+        let (days, _) = self.storage.borrow().keep_for_state();
+        let Some(choice) = days.and_then(RetentionDays::from_days) else {
             return;
         };
-        match self.storage.borrow().prune_excess_clips(max_clips, self.sync_configured()) {
-            Ok(pruned) => {
-                if pruned > 0 {
-                    self.wake_sync();
-                    if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-                        cb.refresh();
-                    }
-                    if let Some(l) = self.launcher.borrow().as_ref() {
-                        l.refresh_if_visible();
-                    }
-                }
-                self.schedule_next_prune();
-            }
-            Err(err) => {
-                eprintln!("yank: could not trim clips over limit: {err}");
-            }
+        if self.settings.borrow().retention != choice {
+            self.update_settings(|s| s.retention = choice);
+            self.prune_expired_clips();
         }
     }
 
@@ -459,15 +826,14 @@ impl AppContext {
                     eprintln!("yank: could not prune expired clips: {err}");
                 }
             }
+            match self.storage.borrow().delete_expired_file_clips(cutoff, now_millis()) {
+                Ok(pruned) => pruned_total += pruned,
+                Err(err) => eprintln!("yank: could not delete expired file clips: {err}"),
+            }
         }
         if pruned_total > 0 {
             self.wake_sync();
-            if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-                cb.refresh();
-            }
-            if let Some(l) = self.launcher.borrow().as_ref() {
-                l.refresh_if_visible();
-            }
+            self.refresh_clip_history();
         }
         self.schedule_next_prune();
     }
@@ -480,7 +846,13 @@ impl AppContext {
         let Some(max_age) = self.settings.borrow().retention.max_age_millis() else {
             return;
         };
-        let Ok(Some(oldest_ts)) = self.storage.borrow().next_expirable_timestamp_ms() else {
+        let storage = self.storage.borrow();
+        let oldest = [storage.next_expirable_timestamp_ms().ok().flatten(), storage.oldest_file_clip_ms().ok().flatten()]
+            .into_iter()
+            .flatten()
+            .min();
+        drop(storage);
+        let Some(oldest_ts) = oldest else {
             return;
         };
         let expires_at = oldest_ts.saturating_add(max_age);
@@ -504,9 +876,25 @@ impl AppContext {
         self.sync_session.borrow().is_some()
     }
 
+    /// The sync state the person has to act on, if there is one.
+    pub fn sync_notice(&self) -> Option<SyncNotice> {
+        self.sync_notice.get()
+    }
+
+    /// The server no longer knows this account. Clips stay; the person adds the computer again or turns sync off.
+    pub fn account_removed(&self) -> bool {
+        self.settings.borrow().sync_stopped == ACCOUNT_GONE
+    }
+
     fn sync_configured(&self) -> bool {
         let settings = self.settings.borrow();
         settings.sync_mode == SyncMode::SelfHosted && !settings.sync_account_id_hex.is_empty()
+    }
+
+    /// The devices and recovery key of the account last synced with, which no other account may show.
+    fn forget_account_listings(&self) {
+        *self.server_devices.borrow_mut() = None;
+        *self.unsaved_recovery.borrow_mut() = None;
     }
 
     pub fn active_sync_scope(&self) -> Option<String> {
@@ -516,8 +904,148 @@ impl AppContext {
             .map(SyncSession::account_scope)
     }
 
-    pub fn sync_status_text(&self) -> String {
-        self.sync_status.borrow().clone()
+    /// What the recovery row shows, as far as the last device list tells.
+    pub fn recovery_summary(&self) -> RecoverySummary {
+        let held = self.server_devices.borrow();
+        let unsaved = self.unsaved_recovery.borrow().is_some();
+        let Some((list, info)) = held.as_ref() else {
+            return RecoverySummary { unsaved, ..RecoverySummary::default() };
+        };
+        RecoverySummary {
+            available: info.rotates_keys(),
+            has_own: list.recovery_data.is_some(),
+            set_at: list.recovery_set_at,
+            unsaved,
+        }
+    }
+
+    /// The recovery key that was made and not yet confirmed saved.
+    pub fn unsaved_recovery_key(&self) -> Option<String> {
+        self.unsaved_recovery.borrow().clone()
+    }
+
+    pub fn note_unsaved_recovery_key(&self, key: &str) {
+        *self.unsaved_recovery.borrow_mut() = Some(key.to_string());
+    }
+
+    /// The person confirmed saving the recovery key: the copy in the keyring is not needed any more.
+    pub fn recovery_key_saved(&self) {
+        *self.unsaved_recovery.borrow_mut() = None;
+        let Some(server) = self.sync_session.borrow().as_ref().map(|session| session.server_address().to_string()) else {
+            return;
+        };
+        self.runtime.spawn(async move {
+            if let Err(err) = secret_store::delete_unsaved_recovery(&server).await {
+                eprintln!("yank: could not clear the saved recovery key: {err}");
+            }
+        });
+    }
+
+    /// Drops the unsaved recovery key when the server holds the recovery data of another key, which another
+    /// device set up first: the key here is useless, so it is never shown for saving.
+    /// A list that was fetched while a recovery request started or ended, or is still running, is not trusted.
+    fn drop_unsaved_recovery_of_other_key(&self, list: &ServerDeviceList, fetched_at: u64) {
+        let Some(listed) = list.recovery_data.as_ref() else {
+            return;
+        };
+        if self.recovery_requests.in_flight() || self.recovery_requests.generation() != fetched_at {
+            return;
+        }
+        let unsaved = self.unsaved_recovery.borrow().clone();
+        if let Some(text) = unsaved
+            && recovery_handle_matches(&text, &listed.handle) == Ok(false)
+        {
+            self.recovery_key_saved();
+        }
+    }
+
+    /// Brings back a recovery key that was made and never confirmed, such as after a crash.
+    fn load_unsaved_recovery(&self) {
+        let Some(server) = self.sync_session.borrow().as_ref().map(|session| session.server_address().to_string()) else {
+            return;
+        };
+        let slot = self.unsaved_recovery.clone();
+        self.run_background(
+            async move { secret_store::load_unsaved_recovery(&server).await },
+            move |loaded| match loaded {
+                Ok(Some(recovery)) => *slot.borrow_mut() = Some(encode_recovery_key(&recovery)),
+                Ok(None) => {}
+                Err(err) => eprintln!("yank: could not read the unsaved recovery key: {err}"),
+            },
+        );
+    }
+
+    /// Makes a recovery key for the account: its first one, or a new one that ends the old one. A new one may
+    /// collect a newer account key first, so the sync worker stops until it is settled and restarts on the key that
+    /// is then current.
+    pub fn make_recovery_key<F: FnOnce(Result<String, String>) + 'static>(&self, replace: bool, on_done: F) {
+        let Some(mut session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        let persistence = self
+            .sync_persistence
+            .borrow()
+            .clone()
+            .unwrap_or(SyncPersistence::Durable);
+        let this = self.clone();
+        if replace {
+            drop(self.stop_sync_worker());
+        }
+        let request = RecoveryRequest::open(&self.recovery_requests);
+        self.run_background(
+            async move {
+                let _request = request;
+                let made = if replace {
+                    session.replace_recovery().await
+                } else {
+                    session.establish_recovery().await
+                };
+                (session, made.map(|recovery| encode_recovery_key(&recovery)).map_err(|err| err.to_string()))
+            },
+            move |(session, made)| {
+                if replace {
+                    this.install_sync_session(session, persistence);
+                }
+                on_done(made);
+            },
+        );
+    }
+
+    /// The devices the server lists, or `None` before it has been asked or while it cannot be reached.
+    pub fn listed_devices(&self) -> Option<Vec<ListedDevice>> {
+        let held = self.server_devices.borrow();
+        let (list, info) = held.as_ref()?;
+        let rotates_keys = info.rotates_keys();
+        let platforms: HashMap<String, String> = self
+            .active_sync_scope()
+            .and_then(|scope| self.storage.borrow().list_devices(&scope).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|device| (device.name, device.platform))
+            .collect();
+        let mut devices: Vec<ListedDevice> = list
+            .devices
+            .iter()
+            .map(|device| ListedDevice {
+                id: device.id.clone(),
+                name: if device.name.is_empty() { "Device".to_string() } else { device.name.clone() },
+                platform: if device.kind == "browser" {
+                    "web".to_string()
+                } else {
+                    platforms.get(&device.name).cloned().unwrap_or_default()
+                },
+                is_this_device: device.current,
+                last_seen_at: device.seen_at(),
+                can_remove: !device.current && rotates_keys,
+            })
+            .collect();
+        devices.sort_by(|a, b| {
+            b.is_this_device
+                .cmp(&a.is_this_device)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Some(devices)
     }
 
     fn stop_sync_worker(&self) -> Option<tokio::task::JoinHandle<()>> {
@@ -532,7 +1060,9 @@ impl AppContext {
         worker
     }
 
-    pub fn disconnect_sync(&self) {
+    /// Stops syncing and leaves the account. The server is told in the background; `on_done` runs when it has
+    /// answered and this computer has forgotten the account.
+    pub fn disconnect_sync<F: FnOnce() + 'static>(&self, on_done: F) {
         self.enrollment_reserved.set(false);
         let old_server = self
             .sync_session
@@ -555,28 +1085,45 @@ impl AppContext {
         let revoke_session = self.sync_session.borrow().clone();
         let server_ended = matches!(
             self.settings.borrow().sync_stopped.as_str(),
-            "gone" | "moved"
+            ACCOUNT_GONE
         );
+        self.update_settings(|s| s.sync_stopped = TURNING_OFF.to_string());
+        self.refresh_lan_service();
 
-        if let Some(worker) = self.stop_sync_worker()
-            && let Err(err) = self.runtime.block_on(worker)
-            && !err.is_cancelled()
-        {
-            eprintln!("yank: sync worker stopped unexpectedly during disconnect");
-        }
-        if !server_ended {
-            if let Some(session) = revoke_session {
-                self.runtime.block_on(session.revoke_own_grant());
-            } else {
-                let server = old_server.clone().unwrap_or_default();
-                let account = old_account.clone().unwrap_or_default();
-                self.runtime
-                    .block_on(crate::sync::revoke_on_disconnect(&server, &account, None));
-            }
-        }
+        let worker = self.stop_sync_worker();
+        let revoke_server = old_server.clone().unwrap_or_default();
+        let revoke_account = old_account.clone().unwrap_or_default();
+        let this = self.clone();
+        self.run_background(
+            async move {
+                if let Some(worker) = worker
+                    && let Err(err) = worker.await
+                    && !err.is_cancelled()
+                {
+                    eprintln!("yank: sync worker stopped unexpectedly during disconnect");
+                }
+                if server_ended {
+                    return;
+                }
+                if let Some(session) = revoke_session {
+                    session.revoke_own_grant().await;
+                } else {
+                    crate::sync::revoke_on_disconnect(&revoke_server, &revoke_account, None).await;
+                }
+            },
+            move |()| {
+                this.forget_sync_account(old_server, old_account);
+                on_done();
+            },
+        );
+    }
+
+    fn forget_sync_account(&self, old_server: Option<String>, old_account: Option<String>) {
         *self.sync_session.borrow_mut() = None;
         *self.sync_persistence.borrow_mut() = None;
-        *self.sync_status.borrow_mut() = "Off".to_string();
+        self.refresh_lan_service();
+        self.forget_account_listings();
+        self.sync_notice.set(None);
         let removed_account = old_account.clone().unwrap_or_default();
         let epoch = secret_store::begin_account_removal(&removed_account);
         let headers_epoch = secret_store::begin_headers_removal();
@@ -586,64 +1133,12 @@ impl AppContext {
             s.pending_account_creation = false;
             s.pending_setup = false;
             s.sync_stopped.clear();
-            s.sync_successor.clear();
         });
         self.finalize_clip_deletions();
         self.runtime.spawn(async move {
             let _ = secret_store::delete_seed(old_server.as_deref(), old_account.as_deref(), epoch)
                 .await;
             let _ = secret_store::delete_custom_headers(headers_epoch).await;
-        });
-    }
-
-    pub fn discard_custom_headers<F: FnOnce(Result<(), String>) + 'static>(&self, on_done: F) {
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move {
-            let outcome = secret_store::discard_custom_headers()
-                .await
-                .map_err(|err| err.to_string());
-            let _ = tx.send(outcome);
-        });
-        let mut cb_opt = Some(on_done);
-        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-            Ok(outcome) => {
-                if let Some(cb) = cb_opt.take() {
-                    cb(outcome);
-                }
-                glib::ControlFlow::Break
-            }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
-        });
-    }
-
-    pub fn load_custom_headers<
-        F: FnOnce(Result<secret_store::StoredHeaders, String>) + 'static,
-    >(
-        &self,
-        on_loaded: F,
-    ) {
-        if let Some(cached) = secret_store::cached_custom_headers() {
-            on_loaded(Ok(cached));
-            return;
-        }
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move {
-            let headers = secret_store::load_custom_headers()
-                .await
-                .map_err(|err| err.to_string());
-            let _ = tx.send(headers);
-        });
-        let mut cb_opt = Some(on_loaded);
-        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-            Ok(headers) => {
-                if let Some(cb) = cb_opt.take() {
-                    cb(headers);
-                }
-                glib::ControlFlow::Break
-            }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
         });
     }
 
@@ -684,7 +1179,43 @@ impl AppContext {
                 glib::ControlFlow::Break
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            Err(_) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(Err(CONNECTING_STOPPED.to_string()));
+                }
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    /// Connects with an invite link: keeps the headers and the web client address it names, then creates the
+    /// account with the link's token.
+    pub fn enroll_with_invite<F: FnOnce(Result<(String, SyncPersistence), String>) + 'static>(
+        &self,
+        invite: InviteLink,
+        on_done: F,
+    ) {
+        if let Some(address) = invite.web_client_address.as_deref()
+            && let Err(err) = self.set_web_client_address(address)
+        {
+            on_done(Err(err));
+            return;
+        }
+        let InviteLink {
+            server_address,
+            token,
+            headers,
+            ..
+        } = invite;
+        if headers.is_empty() {
+            self.enroll_account(server_address, token, on_done);
+            return;
+        }
+        let this = self.clone();
+        let server = server_address.clone();
+        self.save_custom_headers(server_address, headers, move |saved| match saved {
+            Ok(_) => this.enroll_account(server, token, on_done),
+            Err(err) => on_done(Err(err)),
         });
     }
 
@@ -765,7 +1296,6 @@ impl AppContext {
                     s.pending_account_creation = true;
                     s.pending_setup = true;
                     s.sync_stopped.clear();
-                    s.sync_successor.clear();
                 });
                 let _ = ack.send(());
                 glib::ControlFlow::Continue
@@ -786,7 +1316,6 @@ impl AppContext {
                     s.pending_account_creation = false;
                     s.pending_setup = true;
                     s.sync_stopped.clear();
-                    s.sync_successor.clear();
                 });
                 let _ = ack.send(());
                 glib::ControlFlow::Continue
@@ -806,15 +1335,13 @@ impl AppContext {
                     success.persistence.clone(),
                     success.start_worker,
                 );
-                if let Some((kind, successor)) = success.hold {
+                if let Some(kind) = success.hold {
                     this.update_settings(|s| {
                         s.sync_stopped = kind;
-                        s.sync_successor = successor;
                     });
+                    this.refresh_lan_service();
                 }
-                if let Some(text) = success.status {
-                    *this.sync_status.borrow_mut() = text;
-                }
+                this.sync_notice.set(success.notice);
                 if let Some(cb) = cb_opt.take() {
                     cb(Ok((success.recovery, success.persistence)));
                 }
@@ -843,7 +1370,6 @@ impl AppContext {
                                 s.sync_mode = SyncMode::Off;
                                 s.sync_account_id_hex.clear();
                                 s.sync_stopped.clear();
-                                s.sync_successor.clear();
                             }
                         });
                     }
@@ -888,7 +1414,7 @@ impl AppContext {
                     secret_store::store_seed(
                         session.server_address(),
                         &session.account_id_hex(),
-                        &session.keys.seed,
+                        &session.keys.chain,
                     )
                     .await,
                 ) {
@@ -921,18 +1447,23 @@ impl AppContext {
                 glib::ControlFlow::Break
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            Err(_) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(Err(CONNECTING_STOPPED.to_string()));
+                }
+                glib::ControlFlow::Break
+            }
         });
     }
 
     pub fn join_with_pairing_code<
-        FConf: FnOnce(Result<(String, u64), String>) + 'static,
+        FStep: Fn(Result<JoinStep, String>) + 'static,
         FResult: FnOnce(Result<SyncPersistence, String>) + 'static,
     >(
         &self,
         server_address: String,
         pairing_code: String,
-        on_confirmation: FConf,
+        on_step: FStep,
         on_result: FResult,
     ) {
         if let Some(prev) = self.pairing_join_task.borrow_mut().take() {
@@ -940,17 +1471,26 @@ impl AppContext {
         }
         let device_id = self.settings.borrow().device_id();
         let device_name = self.settings.borrow().device_name.clone();
-        let (conf_tx, mut conf_rx) = tokio::sync::oneshot::channel();
+        let (step_tx, mut step_rx) = tokio::sync::mpsc::unbounded_channel();
         let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
         let handle = self.runtime.spawn(async move {
-            let req = match SyncSession::start_pairing_join(&server_address, &pairing_code).await {
+            let req = match SyncSession::start_pairing_join(&server_address, &pairing_code, &device_name).await {
                 Ok(r) => r,
                 Err(err) => {
-                    let _ = conf_tx.send(Err(err.to_string()));
+                    let _ = step_tx.send(Err(err.to_string()));
                     return;
                 }
             };
-            let _ = conf_tx.send(Ok((req.confirmation.clone(), req.expires)));
+            let first_step = if is_pairing2(req.capability) {
+                JoinStep::Waiting { expires: req.expires }
+            } else {
+                JoinStep::Type {
+                    code: req.confirmation.clone(),
+                    expires: req.expires,
+                }
+            };
+            let _ = step_tx.send(Ok(first_step));
+            let mut digits_shown = false;
 
             loop {
                 if now_unix_seconds() >= req.expires {
@@ -961,17 +1501,17 @@ impl AppContext {
                 }
                 tokio::time::sleep(Duration::from_secs(PAIRING_POLL_INTERVAL_SECONDS)).await;
                 match SyncSession::poll_pairing_join(&req, device_id, device_name.clone()).await {
-                    Ok(Some(session)) => {
+                    Ok(PairingJoin::Joined(session)) => {
                         match persistence_of_stored_seed(
                             secret_store::store_seed(
                                 session.server_address(),
                                 &session.account_id_hex(),
-                                &session.keys.seed,
+                                &session.keys.chain,
                             )
                             .await,
                         ) {
                             Ok(persistence) => {
-                                let _ = done_tx.send(Ok((session, persistence)));
+                                let _ = done_tx.send(Ok((*session, persistence)));
                             }
                             Err(err) => {
                                 let _ = done_tx.send(Err(err));
@@ -979,7 +1519,16 @@ impl AppContext {
                         }
                         return;
                     }
-                    Ok(None) => {}
+                    Ok(PairingJoin::Check(digits)) => {
+                        if !digits_shown {
+                            digits_shown = true;
+                            let _ = step_tx.send(Ok(JoinStep::Compare {
+                                digits,
+                                expires: req.expires,
+                            }));
+                        }
+                    }
+                    Ok(PairingJoin::Waiting) => {}
                     Err(SyncError::Api(api)) if !api.is_fatal_sync() => {}
                     Err(SyncError::Api(
                         crate::sync::client::SyncApiError::Http(_)
@@ -994,16 +1543,16 @@ impl AppContext {
         });
         *self.pairing_join_task.borrow_mut() = Some(handle);
 
-        let mut conf_cb = Some(on_confirmation);
-        glib::timeout_add_local(Duration::from_millis(50), move || match conf_rx.try_recv() {
-            Ok(res) => {
-                if let Some(cb) = conf_cb.take() {
-                    cb(res);
+        glib::timeout_add_local(Duration::from_millis(50), move || loop {
+            match step_rx.try_recv() {
+                Ok(step) => on_step(step),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    return glib::ControlFlow::Continue;
                 }
-                glib::ControlFlow::Break
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    return glib::ControlFlow::Break;
+                }
             }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
         });
 
         let this = self.clone();
@@ -1025,25 +1574,256 @@ impl AppContext {
                 glib::ControlFlow::Break
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            Err(_) => {
+                let _ = this.pairing_join_task.borrow_mut().take();
+                if let Some(cb) = res_cb.take() {
+                    cb(Err(CONNECTING_STOPPED.to_string()));
+                }
+                glib::ControlFlow::Break
+            }
         });
     }
 
-    pub fn start_add_device_offer(&self) -> Result<PairingOffer, String> {
-        let guard = self.sync_session.borrow();
-        let session = guard
-            .as_ref()
-            .ok_or_else(|| "Connect to a sync server first".to_string())?;
-        session
-            .create_add_device_offer()
-            .map_err(|err| err.to_string())
+    /// Runs `task` on the runtime and waits for its result on the interface thread. `None` when the runtime
+    /// stopped before the task finished.
+    async fn on_runtime<T, Fut>(&self, task: Fut) -> Option<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(task.await);
+        });
+        rx.await.ok()
     }
 
-    /// Approves a pairing request and watches for the new device's verified device record carrying the request hash.
+    /// Hides the panel, once a command that kept it open is done.
+    fn hide_panel(&self) {
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.widget().set_visible(false);
+        }
+    }
+
+    /// Runs `task` on the runtime and hands its result to `on_done` on the interface thread.
+    fn run_background<T, Fut, F>(&self, task: Fut, on_done: F)
+    where
+        T: Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+        F: FnOnce(T) + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(task.await);
+        });
+        glib::spawn_future_local(async move {
+            if let Ok(value) = rx.await {
+                on_done(value);
+            }
+        });
+    }
+
+    /// The inbox tokens of the account, or None when they cannot be read.
+    pub fn list_inbox_tokens<F: FnOnce(Option<Vec<InboxToken>>) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(None);
+            return;
+        };
+        self.run_background(
+            async move { session.list_inbox_tokens().await },
+            move |res| match res {
+                Ok(tokens) => on_done(Some(tokens)),
+                Err(err) => {
+                    eprintln!("yank: could not read the inbox tokens: {err}");
+                    on_done(None);
+                }
+            },
+        );
+    }
+
+    /// Turns "Send to Yank by email" on. The keys it returns are shown once and kept nowhere. None when it failed.
+    pub fn turn_on_email<F: FnOnce(Option<EmailKeys>) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(None);
+            return;
+        };
+        self.run_background(
+            async move { session.turn_on_email().await },
+            move |res| on_done(logged("turn on sending by email", res)),
+        );
+    }
+
+    /// Turns it off: only the tokens the switch made are removed. False when it failed.
+    pub fn turn_off_email<F: FnOnce(bool) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(false);
+            return;
+        };
+        self.run_background(
+            async move { session.turn_off_email().await },
+            move |res| on_done(logged("turn off sending by email", res).is_some()),
+        );
+    }
+
+    /// Turns "Save from the browser" on. The send key it returns is shown once and kept nowhere. None when it failed.
+    pub fn turn_on_browser_save<F: FnOnce(Option<String>) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(None);
+            return;
+        };
+        self.run_background(
+            async move { session.turn_on_browser_save().await },
+            move |res| on_done(logged("turn on saving from the browser", res)),
+        );
+    }
+
+    /// Turns it off. False when it failed.
+    pub fn turn_off_browser_save<F: FnOnce(bool) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(false);
+            return;
+        };
+        self.run_background(
+            async move { session.turn_off_browser_save().await },
+            move |res| on_done(logged("turn off saving from the browser", res).is_some()),
+        );
+    }
+
+    /// Revokes one inbox token. False when it failed.
+    pub fn revoke_token<F: FnOnce(bool) + 'static>(&self, id: String, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(false);
+            return;
+        };
+        self.run_background(
+            async move { session.revoke_token(&id).await },
+            move |res| on_done(logged("revoke an inbox token", res).is_some()),
+        );
+    }
+
+    /// Makes the code this device offers. A server that has pairing 2 gets a code that needs nothing typed.
+    pub fn start_add_device_offer<F: FnOnce(Result<PairingOffer, String>) + 'static>(&self, on_done: F) {
+        let Some(mut session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move {
+                if let Err(err) = session.refresh_server_info().await {
+                    eprintln!("yank: could not read the server's features: {err}");
+                }
+                session.create_add_device_offer().map_err(|err| err.to_string())
+            },
+            on_done,
+        );
+    }
+
+    /// The offer for the code a new device shows, from the link the person pasted. It needs no network.
+    pub fn scanned_offer(&self, link: &PairingLink) -> Result<PairingOffer, String> {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            return Err(NOT_CONNECTED_MESSAGE.to_string());
+        };
+        session.create_scanned_offer(link).map_err(|err| err.to_string())
+    }
+
+    /// The devices that have answered this offer's code, each once.
+    pub fn poll_pairing_hellos<F: FnOnce(Result<Vec<PairingHello>, String>) + 'static>(
+        &self,
+        offer: PairingOffer,
+        on_done: F,
+    ) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move { session.poll_pairing_hellos(&offer).await.map_err(|err| err.to_string()) },
+            on_done,
+        );
+    }
+
+    /// Answers the device the person picked and returns the six digits to compare with the ones it shows.
+    pub fn show_pairing_check<F: FnOnce(Result<String, String>) + 'static>(
+        &self,
+        offer: PairingOffer,
+        hello: PairingHello,
+        on_done: F,
+    ) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move {
+                session
+                    .show_pairing_check(&offer, &hello)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_done,
+        );
+    }
+
+    /// What removing this device will do, as far as the last device list tells.
+    pub fn removal_preview(&self, device_id: &str) -> RemovalPreview {
+        let held = self.server_devices.borrow();
+        let Some((list, _)) = held.as_ref() else {
+            return RemovalPreview::default();
+        };
+        RemovalPreview {
+            must_pair_again: list
+                .devices
+                .iter()
+                .filter(|device| !device.current && device.id != device_id && device.wrap_key.is_none())
+                .map(|device| device.name.clone())
+                .collect(),
+        }
+    }
+
+    /// Removes a device by changing the account key, then restarts sync on the new key.
+    pub fn remove_device<F: FnOnce(RemovalNotice) + 'static>(&self, device_id: String, on_done: F) {
+        let Some(mut session) = self.sync_session.borrow().clone() else {
+            on_done(RemovalNotice {
+                recovery_key: None,
+                result: Err(NOT_CONNECTED_MESSAGE.to_string()),
+            });
+            return;
+        };
+        let persistence = self
+            .sync_persistence
+            .borrow()
+            .clone()
+            .unwrap_or(SyncPersistence::Durable);
+        let this = self.clone();
+        // The sync worker holds the old key, so it stops until the removal is settled and restarts on the key
+        // that is then current.
+        drop(self.stop_sync_worker());
+        let request = RecoveryRequest::open(&self.recovery_requests);
+        self.run_background(
+            async move {
+                let _request = request;
+                if let Err(err) = session.refresh_server_info().await {
+                    eprintln!("yank: could not read the server's features: {err}");
+                }
+                let outcome = session.remove_device(&device_id).await;
+                (session, outcome)
+            },
+            move |(session, outcome)| {
+                let result = outcome.result.map_err(|err| err.to_string());
+                this.install_sync_session(session, persistence);
+                on_done(RemovalNotice {
+                    recovery_key: outcome.recovery_key,
+                    result,
+                });
+            },
+        );
+    }
+
+    /// Approves the new device and watches for its verified device record carrying the request hash.
     pub fn approve_add_device<F: Fn(AddDeviceProgress) + 'static>(
         &self,
         offer: PairingOffer,
-        confirmation: String,
+        approval: PairingApproval,
         on_progress: F,
     ) -> Option<tokio::task::AbortHandle> {
         let Some(session) = self.sync_session.borrow().clone() else {
@@ -1055,10 +1835,16 @@ impl AppContext {
         let db_path = database_path();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let handle = self.runtime.spawn(async move {
-            let req_hash = match session
-                .approve_pairing_confirmation(&offer, &confirmation, &db_path)
-                .await
-            {
+            let approved = match &approval {
+                PairingApproval::Typed(confirmation) => session
+                    .approve_pairing_confirmation(&offer, confirmation, &db_path)
+                    .await,
+                PairingApproval::Hello(hello) => session
+                    .approve_pairing_hello(&offer, hello, &db_path)
+                    .await
+                    .map(|()| Some(hello.request_hash)),
+            };
+            let req_hash = match approved {
                 Ok(Some(hash)) => hash,
                 Ok(None) => {
                     let _ = tx.send(AddDeviceProgress::NoMatchYet);
@@ -1113,6 +1899,9 @@ impl AppContext {
                         if matches!(progress, AddDeviceProgress::Paired(_)) {
                             this.wake_sync();
                         }
+                        if matches!(progress, AddDeviceProgress::Failed(_)) {
+                            this.check_key_chain_now();
+                        }
                         on_progress(progress);
                         if done {
                             return glib::ControlFlow::Break;
@@ -1131,15 +1920,35 @@ impl AppContext {
         Some(abort_handle)
     }
 
-    pub fn wake_sync(&self) {
+    /// Chooses a value for a setting that syncs. Returns false when it could not be saved.
+    pub fn set_synced_field(&self, key: &str, value: serde_json::Value) -> bool {
+        match self.storage.borrow().set_synced_field(key, value) {
+            Ok(true) => {
+                self.wake_sync();
+                true
+            }
+            Ok(false) => {
+                eprintln!("yank: the value for {key} is outside what the setting allows");
+                false
+            }
+            Err(err) => {
+                eprintln!("yank: could not save the {key} setting: {err}");
+                false
+            }
+        }
+    }
+
+    /// Makes the sync worker look for a newer account key now, such as after this device was found to be behind.
+    fn check_key_chain_now(&self) {
         if let Some(worker) = self.sync_worker.borrow().as_ref() {
+            worker.recheck_keys.store(true, Ordering::SeqCst);
             worker.wake.notify_one();
         }
     }
 
-    pub fn trigger_sync_once(&self) {
-        if self.sync_worker.borrow().is_some() {
-            self.wake_sync();
+    pub fn wake_sync(&self) {
+        if let Some(worker) = self.sync_worker.borrow().as_ref() {
+            worker.wake.notify_one();
         }
     }
 
@@ -1170,20 +1979,22 @@ impl AppContext {
         Ok(canonical)
     }
 
-    pub fn create_share_link_for_clip(&self, clip: ClipItem, choice: ShareExpiryChoice) {
+    pub fn create_share_link_for_clip(&self, clip: ClipItem) {
         let Some(session) = self.sync_session.borrow().clone() else {
             self.toast_active_window("Connect to a sync server to share links");
             return;
         };
-        let web_client = self.settings.borrow().web_client_address.trim().to_string();
-        if web_client.is_empty() {
-            self.toast_active_window("Set a web client address in Sync settings before sharing links");
-            return;
-        }
+        let configured = self.settings.borrow().web_client_address.trim().to_string();
+        // Without an address from an invite link, the server is taken to serve the web client itself.
+        let web_client = if configured.is_empty() {
+            session.server_address().to_string()
+        } else {
+            configured
+        };
         let generation = self.sync_generation.load(Ordering::SeqCst);
         let tx = self.sync_ui_tx.clone();
         self.runtime.spawn(async move {
-            match session.create_share_link(&clip, choice, &web_client).await {
+            match session.create_share_link(&clip, &web_client).await {
                 Ok(link) => {
                     let _ = tx.send(SyncUiMessage::ShareCreated { generation, link });
                 }
@@ -1218,7 +2029,9 @@ impl AppContext {
             }
         };
         drop(self.stop_sync_worker());
+        self.sync_notice.set(None);
         if switched {
+            self.forget_account_listings();
             self.refresh_clip_history();
         }
 
@@ -1238,55 +2051,40 @@ impl AppContext {
             s.pending_setup = pending_setup;
             if start_worker {
                 s.sync_stopped.clear();
-                s.sync_successor.clear();
             }
         });
 
         *self.sync_session.borrow_mut() = Some(session.clone());
         *self.sync_persistence.borrow_mut() = Some(persistence.clone());
+        self.load_unsaved_recovery();
         if !start_worker {
+            self.refresh_lan_service();
             return;
         }
 
         let generation = self.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        *self.sync_status.borrow_mut() = match &persistence {
-            SyncPersistence::Durable => "Connected".to_string(),
-            SyncPersistence::SessionOnly(_) => {
-                "Connected (session only — keyring unavailable)".to_string()
-            }
-        };
-
         let db_path = database_path();
         let tx = self.sync_ui_tx.clone();
         let wake = Arc::new(tokio::sync::Notify::new());
         let wake_worker = wake.clone();
+        let recheck_keys = Arc::new(AtomicBool::new(false));
+        let recheck_keys_worker = recheck_keys.clone();
         let active_gen = self.sync_generation.clone();
+        let recovery = self.recovery_requests.clone();
 
         let handle = self.runtime.spawn(async move {
-            run_sync_worker(session, db_path, tx, wake_worker, active_gen, generation).await;
+            run_sync_worker(session, db_path, tx, wake_worker, recheck_keys_worker, active_gen, recovery, generation).await;
         });
 
-        *self.sync_worker.borrow_mut() = Some(SyncWorkerHandle { handle, wake });
+        *self.sync_worker.borrow_mut() = Some(SyncWorkerHandle { handle, wake, recheck_keys });
+        self.refresh_lan_service();
     }
 
-    fn format_synced_status(&self, pending_issues: usize) -> String {
-        let base = if pending_issues == 0 {
-            "Synced".to_string()
-        } else {
-            format!("Synced ({pending_issues} pending retry)")
-        };
-        match self.sync_persistence.borrow().as_ref() {
-            Some(SyncPersistence::SessionOnly(_)) => {
-                format!("{base} · session only (keyring unavailable)")
-            }
-            _ => base,
-        }
-    }
-
-    fn open_new_snippet_dialog(&self) {
+    /// Saves text under a name and an optional keyword. Without a prefill the dialog asks for the text too.
+    pub fn open_save_dialog(&self, prefill: Option<(String, String)>) {
         let dialog = adw::Dialog::builder()
-            .title("New snippet")
-            .content_width(440)
+            .title(if prefill.is_some() { "Save clip" } else { "New Saved item" })
+            .content_width(SAVE_DIALOG_WIDTH)
             .build();
 
         let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -1297,11 +2095,13 @@ impl AppContext {
         let cancel_btn = gtk4::Button::with_label("Cancel");
         {
             let dlg = dialog.clone();
-            cancel_btn.connect_clicked(move |_| { dlg.close(); });
+            cancel_btn.connect_clicked(move |_| {
+                dlg.close();
+            });
         }
         header.pack_start(&cancel_btn);
 
-        let save_btn = gtk4::Button::with_label("Save snippet");
+        let save_btn = gtk4::Button::with_label("Save");
         save_btn.add_css_class("suggested-action");
         save_btn.add_css_class("yank-primary-btn");
         save_btn.set_sensitive(false);
@@ -1315,31 +2115,43 @@ impl AppContext {
         form.set_margin_end(20);
 
         let fields_group = adw::PreferencesGroup::new();
-        let title_entry = adw::EntryRow::builder().title("Title").build();
-        let keyword_entry = adw::EntryRow::builder().title("Keyword (optional)").build();
+        let title_entry = adw::EntryRow::builder().title("Name").build();
+        let keyword_entry = adw::EntryRow::builder().title("Keyword").build();
         fields_group.add(&title_entry);
         fields_group.add(&keyword_entry);
         form.append(&fields_group);
 
-        let content_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        let content_label = gtk4::Label::new(Some("Content"));
-        content_label.add_css_class("heading");
-        content_label.set_xalign(0.0);
+        let keyword_help = gtk4::Label::new(None);
+        keyword_help.add_css_class("dim-label");
+        keyword_help.set_xalign(0.0);
+        keyword_help.set_visible(false);
+        form.append(&keyword_help);
+        {
+            let help = keyword_help.clone();
+            keyword_entry.connect_changed(move |entry| {
+                let keyword = entry.text().trim().trim_start_matches(';').to_string();
+                help.set_visible(!keyword.is_empty());
+                help.set_text(&format!("Type ;{keyword} in Yank to paste it."));
+            });
+        }
+
         let content_view = gtk4::TextView::builder()
             .wrap_mode(gtk4::WrapMode::WordChar)
-            .height_request(120)
+            .height_request(SAVE_DIALOG_TEXT_HEIGHT)
             .top_margin(8)
             .bottom_margin(8)
             .left_margin(8)
             .right_margin(8)
             .build();
-        content_view.update_property(&[gtk4::accessible::Property::Label("Content")]);
-        content_label.set_mnemonic_widget(Some(&content_view));
-        let frame = gtk4::Frame::new(None);
-        frame.set_child(Some(&content_view));
-        content_box.append(&content_label);
-        content_box.append(&frame);
-        form.append(&content_box);
+        content_view.update_property(&[gtk4::accessible::Property::Label("Text")]);
+        if let Some((name, body)) = &prefill {
+            title_entry.set_text(name);
+            content_view.buffer().set_text(body);
+        } else {
+            let frame = gtk4::Frame::new(None);
+            frame.set_child(Some(&content_view));
+            form.append(&frame);
+        }
 
         let update_save_state = {
             let t_e = title_entry.clone();
@@ -1360,9 +2172,10 @@ impl AppContext {
             title_entry.connect_changed(move |_| update());
         }
         {
-            let update = update_save_state;
+            let update = update_save_state.clone();
             content_view.buffer().connect_changed(move |_| update());
         }
+        update_save_state();
 
         {
             let this = self.clone();
@@ -1383,14 +2196,12 @@ impl AppContext {
                 }
                 let snippet = SnippetItem::new(title, keyword, content);
                 if let Err(err) = this.storage.borrow().upsert_snippet(&snippet) {
-                    eprintln!("yank: could not save snippet: {err}");
-                    this.toast_active_window(&format!("Could not save snippet: {err}"));
+                    eprintln!("yank: could not save to Saved: {err}");
+                    this.toast_active_window(&format!("Could not save: {err}"));
                 } else {
                     this.wake_sync();
-                    if let Some(l) = this.launcher.borrow().as_ref() {
-                        l.refresh_if_visible();
-                    }
-                    this.toast_active_window("Snippet saved");
+                    this.refresh_clip_history();
+                    this.toast_active_window("Saved");
                 }
                 dlg.close();
             });
@@ -1403,17 +2214,27 @@ impl AppContext {
         dialog.present(parent.as_ref());
     }
 
-    fn toast_active_window(&self, msg: &str) {
-        if let Some(cb) = self.clipboard_win.borrow().as_ref()
-            && cb.widget().is_visible()
-        {
-            cb.show_toast(msg, None);
+    /// Says what a command did: as a toast when a Yank window is open, otherwise as a desktop notification.
+    pub fn tell(&self, message: &str) {
+        let panel_open = self
+            .panel
+            .borrow()
+            .as_ref()
+            .is_some_and(|panel| panel.widget().is_visible());
+        if panel_open || self.preferences_dialog.borrow().is_some() {
+            self.toast_active_window(message);
             return;
         }
-        if let Some(l) = self.launcher.borrow().as_ref()
-            && l.widget().is_visible()
+        let note = gio::Notification::new("Yank");
+        note.set_body(Some(message));
+        self.app.send_notification(Some(RESULT_NOTIFICATION_ID), &note);
+    }
+
+    fn toast_active_window(&self, msg: &str) {
+        if let Some(panel) = self.panel.borrow().as_ref()
+            && panel.widget().is_visible()
         {
-            l.show_toast(msg, None);
+            panel.show_toast(msg);
             return;
         }
         if let Some(dlg) = self.preferences_dialog.borrow().as_ref() {
@@ -1438,30 +2259,13 @@ fn persistence_of_stored_seed(
     }
 }
 
-fn held_status_text(stopped: &str, successor: &str) -> Option<String> {
-    match stopped {
-        "gone" => Some("This account is gone. Pair again to continue.".to_string()),
-        "moved" if successor.is_empty() => {
-            Some("This account moved. Pair again to continue.".to_string())
-        }
-        "moved" => Some(format!("account moved to {successor} — pair this device again")),
-        _ => None,
-    }
-}
-
 fn pass_outcome(err: &SyncError) -> Option<PassOutcome> {
     let SyncError::Api(api) = err else {
         return None;
     };
     if api.stops_account() {
         return Some(PassOutcome::Retired {
-            kind: if api.is_account_gone() {
-                "gone".to_string()
-            } else {
-                "moved".to_string()
-            },
-            successor: api.moved_successor().unwrap_or_default(),
-            text: err.to_string(),
+            kind: ACCOUNT_GONE.to_string(),
         });
     }
     if api.requires_separate_sign_in() {
@@ -1479,25 +2283,81 @@ fn report_pass_end(
     err: &SyncError,
 ) -> PassAction {
     match pass_outcome(err) {
-        Some(PassOutcome::Retired {
-            kind,
-            successor,
-            text,
-        }) => {
-            let _ = tx.send(SyncUiMessage::AccountHeld {
-                generation,
-                text,
-                kind,
-                successor,
-            });
+        Some(PassOutcome::Retired { kind }) => {
+            eprintln!("yank: the server ended this account: {err}");
+            let _ = tx.send(SyncUiMessage::AccountHeld { generation, kind });
             PassAction::Return
         }
         Some(PassOutcome::Oidc(text)) => {
-            let _ = tx.send(SyncUiMessage::Status { generation, text });
+            eprintln!("yank: sync needs a separate sign-in: {text}");
+            let _ = tx.send(SyncUiMessage::SignInNeeded { generation });
             PassAction::Return
         }
         Some(PassOutcome::Pause) => PassAction::Pause,
         None => PassAction::Continue,
+    }
+}
+
+/// The recovery key shown for a new account: its own, kept on the server as recovery data, or the first key
+/// of the account when the server cannot keep one.
+async fn new_account_recovery_key(session: &SyncSession) -> String {
+    if !session.server_info.rotates_keys() {
+        return session.recovery_key();
+    }
+    match session.establish_recovery().await {
+        Ok(recovery) => encode_recovery_key(&recovery),
+        Err(err) => {
+            eprintln!("yank: could not set up a separate recovery key: {err}");
+            session.recovery_key()
+        }
+    }
+}
+
+/// The requests that set up or replace recovery data. The generation changes whenever one starts or ends, so a
+/// device list can tell that it was fetched around one.
+#[derive(Default)]
+struct RecoveryActivity {
+    open: AtomicUsize,
+    generation: AtomicU64,
+}
+
+impl RecoveryActivity {
+    fn in_flight(&self) -> bool {
+        self.open.load(Ordering::SeqCst) > 0
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+}
+
+/// Marks one such request as in flight until it is dropped.
+struct RecoveryRequest(Arc<RecoveryActivity>);
+
+impl RecoveryRequest {
+    fn open(activity: &Arc<RecoveryActivity>) -> Self {
+        activity.open.fetch_add(1, Ordering::SeqCst);
+        activity.generation.fetch_add(1, Ordering::SeqCst);
+        Self(activity.clone())
+    }
+}
+
+impl Drop for RecoveryRequest {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+        self.0.generation.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The result of an inbox token request, or None after the failure has been written to the log. The person is
+/// told in the same words whatever the server said.
+fn logged<T>(what: &str, res: Result<T, SyncError>) -> Option<T> {
+    match res {
+        Ok(value) => Some(value),
+        Err(err) => {
+            eprintln!("yank: could not {what}: {err}");
+            None
+        }
     }
 }
 
@@ -1534,7 +2394,7 @@ async fn run_enroll(
             }
         }
     } else {
-        random_bytes::<SEED_SIZE>()
+        random_bytes::<SEED_SIZE>().to_vec()
     };
     let keys = match derive_account_keys(&seed) {
         Ok(keys) => keys,
@@ -1593,7 +2453,7 @@ async fn run_enroll(
         &enrol_token,
         device_id,
         device_name,
-        seed,
+        &seed,
     )
     .await
     {
@@ -1620,36 +2480,34 @@ async fn run_enroll(
     {
         return;
     }
-    let recovery = session.recovery_key();
+    let recovery = new_account_recovery_key(&session).await;
     if !session.pending_setup {
         match session.complete_account_setup().await {
             Ok(()) => {}
             Err(err) => {
                 session.pending_setup = true;
                 match pass_outcome(&err) {
-                    Some(PassOutcome::Retired {
-                        kind,
-                        successor,
-                        text,
-                    }) => {
+                    Some(PassOutcome::Retired { kind }) => {
+                        eprintln!("yank: the server ended this account during setup: {err}");
                         let _ = tx.send(EnrollNote::Done(Ok(EnrollSuccess {
                             session,
                             recovery,
                             persistence,
                             start_worker: false,
-                            hold: Some((kind, successor)),
-                            status: Some(text),
+                            hold: Some(kind),
+                            notice: None,
                         })));
                         return;
                     }
                     Some(PassOutcome::Oidc(text)) => {
+                        eprintln!("yank: sync needs a separate sign-in: {text}");
                         let _ = tx.send(EnrollNote::Done(Ok(EnrollSuccess {
                             session,
                             recovery,
                             persistence,
                             start_worker: false,
                             hold: None,
-                            status: Some(text),
+                            notice: Some(SyncNotice::SignInRequired),
                         })));
                         return;
                     }
@@ -1666,7 +2524,7 @@ async fn run_enroll(
         persistence,
         start_worker: true,
         hold: None,
-        status: None,
+        notice: None,
     })));
 }
 
@@ -1675,7 +2533,9 @@ async fn run_sync_worker(
     db_path: PathBuf,
     tx: tokio::sync::mpsc::UnboundedSender<SyncUiMessage>,
     wake: Arc<tokio::sync::Notify>,
+    recheck_keys: Arc<AtomicBool>,
     active_gen: Arc<AtomicU64>,
+    recovery: Arc<RecoveryActivity>,
     my_gen: u64,
 ) {
     let scope = session.account_scope();
@@ -1684,6 +2544,8 @@ async fn run_sync_worker(
     let mut inbox_key_registered = false;
     let mut inbox_key_retry_at: Option<Instant> = None;
     let mut inbox_key_failure_logged = false;
+    let mut key_chain_check_at: Option<Instant> = None;
+    let mut out_of_space_shown = false;
 
     loop {
         if active_gen.load(Ordering::SeqCst) != my_gen {
@@ -1702,10 +2564,6 @@ async fn run_sync_worker(
                         return;
                     }
                     eprintln!("yank: account setup still pending: {err}");
-                    let _ = tx.send(SyncUiMessage::Status {
-                        generation: my_gen,
-                        text: format!("Reconnecting ({err})"),
-                    });
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(SYNC_RECONNECT_BACKOFF_SECONDS)) => {}
                         _ = wake.notified() => {}
@@ -1737,14 +2595,35 @@ async fn run_sync_worker(
             }
         }
 
+        if recheck_keys.swap(false, Ordering::SeqCst) || key_chain_check_at.is_none_or(|at| Instant::now() >= at) {
+            key_chain_check_at = Some(Instant::now() + Duration::from_secs(KEY_CHAIN_CHECK_SECONDS));
+            match session.maintain_key_chain().await {
+                Ok(true) => {
+                    let _ = tx.send(SyncUiMessage::KeysChanged {
+                        generation: my_gen,
+                        chain: session.keys.chain.clone(),
+                    });
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    if report_pass_end(&tx, my_gen, &err) == PassAction::Return {
+                        return;
+                    }
+                    eprintln!("yank: account key check did not finish: {err}");
+                    if let SyncError::KeyChain(message) = err {
+                        let _ = tx.send(SyncUiMessage::Error {
+                            generation: my_gen,
+                            message: message.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
         let bookmark = match Storage::open(&db_path) {
             Ok(store) => store.get_sync_bookmark(&scope),
             Err(err) => {
                 eprintln!("yank: failed to read sync bookmark: {err}");
-                let _ = tx.send(SyncUiMessage::Status {
-                    generation: my_gen,
-                    text: format!("Sync paused (database error: {err})"),
-                });
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(SYNC_RECONNECT_BACKOFF_SECONDS)) => {}
                     _ = wake.notified() => {}
@@ -1755,10 +2634,10 @@ async fn run_sync_worker(
         };
 
         let pull_res = if wait_seconds == 0 {
-            Some(session.pull_changes(bookmark, 0).await)
+            Some(session.pull_changes(bookmark, 0, &db_path).await)
         } else {
             tokio::select! {
-                res = session.pull_changes(bookmark, wait_seconds) => Some(res),
+                res = session.pull_changes(bookmark, wait_seconds, &db_path) => Some(res),
                 _ = wake.notified() => None,
             }
         };
@@ -1769,9 +2648,8 @@ async fn run_sync_worker(
 
         let mut total_updated = 0usize;
         let mut total_deleted = 0usize;
-        let mut snippets_changed = false;
+        let mut library_changed = false;
         let mut total_inbox = 0usize;
-        let mut inbox_issues = 0usize;
         let mut unopenable_inbox = 0usize;
         let mut more = false;
 
@@ -1783,20 +2661,31 @@ async fn run_sync_worker(
                     }
                     more = outcome.more;
                     total_inbox += outcome.inbox_arrivals;
-                    inbox_issues += outcome.inbox_issues;
                     unopenable_inbox += outcome.inbox_needs_device;
-                    snippets_changed |= !outcome.snippets.is_empty();
+                    library_changed |= !outcome.snippets.is_empty() || !outcome.saved.is_empty();
                     let devices: Vec<(String, String, String, u64)> = outcome
                         .devices
                         .iter()
                         .map(|d| (d.id_hex.clone(), d.name.clone(), d.platform.clone(), d.changed_at))
                         .collect();
+                    // The synced settings go in first. If they cannot be stored the bookmark stays put, and the
+                    // settings record comes again on the next pass.
                     match Storage::open(&db_path).and_then(|mut store| {
+                        if let Some(remote) = &outcome.retention {
+                            store.store_remote_keep_for(
+                                &scope,
+                                &remote.json,
+                                remote.position,
+                                remote.days.map(|days| (days, remote.updated_at)),
+                            )?;
+                        }
                         store.apply_pull_batch(
                             &scope,
                             &outcome.clips,
                             &outcome.snippets,
                             &devices,
+                            &outcome.notices,
+                            &outcome.saved,
                             &outcome.failed_retries,
                             &[],
                             Some(outcome.next_bookmark),
@@ -1808,10 +2697,6 @@ async fn run_sync_worker(
                         }
                         Err(err) => {
                             eprintln!("yank: failed to commit pulled sync batch: {err}");
-                            let _ = tx.send(SyncUiMessage::Status {
-                                generation: my_gen,
-                                text: format!("Sync paused (database error: {err})"),
-                            });
                             tokio::select! {
                                 _ = tokio::time::sleep(Duration::from_secs(SYNC_RECONNECT_BACKOFF_SECONDS)) => {}
                                 _ = wake.notified() => {}
@@ -1825,10 +2710,7 @@ async fn run_sync_worker(
                     if report_pass_end(&tx, my_gen, &err) == PassAction::Return {
                         return;
                     }
-                    let _ = tx.send(SyncUiMessage::Status {
-                        generation: my_gen,
-                        text: format!("Reconnecting ({err})"),
-                    });
+                    eprintln!("yank: could not pull changes, trying again: {err}");
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(SYNC_RECONNECT_BACKOFF_SECONDS)) => {}
                         _ = wake.notified() => {}
@@ -1854,12 +2736,12 @@ async fn run_sync_worker(
             }
         };
         if !pending_retries.is_empty() {
-            match session.retry_failed_records(&pending_retries).await {
-                Ok((r_clips, r_snips, r_devs, resolved, still_failed)) => {
+            match session.retry_failed_records(&pending_retries, &db_path).await {
+                Ok((r_clips, r_snips, r_devs, r_saved, resolved, still_failed)) => {
                     if active_gen.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
-                    snippets_changed |= !r_snips.is_empty();
+                    library_changed |= !r_snips.is_empty() || !r_saved.is_empty();
                     let dev_rows: Vec<(String, String, String, u64)> = r_devs
                         .iter()
                         .map(|d| (d.id_hex.clone(), d.name.clone(), d.platform.clone(), d.changed_at))
@@ -1869,6 +2751,8 @@ async fn run_sync_worker(
                         &r_clips,
                         &r_snips,
                         &dev_rows,
+                        &[],
+                        &r_saved,
                         &still_failed,
                         &resolved,
                         None,
@@ -1886,10 +2770,7 @@ async fn run_sync_worker(
                 Err(err) => match report_pass_end(&tx, my_gen, &err) {
                     PassAction::Return => return,
                     PassAction::Pause => {
-                        let _ = tx.send(SyncUiMessage::Status {
-                            generation: my_gen,
-                            text: format!("Reconnecting ({err})"),
-                        });
+                        eprintln!("yank: sync paused, trying again: {err}");
                         halt = true;
                     }
                     PassAction::Continue => {}
@@ -1903,6 +2784,7 @@ async fn run_sync_worker(
 
         // Upload dirty clips, including tombstones, oldest change first.
         let mut upload_errors = 0usize;
+        let mut out_of_space = false;
         if !halt {
             let dirty_clips = match Storage::open(&db_path)
                 .and_then(|store| store.list_dirty_clip_ids(&scope))
@@ -1920,14 +2802,11 @@ async fn run_sync_worker(
                 }
                 if let Err(err) = session.upload_clip(&id, &db_path).await {
                     upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
                     eprintln!("yank: clip upload deferred for {id}: {err}");
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
                         PassAction::Pause => {
-                            let _ = tx.send(SyncUiMessage::Status {
-                                generation: my_gen,
-                                text: format!("Reconnecting ({err})"),
-                            });
                             halt = true;
                             break;
                         }
@@ -1939,6 +2818,7 @@ async fn run_sync_worker(
 
         if !halt && let Err(err) = session.delete_pending_clip_files(&db_path).await {
             upload_errors += 1;
+            out_of_space |= err.is_out_of_space();
             eprintln!("yank: deleted clip file cleanup deferred: {err}");
             match report_pass_end(&tx, my_gen, &err) {
                 PassAction::Return => return,
@@ -1957,14 +2837,11 @@ async fn run_sync_worker(
                 }
                 if let Err(err) = session.upload_snippet(&snippet, &db_path).await {
                     upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
                     eprintln!("yank: snippet upload deferred for {}: {err}", snippet.id);
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
                         PassAction::Pause => {
-                            let _ = tx.send(SyncUiMessage::Status {
-                                generation: my_gen,
-                                text: format!("Reconnecting ({err})"),
-                            });
                             halt = true;
                             break;
                         }
@@ -1974,9 +2851,87 @@ async fn run_sync_worker(
             }
         }
 
+        if !halt {
+            let now_ms = crate::storage::now_millis();
+            if let Err(err) = Storage::open(&db_path).and_then(|store| store.delete_expired_notices(now_ms)) {
+                eprintln!("yank: could not delete expired notices: {err}");
+            }
+            let dirty_notices = Storage::open(&db_path)
+                .and_then(|store| store.list_dirty_notices())
+                .unwrap_or_else(|err| {
+                    eprintln!("yank: could not list notices to send: {err}");
+                    Vec::new()
+                });
+            for dirty in dirty_notices {
+                if active_gen.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                if let Err(err) = session.upload_notice(&dirty, &db_path).await {
+                    upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
+                    eprintln!("yank: notice upload deferred for {}: {err}", dirty.entry.id());
+                    match report_pass_end(&tx, my_gen, &err) {
+                        PassAction::Return => return,
+                        PassAction::Pause => {
+                            halt = true;
+                            break;
+                        }
+                        PassAction::Continue => {}
+                    }
+                }
+            }
+        }
+
+        if !halt {
+            let dirty_saved = Storage::open(&db_path)
+                .and_then(|store| store.list_dirty_saved())
+                .unwrap_or_else(|err| {
+                    eprintln!("yank: could not list Saved items to send: {err}");
+                    Vec::new()
+                });
+            for dirty in dirty_saved {
+                if active_gen.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                if let Err(err) = session.upload_saved(&dirty, &db_path).await {
+                    upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
+                    eprintln!("yank: Saved item upload deferred for {}: {err}", dirty.record.id);
+                    match report_pass_end(&tx, my_gen, &err) {
+                        PassAction::Return => return,
+                        PassAction::Pause => {
+                            halt = true;
+                            break;
+                        }
+                        PassAction::Continue => {}
+                    }
+                }
+            }
+        }
+
+        if !halt && let Err(err) = session.upload_settings(&db_path).await {
+            upload_errors += 1;
+            out_of_space |= err.is_out_of_space();
+            eprintln!("yank: settings upload deferred: {err}");
+            match report_pass_end(&tx, my_gen, &err) {
+                PassAction::Return => return,
+                PassAction::Pause => halt = true,
+                PassAction::Continue => {}
+            }
+        }
+
         if active_gen.load(Ordering::SeqCst) != my_gen {
             return;
         }
+
+        // Say once that the account is full; the retries every few seconds stay quiet until it has room again.
+        if out_of_space && !out_of_space_shown {
+            let _ = tx.send(SyncUiMessage::Error {
+                generation: my_gen,
+                message: OUT_OF_SPACE_MESSAGE.to_string(),
+            });
+        }
+        out_of_space_shown = out_of_space;
 
         if halt {
             tokio::select! {
@@ -1987,18 +2942,25 @@ async fn run_sync_worker(
             continue;
         }
 
-        let retry_count = Storage::open(&db_path)
-            .map(|s| s.count_sync_retries(&scope))
-            .unwrap_or(0);
-        let pending_issues = retry_count + inbox_issues + upload_errors;
+        let recovery_generation = recovery.generation();
+        match session.list_devices().await {
+            Ok(list) => {
+                let _ = tx.send(SyncUiMessage::Devices {
+                    generation: my_gen,
+                    recovery_generation,
+                    list,
+                    info: session.server_info.clone(),
+                });
+            }
+            Err(err) => eprintln!("yank: could not read the device list: {err}"),
+        }
 
         let _ = tx.send(SyncUiMessage::PassCompleted {
             generation: my_gen,
             updated: total_updated,
             deleted: total_deleted,
-            snippets_changed,
+            library_changed,
             inbox: total_inbox,
-            pending_issues,
             unopenable_inbox,
         });
 
@@ -2021,21 +2983,24 @@ pub fn run_application() -> glib::ExitCode {
         .build();
 
     app.add_main_option(
-        "launcher",
+        "panel",
         glib::Char::from(b'l'),
         glib::OptionFlags::NONE,
         glib::OptionArg::None,
-        "Toggle the Yank launcher window",
+        "Toggle the Yank panel",
         None,
     );
-    app.add_main_option(
-        "clipboard",
-        glib::Char::from(b'c'),
-        glib::OptionFlags::NONE,
-        glib::OptionArg::None,
-        "Toggle the Clipboard History window",
-        None,
-    );
+    // Kept so key bindings made for earlier versions keep working.
+    for legacy in ["launcher", "clipboard"] {
+        app.add_main_option(
+            legacy,
+            glib::Char::from(0),
+            glib::OptionFlags::NONE,
+            glib::OptionArg::None,
+            "Same as --panel",
+            None,
+        );
+    }
     app.add_main_option(
         "preferences",
         glib::Char::from(b'p'),
@@ -2066,8 +3031,8 @@ pub fn run_application() -> glib::ExitCode {
     let ctx_startup = ctx_slot.clone();
     app.connect_startup(move |app| {
         let settings = Rc::new(RefCell::new(load_settings()));
-        apply_theme(&settings.borrow());
-        install_theme_watchers(settings.clone());
+        apply_theme();
+        install_theme_watchers();
 
         let storage = match Storage::open(&database_path()) {
             Ok(s) => Rc::new(RefCell::new(s)),
@@ -2076,6 +3041,12 @@ pub fn run_application() -> glib::ExitCode {
                 return;
             }
         };
+        if let Err(err) = storage.borrow().migrate_pinned_clips() {
+            eprintln!("yank: could not move pinned clips into Saved: {err}");
+        }
+        if let Err(err) = storage.borrow().collect_saved_files() {
+            eprintln!("yank: could not clear the files Saved no longer needs: {err}");
+        }
 
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -2101,7 +3072,12 @@ pub fn run_application() -> glib::ExitCode {
             runtime: runtime.clone(),
             sync_session: Rc::new(RefCell::new(None)),
             sync_persistence: Rc::new(RefCell::new(None)),
-            sync_status: Rc::new(RefCell::new("Off".to_string())),
+            sync_notice: Rc::new(Cell::new(None)),
+            speech: Rc::new(RefCell::new(voice::SpeechState::default())),
+            reading: Rc::new(RefCell::new(None)),
+            server_devices: Rc::new(RefCell::new(None)),
+            unsaved_recovery: Rc::new(RefCell::new(None)),
+            recovery_requests: Arc::new(RecoveryActivity::default()),
             sync_generation: Arc::new(AtomicU64::new(0)),
             sync_worker: Rc::new(RefCell::new(None)),
             pairing_join_task: Rc::new(RefCell::new(None)),
@@ -2109,50 +3085,50 @@ pub fn run_application() -> glib::ExitCode {
             clip_delete_timer: Rc::new(RefCell::new(None)),
             sync_ui_tx,
             portal_tx: portal_tx.clone(),
-            launcher: Rc::new(RefCell::new(None)),
-            clipboard_win: Rc::new(RefCell::new(None)),
+            panel: Rc::new(RefCell::new(None)),
             first_run: Rc::new(RefCell::new(None)),
             preferences_dialog: Rc::new(RefCell::new(None)),
             bg_hold: Rc::new(RefCell::new(Some(hold))),
             enrollment_reserved: Rc::new(Cell::new(false)),
+            front_window: Rc::new(RefCell::new(None)),
+            keep_awake: Rc::new(RefCell::new(None)),
+            awake_hold: Rc::new(RefCell::new(None)),
+            window_frames: Rc::new(RefCell::new(HashMap::new())),
+            lan: Rc::new(RefCell::new(None)),
         };
 
-        let launcher = LauncherWindow::new(app, ctx.clone());
-        let clipboard_win = ClipboardWindow::new(app, ctx.clone());
+        let panel = PanelWindow::new(app, ctx.clone());
         let first_run = FirstRunWindow::new(app, ctx.clone());
 
-        *ctx.launcher.borrow_mut() = Some(launcher);
-        *ctx.clipboard_win.borrow_mut() = Some(clipboard_win);
+        *ctx.panel.borrow_mut() = Some(panel);
         *ctx.first_run.borrow_mut() = Some(first_run);
 
         {
             let ctx_cap = ctx.clone();
             clipboard.on_clip_captured(move |_clip| {
-                let max_clips = ctx_cap.settings.borrow().history_limit.max_clips();
-                if let Some(max_clips) = max_clips
-                    && let Err(err) = ctx_cap.storage.borrow().prune_excess_clips(max_clips, ctx_cap.sync_configured())
-                {
-                    eprintln!("yank: could not apply the history limit: {err}");
-                }
                 ctx_cap.wake_sync();
                 ctx_cap.schedule_next_prune();
-                if let Some(cb) = ctx_cap.clipboard_win.borrow().as_ref() {
-                    cb.refresh();
-                }
-                if let Some(l) = ctx_cap.launcher.borrow().as_ref() {
-                    l.refresh_if_visible();
+                ctx_cap.refresh_clip_history();
+            });
+        }
+
+        {
+            let ctx_files = ctx.clone();
+            clipboard.on_files_copied(move |paths| {
+                for path in &paths {
+                    ctx_files.save_file(path, FileOrigin::Copy, false);
                 }
             });
         }
 
         {
             let s = settings.borrow();
-            let l_pref = s.launcher_shortcut.clone();
-            let c_pref = s.clipboard_shortcut.clone();
+            let panel_pref = s.panel_shortcut.clone();
+            let commands = available_command_shortcuts(&s);
             let autostart = s.start_at_login;
             let show_tray = s.show_tray_icon;
             runtime.spawn(async move {
-                init_portals(l_pref, c_pref, autostart, show_tray, portal_tx).await;
+                init_portals(panel_pref, commands, autostart, show_tray, portal_tx).await;
             });
         }
 
@@ -2160,8 +3136,10 @@ pub fn run_application() -> glib::ExitCode {
         {
             let s = settings.borrow().clone();
             if s.pending_account_creation {
-                *ctx.sync_status.borrow_mut() =
-                    "Account creation did not finish. Try again to continue.".to_string();
+                eprintln!("yank: account creation did not finish; connect again to continue");
+                ctx.sync_notice.set(Some(SyncNotice::SetupUnfinished));
+            } else if s.sync_stopped == TURNING_OFF {
+                ctx.disconnect_sync(|| {});
             } else if matches!(s.sync_mode, SyncMode::SelfHosted)
                 && !s.sync_server_address.is_empty()
                 && !s.sync_account_id_hex.is_empty()
@@ -2179,11 +3157,10 @@ pub fn run_application() -> glib::ExitCode {
                 let dev_id = s.device_id();
                 let dev_name = s.device_name;
                 let pending_setup = s.pending_setup;
-                let start_worker = held_status_text(&s.sync_stopped, &s.sync_successor).is_none();
-                let held_text = held_status_text(&s.sync_stopped, &s.sync_successor);
+                let start_worker = s.sync_stopped != ACCOUNT_GONE;
                 glib::timeout_add_local(Duration::from_millis(80), move || match seed_rx.try_recv() {
                     Ok(Ok(Some(seed))) => {
-                        match SyncSession::from_seed(&norm_addr, seed, dev_id, dev_name.clone()) {
+                        match SyncSession::from_chain(&norm_addr, &seed, dev_id, dev_name.clone()) {
                             Ok(mut session) if session.account_id_hex() == expected_account => {
                                 session.pending_setup = pending_setup;
                                 if start_worker {
@@ -2194,31 +3171,27 @@ pub fn run_application() -> glib::ExitCode {
                                         SyncPersistence::Durable,
                                         false,
                                     );
-                                    if let Some(text) = held_text.clone() {
-                                        *ctx_seed.sync_status.borrow_mut() = text;
-                                    }
                                 }
                             }
                             Ok(_) => {
-                                *ctx_seed.sync_status.borrow_mut() =
-                                    "Reconnect required — stored key does not match account"
-                                        .to_string();
+                                eprintln!("yank: reconnect required, the stored key does not match the account");
+                                ctx_seed.sync_notice.set(Some(SyncNotice::ReconnectRequired));
                             }
                             Err(err) => {
-                                *ctx_seed.sync_status.borrow_mut() =
-                                    format!("Reconnect required ({err})");
+                                eprintln!("yank: reconnect required: {err}");
+                                ctx_seed.sync_notice.set(Some(SyncNotice::ReconnectRequired));
                             }
                         }
                         glib::ControlFlow::Break
                     }
                     Ok(Ok(None)) => {
-                        *ctx_seed.sync_status.borrow_mut() =
-                            "Reconnect required — saved account key not found".to_string();
+                        eprintln!("yank: reconnect required, the saved account key was not found");
+                        ctx_seed.sync_notice.set(Some(SyncNotice::ReconnectRequired));
                         glib::ControlFlow::Break
                     }
                     Ok(Err(err)) => {
-                        *ctx_seed.sync_status.borrow_mut() =
-                            format!("Keyring unavailable — sign in again ({err})");
+                        eprintln!("yank: the keyring is unavailable, sign in again: {err}");
+                        ctx_seed.sync_notice.set(Some(SyncNotice::KeyringUnavailable));
                         glib::ControlFlow::Break
                     }
                     Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
@@ -2235,10 +3208,20 @@ pub fn run_application() -> glib::ExitCode {
                 while let Ok(event) = portal_rx.try_recv() {
                     match event {
                         PortalEvent::ShortcutActivated(id) => {
-                            if id == SHORTCUT_ID_LAUNCHER {
-                                ctx_p.toggle_launcher();
-                            } else if id == SHORTCUT_ID_CLIPBOARD {
-                                ctx_p.toggle_clipboard();
+                            if id == SHORTCUT_ID_PANEL {
+                                ctx_p.panel_key_pressed();
+                            } else if id == SHORTCUT_ID_SAVE {
+                                ctx_p.run_command(CommandId::Save);
+                            } else if let Some(command) = command_for_shortcut(&id) {
+                                if command.acts_on_front_window() {
+                                    ctx_p.note_front_window();
+                                }
+                                ctx_p.run_command(command);
+                            }
+                        }
+                        PortalEvent::ShortcutDeactivated(id) => {
+                            if id == SHORTCUT_ID_PANEL {
+                                ctx_p.panel_key_released();
                             }
                         }
                         PortalEvent::ShortcutsStatus(status) => {
@@ -2251,7 +3234,7 @@ pub fn run_application() -> glib::ExitCode {
                             eprintln!("yank: background portal unavailable: {err}");
                         }
                         PortalEvent::BackgroundStatus(Ok(_)) => {}
-                        PortalEvent::TrayActivate => ctx_p.toggle_clipboard(),
+                        PortalEvent::TrayActivate => ctx_p.toggle_panel(),
                         PortalEvent::TrayTogglePause => {
                             ctx_p.run_command(CommandId::TogglePauseCapture);
                         }
@@ -2271,24 +3254,18 @@ pub fn run_application() -> glib::ExitCode {
                             generation,
                             updated,
                             deleted,
-                            snippets_changed,
+                            library_changed,
                             inbox,
-                            pending_issues,
                             unopenable_inbox,
                         } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
-                            *ctx_s.sync_status.borrow_mut() =
-                                ctx_s.format_synced_status(pending_issues);
-                            if updated > 0 || deleted > 0 || inbox > 0 || snippets_changed {
+                            ctx_s.adopt_synced_retention();
+                            ctx_s.deliver_typed_text();
+                            if updated > 0 || deleted > 0 || inbox > 0 || library_changed {
                                 ctx_s.schedule_next_prune();
-                                if let Some(cb) = ctx_s.clipboard_win.borrow().as_ref() {
-                                    cb.refresh();
-                                }
-                                if let Some(l) = ctx_s.launcher.borrow().as_ref() {
-                                    l.refresh_if_visible();
-                                }
+                                ctx_s.refresh_clip_history();
                             }
                             if inbox > 0 {
                                 ctx_s.toast_active_window(&format!(
@@ -2306,20 +3283,43 @@ pub fn run_application() -> glib::ExitCode {
                                 ctx_s.toast_active_window(&notice);
                             }
                         }
-                        SyncUiMessage::Status { generation, text } => {
+                        SyncUiMessage::Devices {
+                            generation,
+                            recovery_generation,
+                            list,
+                            info,
+                        } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
-                            *ctx_s.sync_status.borrow_mut() = text;
+                            ctx_s.drop_unsaved_recovery_of_other_key(&list, recovery_generation);
+                            *ctx_s.server_devices.borrow_mut() = Some((list, info));
+                        }
+                        SyncUiMessage::KeysChanged { generation, chain } => {
+                            if generation != current_gen || !ctx_s.has_active_sync() {
+                                continue;
+                            }
+                            if let Some(session) = ctx_s.sync_session.borrow_mut().as_mut()
+                                && let Err(err) = session.adopt_chain(&chain)
+                            {
+                                eprintln!("yank: could not take the new account key: {err}");
+                            }
+                            ctx_s.refresh_lan_service();
                         }
                         SyncUiMessage::ShareCreated { generation, link } => {
                             if generation != current_gen {
                                 continue;
                             }
                             if ctx_s.clipboard.copy_text(&link) {
-                                ctx_s.toast_active_window("Share link copied");
+                                let expires = glib::DateTime::now_local()
+                                    .and_then(|now| now.add_days(SHARE_LINK_DAYS as i32))
+                                    .ok()
+                                    .and_then(|date| date.format("%-d %b").ok())
+                                    .map(|text| text.to_string())
+                                    .unwrap_or_default();
+                                ctx_s.toast_active_window(&format!("Link copied · opens once, expires {expires}"));
                             } else {
-                                ctx_s.toast_active_window("Could not copy share link");
+                                ctx_s.toast_active_window("Could not copy the link");
                             }
                         }
                         SyncUiMessage::Error {
@@ -2329,23 +3329,22 @@ pub fn run_application() -> glib::ExitCode {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
-                            *ctx_s.sync_status.borrow_mut() = message.clone();
                             ctx_s.toast_active_window(&message);
                         }
-                        SyncUiMessage::AccountHeld {
-                            generation,
-                            text,
-                            kind,
-                            successor,
-                        } => {
+                        SyncUiMessage::AccountHeld { generation, kind } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
                             ctx_s.update_settings(|s| {
                                 s.sync_stopped = kind;
-                                s.sync_successor = successor;
                             });
-                            *ctx_s.sync_status.borrow_mut() = text;
+                            ctx_s.refresh_lan_service();
+                        }
+                        SyncUiMessage::SignInNeeded { generation } => {
+                            if generation != current_gen || !ctx_s.has_active_sync() {
+                                continue;
+                            }
+                            ctx_s.sync_notice.set(Some(SyncNotice::SignInRequired));
                         }
                         SyncUiMessage::SetupFinished { generation } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
@@ -2359,6 +3358,13 @@ pub fn run_application() -> glib::ExitCode {
             });
         }
 
+        ctx.install_meeting_actions();
+        ctx.quit_when_told_to_stop();
+        ctx.follow_focus_for_typing();
+        crate::provider::set_enabled(ctx.settings.borrow().speech_provider_on);
+        ctx.load_provider_key();
+        ctx.start_meeting_services();
+        ctx.start_digest();
         ctx.finalize_clip_deletions();
         ctx.prune_expired_clips();
         *ctx_startup.borrow_mut() = Some(ctx);
@@ -2371,10 +3377,8 @@ pub fn run_application() -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         };
 
-        if options.contains("launcher") {
-            ctx.toggle_launcher();
-        } else if options.contains("clipboard") {
-            ctx.toggle_clipboard();
+        if options.contains("panel") || options.contains("launcher") || options.contains("clipboard") {
+            ctx.toggle_panel();
         } else if options.contains("preferences") {
             ctx.open_preferences(None);
         } else if options.contains("first-run") {
@@ -2383,7 +3387,7 @@ pub fn run_application() -> glib::ExitCode {
         } else if !ctx.settings.borrow().first_run_completed {
             ctx.show_first_run();
         } else {
-            ctx.show_launcher();
+            ctx.show_panel();
         }
 
         glib::ExitCode::SUCCESS

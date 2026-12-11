@@ -5,14 +5,14 @@ import Foundation
 
 extension ServerSyncController {
     convenience init(store: ClipboardStore, settings: SettingsManager, launcher: any LauncherLibrarySyncStore,
-                     memory: any HistoryMemorySyncStore,
+                     memory: any HistoryMemorySyncStore, saved: any SavedSyncStore, notices: any NoticeSyncStore,
                      directory: URL, vault: any SyncSeedVault, deviceKeys: any SyncDeviceKeyStore,
                      grants: any SyncGrantStore, requestHeaders: KeychainSyncRequestHeaderStore) {
         self.init(store: store, settings: SettingsSyncBridge(settings: settings, store: store),
                   directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
                   requestHeaders: requestHeaders, deviceDescription: "Mac", deviceProfile: { () throws(SyncError) -> SyncDeviceProfile in
-            let name = Host.current().localizedName
-            return try SyncDeviceProfile(name: name.flatMap { $0.isEmpty ? nil : $0 } ?? "This Mac", platform: .macOS)
-        }, makeLauncher: { _ in launcher }, makeMemory: { _ in memory })
+            try SyncDeviceProfile(name: ThisMac.name, platform: .macOS)
+        }, makeLauncher: { _ in launcher }, makeMemory: { _ in memory },
+                  makeSaved: { _ in saved }, makeNotices: { _ in notices })
     }
 }

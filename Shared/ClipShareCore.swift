@@ -9,43 +9,6 @@ enum ClipSharePost: Sendable {
     case failed(String)
 }
 
-enum ClipShareChoice: String, CaseIterable, Identifiable {
-    case oneView, day, week
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .oneView: "Share once · 7 days"
-        case .day: "Share for 1 day"
-        case .week: "Share for 7 days"
-        }
-    }
-
-    var linkLimits: String {
-        switch self {
-        case .oneView: "Opens once · expires in 7 days"
-        case .day: "Multiple views · expires in 1 day"
-        case .week: "Multiple views · expires in 7 days"
-        }
-    }
-
-    var oneView: Bool { self == .oneView }
-
-    func expires(at now: Date) -> UInt64? {
-        let seconds = now.timeIntervalSince1970
-        guard seconds >= 0, let base = UInt64(exactly: seconds.rounded(.down)) else { return nil }
-        let lifetime: UInt64 = switch self {
-        case .oneView: 7 * 24 * 60 * 60
-        case .day: 24 * 60 * 60
-        case .week: 7 * 24 * 60 * 60
-        }
-        let (sum, overflow) = base.addingReportingOverflow(lifetime)
-        guard !overflow else { return nil }
-        return sum
-    }
-}
-
 enum ClipSharePayload: Sendable {
     case text(String)
     case imagePNG(Data)
@@ -73,8 +36,18 @@ enum ClipSharePayload: Sendable {
     }
 }
 
+/// A share link opens once and expires in 7 days, on every platform.
 enum ClipShareLink {
-    static let missingWebClientMessage = "Set a web client address in Sync settings before sharing links."
+    private static let lifetime: UInt64 = 7 * 24 * 60 * 60
+
+    static func expires(at now: Date) -> UInt64? {
+        let seconds = now.timeIntervalSince1970
+        guard seconds >= 0, let base = UInt64(exactly: seconds.rounded(.down)) else { return nil }
+        let (sum, overflow) = base.addingReportingOverflow(lifetime)
+        guard !overflow else { return nil }
+        return sum
+    }
+
     static let separateHostMessage = "Web client address must use a separate hostname outside your sync server’s domain."
 
     private static let unreserved = CharacterSet(
@@ -130,7 +103,6 @@ enum ClipShareSealer {
 
     static func createLink(
         payload: ClipSharePayload,
-        choice: ClipShareChoice,
         account: ServerSyncController,
         shouldContinue: @MainActor () -> Bool = { true }
     ) async -> Result<CreatedShareLink, ShareLinkFailure> {
@@ -138,10 +110,7 @@ enum ClipShareSealer {
             return .failure(.init(message: lockedFailureMessage))
         }
         guard let clientOrigin = account.webClientOriginForLinks else {
-            let reason = account.webClientAddress.isEmpty
-                ? ClipShareLink.missingWebClientMessage
-                : ClipShareLink.separateHostMessage
-            return .failure(.init(message: reason))
+            return .failure(.init(message: ClipShareLink.separateHostMessage))
         }
         let json: Data
         do {
@@ -149,7 +118,7 @@ enum ClipShareSealer {
         } catch {
             return .failure(.init(message: genericFailureMessage))
         }
-        guard let expiresAt = choice.expires(at: Date()) else {
+        guard let expiresAt = ClipShareLink.expires(at: Date()) else {
             return .failure(.init(message: genericFailureMessage))
         }
         let sync = YankSync(primitives: AppleSyncPrimitives())
@@ -170,7 +139,7 @@ enum ClipShareSealer {
             guard shouldContinue() else {
                 return .failure(.init(message: lockedFailureMessage))
             }
-            switch await account.postShare(id: id, ciphertext: ciphertext, expiresAt: expiresAt, oneView: choice.oneView) {
+            switch await account.postShare(id: id, ciphertext: ciphertext, expiresAt: expiresAt, oneView: true) {
             case .created(let created):
                 guard created == id else { return .failure(.init(message: genericFailureMessage)) }
                 guard shouldContinue() else {

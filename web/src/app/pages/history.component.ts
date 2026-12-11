@@ -18,26 +18,47 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
-import { handleRadioGroupKeydown } from '../components/radio-group';
+import { DigestCardComponent } from '../components/digest-card.component';
+import { IconComponent, IconName } from '../components/icon.component';
+import { TabsComponent } from '../components/tabs.component';
 import { TopbarComponent } from '../components/topbar.component';
 import { detectPasskeySupport } from '../crypto/passkey';
 import {
   ClipEntry,
-  ShareExpiryChoice,
   formatByteSize,
   formatCompactAge,
+  formatShortDate,
 } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
-import { ClipStoreService, LoadedImageFile } from '../services/clip-store.service';
+import { ClipStoreService, LoadedImageFile, SavedFormError } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { ApiError } from '../services/sync-api.service';
+import { writeFailureMessage } from '../services/sync-http';
 
-const inboxIdPrefixChars = 8;
-const shareChoices: readonly ShareExpiryChoice[] = ['one-view', '1-day', '7-days'];
+const SHARE_TOAST_MS = 4000;
+const SHARE_COPY_FAILED = 'Could not copy the link';
+const NARROW_VIEWPORT_PX = 768;
+const MS_PER_DAY = 86_400_000;
 
 interface FileErrorState {
   readonly message: string;
   readonly retryable: boolean;
+}
+
+function dayLabel(timestamp: number, daysAgo: number): string {
+  if (daysAgo === 0) {
+    return 'Today';
+  }
+  if (daysAgo === 1) {
+    return 'Yesterday';
+  }
+  return new Date(timestamp).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+interface ClipGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly clips: readonly ClipEntry[];
 }
 
 interface SavedClipNotice {
@@ -48,65 +69,61 @@ interface SavedClipNotice {
 @Component({
   selector: 'yank-history',
   standalone: true,
-  imports: [ModalDialogDirective, TopbarComponent],
+  imports: [DigestCardComponent, IconComponent, ModalDialogDirective, TabsComponent, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
       <yank-topbar
-        [mobileBackLabel]="mobilePreviewOpen() ? 'History' : null"
-        (mobileBack)="closeMobilePreview()" />
+        [mobileBackLabel]="mobilePreviewOpen() ? 'Recent' : null"
+        (mobileBack)="closeMobilePreview()">
+        <div slot-search class="topbar-search" [class.is-hidden]="mobilePreviewOpen()">
+          <yank-icon name="search" />
+          <input
+            #searchInput
+            id="search-clips-input"
+            type="search"
+            placeholder="Search"
+            aria-label="Search clips"
+            [value]="query()"
+            (input)="onSearchInput($event)" />
+        </div>
+        <yank-tabs slot-tabs class="tabs-top" />
+      </yank-topbar>
+      @if (!mobilePreviewOpen()) {
+        <yank-tabs class="tabs-row" />
+      }
 
       @if (auth.suggestPasskey() && passkeySupported()) {
         <div class="inline-banner" role="region" aria-label="Passkey setup">
-          <span class="inline-banner-text">Add a passkey so this browser can sign in without a pairing code.</span>
+          <span class="inline-banner-text">Add a passkey to sign in on this browser without your phone.</span>
           <div class="inline-banner-actions">
-            <button type="button" class="btn primary compact" (click)="startAddPasskey()">Add passkey</button>
-            <button type="button" class="btn compact" (click)="dismissPasskeyPrompt()">Not now</button>
+            <button type="button" class="btn primary" (click)="startAddPasskey()">Add passkey</button>
+            <button type="button" class="btn" (click)="dismissPasskeyPrompt()">Not now</button>
           </div>
         </div>
       }
 
-      <h1 class="sr-only">History</h1>
+      <h1 class="sr-only">Recent</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
-        <aside class="list-pane" aria-label="Clipboard history">
-          <div class="search-wrap">
-            <div class="search-box">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="7" cy="7" r="4" />
-                <path d="m10 10 3.5 3.5" />
-              </svg>
-              <input
-                #searchInput
-                id="search-clips-input"
-                type="search"
-                placeholder="Search clips"
-                aria-label="Search clips"
-                [value]="query()"
-                (input)="onSearchInput($event)" />
-              @if (!query()) {
-                <span class="kbd">/</span>
-              }
-            </div>
-            <button type="button" class="btn" [class.primary]="store.initialSyncDone() && store.liveClips().length === 0" (click)="openNewClipModal()">New clip</button>
-          </div>
-
+        <aside class="list-pane" aria-label="Clips">
+          <yank-digest-card />
           @if (store.syncStatus() === 'error' && (store.liveClips().length > 0 || store.initialSyncDone())) {
             <div class="sync-banner" role="status">
               <span class="sync-banner-text">{{ reconnectingLabel() }}</span>
-              <button type="button" class="btn compact" (click)="store.retrySync()">Retry</button>
+              <button type="button" class="btn" (click)="store.retrySync()">Retry</button>
             </div>
           }
 
           @if (savedClipNotice(); as notice) {
             <div class="sync-banner" role="status">
               <span class="sync-banner-text">
-                {{ notice.hiddenBySearch ? 'Clip saved. Hidden by your current search.' : 'Clip saved.' }}
+                {{ notice.hiddenBySearch ? 'Clip added. Hidden by your current search.' : 'Clip added.' }}
               </span>
               <div class="inline-banner-actions">
                 @if (notice.hiddenBySearch) {
-                  <button type="button" class="btn compact" (click)="revealSavedClip(notice.id)">Show clip</button>
+                  <button type="button" class="btn" (click)="revealSavedClip(notice.id)">Show clip</button>
                 }
-                <button type="button" class="link-btn" aria-label="Dismiss saved clip notice" (click)="dismissSavedClipNotice()">Dismiss</button>
+                <button type="button" class="link-btn" aria-label="Dismiss notice" (click)="dismissSavedClipNotice()">Dismiss</button>
               </div>
             </div>
           }
@@ -118,27 +135,9 @@ interface SavedClipNotice {
             </div>
           }
 
-          @if (store.unreadableInbox().length > 0 || store.inboxWaitingOnAnotherDevice()) {
+          @if (store.inboxWaitingOnAnotherDevice()) {
             <div class="inbox-failures" role="status">
-              @if (store.inboxWaitingOnAnotherDevice()) {
-                <p class="inbox-waiting-note">Another device can import some inbox items. Yank left them waiting.</p>
-              }
-              @for (item of store.unreadableInbox(); track item.id) {
-                <div class="inbox-failure-row">
-                  <span class="inbox-failure-label">{{ unreadableInboxLabel(item.id) }}</span>
-                  <button
-                    type="button"
-                    class="btn danger"
-                    [attr.aria-label]="'Discard ' + unreadableInboxLabel(item.id)"
-                    [disabled]="discardingInboxId() === item.id"
-                    (click)="discardInboxItem(item.id)">
-                    {{ discardingInboxId() === item.id ? 'Discarding…' : 'Discard' }}
-                  </button>
-                </div>
-              }
-              @if (inboxDiscardError()) {
-                <p class="error-text" role="alert">{{ inboxDiscardError() }}</p>
-              }
+              <p class="inbox-waiting-note">Another device can import some inbox items. Yank left them waiting.</p>
             </div>
           }
 
@@ -156,129 +155,60 @@ interface SavedClipNotice {
             } @else if (isInitialError()) {
               <div class="list-state list-state-column" role="alert">
                 <p class="error-text">Could not load clips from the sync server.</p>
-                <button type="button" class="btn compact" (click)="store.retrySync()">Retry</button>
+                <button type="button" class="btn" (click)="store.retrySync()">Retry</button>
               </div>
             } @else {
-              @if (pinnedClips().length > 0) {
-                <p class="section-label">Pinned</p>
-                @for (clip of pinnedClips(); track clip.id) {
-                  <button
-                    type="button"
-                    class="clip-row"
-                    role="option"
-                    [attr.data-clip-id]="clip.id"
-                    [attr.tabindex]="selectedClip()?.id === clip.id ? 0 : -1"
-                    [class.selected]="selectedClip()?.id === clip.id"
-                    [attr.aria-selected]="selectedClip()?.id === clip.id"
-                    (click)="selectClip(clip, true)">
-                    @if (clip.displayKind === 'image') {
-                      <span class="clip-thumb" aria-hidden="true">
-                        @if (imageFor(clip.id); as thumb) {
-                          <img [src]="thumb.blobUrl" alt="" />
-                        } @else {
-                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="2" y="3" width="12" height="10" rx="1.5" />
-                            <circle cx="6" cy="6.5" r="1" />
-                            <path d="m3.5 11.5 3-3 2 2 2-2 2 3" />
+              @for (group of groups(); track group.key) {
+                <p class="section-label">{{ group.label }}</p>
+                @for (clip of group.clips; track clip.id) {
+                  <div class="clip-line" role="presentation" [class.selected]="selectedClip()?.id === clip.id">
+                    <button
+                      type="button"
+                      class="clip-row"
+                      role="option"
+                      [attr.data-clip-id]="clip.id"
+                      [attr.tabindex]="selectedClip()?.id === clip.id ? 0 : -1"
+                      [attr.aria-selected]="selectedClip()?.id === clip.id"
+                      (click)="activateRow(clip)">
+                      @if (clip.displayKind === 'image') {
+                        <span class="clip-thumb" aria-hidden="true">
+                          @if (imageFor(clip.id); as thumb) {
+                            <img [src]="thumb.blobUrl" alt="" />
+                          } @else {
+                            <yank-icon name="image" />
+                          }
+                        </span>
+                      } @else if (clip.displayKind === 'color' && clip.swatchColor) {
+                        <span class="clip-glyph" aria-hidden="true">
+                          <svg class="clip-swatch" width="14" height="14" viewBox="0 0 14 14">
+                            <rect width="14" height="14" [attr.fill]="clip.swatchColor" />
                           </svg>
-                        }
-                      </span>
-                    } @else if (clip.displayKind === 'color' && clip.swatchColor) {
-                      <svg class="clip-swatch" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-                        <rect width="22" height="22" [attr.fill]="clip.swatchColor" />
-                      </svg>
-                    } @else if (clip.displayKind === 'link') {
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                          <circle cx="8" cy="8" r="5.5" />
-                          <ellipse cx="8" cy="8" rx="2.5" ry="5.5" />
-                          <path d="M2.5 8h11" />
-                        </svg>
-                      </span>
-                    } @else if (clip.displayKind === 'code') {
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="m4 5.5 3 2.5-3 2.5M8.5 11H12" />
-                        </svg>
-                      </span>
-                    }
-                    <span class="clip-body">
+                        </span>
+                      } @else {
+                        <span class="clip-glyph" aria-hidden="true">
+                          <yank-icon [name]="glyphFor(clip)" />
+                        </span>
+                      }
                       <span class="clip-title" [class.mono]="clip.displayKind === 'color' || clip.displayKind === 'code'">{{ clip.title }}</span>
-                      <span class="clip-sub">{{ rowMeta(clip) }}</span>
-                    </span>
-                    <span class="clip-meta">{{ rowMeta(clip) }}</span>
-                    <svg class="clip-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="m6 4 4 4-4 4" />
-                    </svg>
-                  </button>
-                }
-                @if (recentClips().length > 0) {
-                  <div class="group-sep" aria-hidden="true"></div>
-                }
-              }
-
-              @if (recentClips().length > 0) {
-                <p class="section-label">Recent</p>
-                @for (clip of recentClips(); track clip.id) {
-                  <button
-                    type="button"
-                    class="clip-row"
-                    role="option"
-                    [attr.data-clip-id]="clip.id"
-                    [attr.tabindex]="selectedClip()?.id === clip.id ? 0 : -1"
-                    [class.selected]="selectedClip()?.id === clip.id"
-                    [attr.aria-selected]="selectedClip()?.id === clip.id"
-                    (click)="selectClip(clip, true)">
-                    @if (clip.displayKind === 'image') {
-                      <span class="clip-thumb" aria-hidden="true">
-                        @if (imageFor(clip.id); as thumb) {
-                          <img [src]="thumb.blobUrl" alt="" />
-                        } @else {
-                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="2" y="3" width="12" height="10" rx="1.5" />
-                            <circle cx="6" cy="6.5" r="1" />
-                            <path d="m3.5 11.5 3-3 2 2 2-2 2 3" />
-                          </svg>
-                        }
-                      </span>
-                    } @else if (clip.displayKind === 'color' && clip.swatchColor) {
-                      <svg class="clip-swatch" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-                        <rect width="22" height="22" [attr.fill]="clip.swatchColor" />
-                      </svg>
-                    } @else if (clip.displayKind === 'link') {
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                          <circle cx="8" cy="8" r="5.5" />
-                          <ellipse cx="8" cy="8" rx="2.5" ry="5.5" />
-                          <path d="M2.5 8h11" />
-                        </svg>
-                      </span>
-                    } @else if (clip.displayKind === 'code') {
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="m4 5.5 3 2.5-3 2.5M8.5 11H12" />
-                        </svg>
-                      </span>
-                    }
-                    <span class="clip-body">
-                      <span class="clip-title" [class.mono]="clip.displayKind === 'color' || clip.displayKind === 'code'">{{ clip.title }}</span>
-                      <span class="clip-sub">{{ rowMeta(clip) }}</span>
-                    </span>
-                    <span class="clip-meta">{{ rowMeta(clip) }}</span>
-                    <svg class="clip-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="m6 4 4 4-4 4" />
-                    </svg>
-                  </button>
+                      <span class="clip-meta">{{ rowMeta(clip) }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="clip-more"
+                      [attr.aria-label]="'More for ' + clip.title"
+                      (click)="openRowActions(clip)">
+                      <yank-icon name="more" />
+                    </button>
+                  </div>
                 }
               }
 
               @if (filteredClips().length === 0) {
                 <div class="empty-row">
                   @if (query().trim()) {
-                    <p class="empty-list-title">No clips matching “{{ query().trim() }}”</p>
+                    <p class="empty-list-title">No clips match “{{ query().trim() }}”.</p>
                   } @else {
-                    <p class="empty-list-title">No clips yet</p>
-                    <p class="empty-note">Copy on a connected device or choose New clip.</p>
+                    <p class="empty-list-title">Copy something. It shows up here.</p>
                   }
                 </div>
               }
@@ -289,16 +219,18 @@ interface SavedClipNotice {
         <main class="preview-pane" aria-label="Selected clip">
           @if (selectedClip(); as clip) {
             <div class="preview-head">
-              <div class="preview-title-block">
-                <h2 #previewHeading tabindex="-1">{{ clip.title }}</h2>
-                <p class="preview-source">{{ previewSubtitle(clip) }}</p>
-              </div>
+              <p class="preview-source">{{ previewSubtitle(clip) }}</p>
+              <h2 #previewHeading tabindex="-1">{{ clip.title }}</h2>
               <div class="actions">
-                <button type="button" class="btn primary" (click)="copySelected()">
+                <button type="button" class="btn hl" (click)="copySelected()">
+                  <yank-icon name="copy" />
                   {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
                 </button>
-                <button type="button" class="btn" (click)="openShareModal()">Share link</button>
-                <button type="button" class="btn danger" (click)="deleteSelected()">Delete</button>
+                <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id) || savingClip()" (click)="saveSelected()">
+                  {{ savedClipIds().has(clip.id) ? 'Saved' : savingClip() ? 'Saving…' : 'Save' }}
+                </button>
+                <button type="button" class="btn" [disabled]="shareBusy()" (click)="shareSelected()">Share link</button>
+                <button type="button" class="btn ghost" (click)="deleteSelected()">Delete</button>
               </div>
             </div>
 
@@ -315,7 +247,7 @@ interface SavedClipNotice {
                     <div class="file-error-box">
                       <p class="error-text" role="alert">{{ err.message }}</p>
                       @if (err.retryable) {
-                        <button type="button" class="btn compact" (click)="retryLoadFile(clip)">Retry</button>
+                        <button type="button" class="btn" (click)="retryLoadFile(clip)">Retry</button>
                       }
                     </div>
                   } @else if (isLoadingImage(clip)) {
@@ -353,7 +285,7 @@ interface SavedClipNotice {
                     <div class="file-error-box">
                       <p class="error-text" role="alert">{{ err.message }}</p>
                       @if (err.retryable) {
-                        <button type="button" class="btn compact" (click)="retryLoadFile(clip)">Retry</button>
+                        <button type="button" class="btn" (click)="retryLoadFile(clip)">Retry</button>
                       }
                     </div>
                   } @else if (isLoadingText(clip)) {
@@ -385,28 +317,40 @@ interface SavedClipNotice {
             }
 
             <div class="mobile-actions">
-              <button type="button" class="btn primary" (click)="copySelected()">
+              <button type="button" class="btn hl" (click)="copySelected()">
                 {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
               </button>
-              <button type="button" class="btn" (click)="openShareModal()">Share link</button>
-              <button type="button" class="btn danger" (click)="deleteSelected()">Delete</button>
+              <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id) || savingClip()" (click)="saveSelected()">
+                {{ savedClipIds().has(clip.id) ? 'Saved' : savingClip() ? 'Saving…' : 'Save' }}
+              </button>
+              <button type="button" class="btn" [disabled]="shareBusy()" (click)="shareSelected()">Share link</button>
+              <button type="button" class="btn ghost" (click)="deleteSelected()">Delete</button>
             </div>
           }
         </main>
       </div>
 
+      @if (copiedClipId()) {
+        <div class="toast" aria-hidden="true">
+          <yank-icon name="check" />
+          Copied
+        </div>
+      }
+
+      @if (shareToast(); as note) {
+        <div class="hud-note" role="status">{{ note }}</div>
+      }
+
       @if (shareModalOpen()) {
         <dialog
           class="scrim"
-          [yankDialog]="createdShareUrl() ? 'share-result-title' : 'share-dialog-title'"
-          (click)="!shareBusy() && closeShareModal()"
-          (cancel)="onDialogCancel($event, shareBusy(), 'share')">
+          yankDialog="share-result-title"
+          (click)="closeShareModal()"
+          (cancel)="onDialogCancel($event, false, 'share')">
           <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="share-result-title">Share link</h2>
             @if (createdShareUrl(); as shareUrl) {
-              <h2 id="share-result-title">Share link created</h2>
-              <p class="sheet-note">
-                {{ shareLimitSummary(createdShareChoice()) }}{{ shareCopied() ? ' · Copied to clipboard.' : (shareCopyError() ? '' : ' · Ready to share.') }}
-              </p>
+              <p class="sheet-note">{{ shareExpiryNote() }} Copy it from here.</p>
               <div class="copy-field">
                 <span class="copy-label">Link</span>
                 <div class="copy-row">
@@ -419,63 +363,12 @@ interface SavedClipNotice {
               @if (shareCopyError(); as copyErr) {
                 <p class="error-text sheet-error" role="alert">{{ copyErr }}</p>
               }
-              <div class="sheet-actions">
-                <button type="button" class="btn" (click)="closeShareModal()">Done</button>
-              </div>
-            } @else {
-              <h2 id="share-dialog-title">Share link</h2>
-              @if (shareTargetClip(); as target) {
-                <p class="sheet-note sheet-target-name">{{ target.title }}</p>
-              }
-              <div class="field-group">
-                <span class="field-label" id="share-expiry-label">Availability</span>
-                <div
-                  class="segmented three"
-                  role="radiogroup"
-                  aria-labelledby="share-expiry-label"
-                  (keydown)="onShareChoiceKeydown($event)">
-                  <button
-                    type="button"
-                    role="radio"
-                    [attr.aria-checked]="shareChoice() === 'one-view'"
-                    [attr.tabindex]="shareChoice() === 'one-view' ? 0 : -1"
-                    [disabled]="shareBusy()"
-                    (click)="shareChoice.set('one-view')">
-                    One view
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    [attr.aria-checked]="shareChoice() === '1-day'"
-                    [attr.tabindex]="shareChoice() === '1-day' ? 0 : -1"
-                    [disabled]="shareBusy()"
-                    (click)="shareChoice.set('1-day')">
-                    1 day
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    [attr.aria-checked]="shareChoice() === '7-days'"
-                    [attr.tabindex]="shareChoice() === '7-days' ? 0 : -1"
-                    [disabled]="shareBusy()"
-                    (click)="shareChoice.set('7-days')">
-                    7 days
-                  </button>
-                </div>
-                <p class="helper-text">{{ shareLimitSummary(shareChoice()) }}</p>
-              </div>
-              @if (shareTargetMissing()) {
-                <p class="error-text sheet-error" role="alert">This clip was deleted and can no longer be shared.</p>
-              } @else if (shareError()) {
-                <p class="error-text sheet-error" role="alert">{{ shareError() }}</p>
-              }
-              <div class="sheet-actions">
-                <button type="button" class="btn" [disabled]="shareBusy()" (click)="closeShareModal()">Cancel</button>
-                <button type="button" class="btn primary" [disabled]="shareBusy() || shareTargetMissing()" (click)="confirmShare()">
-                  {{ shareBusy() ? 'Creating…' : 'Create link' }}
-                </button>
-              </div>
+            } @else if (shareError(); as shareErr) {
+              <p class="error-text sheet-error" role="alert">{{ shareErr }}</p>
             }
+            <div class="sheet-actions">
+              <button type="button" class="btn" autofocus (click)="closeShareModal()">Done</button>
+            </div>
           </section>
         </dialog>
       }
@@ -533,22 +426,22 @@ export class HistoryComponent implements OnInit, OnDestroy {
   readonly mobilePreviewOpen = signal(false);
   readonly copiedClipId = signal<string | null>(null);
   readonly copyError = signal<string | null>(null);
+  readonly savedClipIds = signal<ReadonlySet<string>>(new Set());
   readonly fileError = signal<FileErrorState | null>(null);
-  readonly discardingInboxId = signal<string | null>(null);
-  readonly inboxDiscardError = signal<string | null>(null);
   readonly passkeySupported = signal(false);
   readonly savedClipNotice = signal<SavedClipNotice | null>(null);
   readonly announcement = signal('');
 
   readonly shareModalOpen = signal(false);
-  readonly shareTargetClip = signal<ClipEntry | null>(null);
-  readonly shareChoice = signal<ShareExpiryChoice>('one-view');
-  readonly createdShareChoice = signal<ShareExpiryChoice>('one-view');
+  readonly shareExpiresAt = signal(0);
+  readonly shareToast = signal<string | null>(null);
   readonly shareBusy = signal(false);
   readonly shareError = signal<string | null>(null);
   readonly createdShareUrl = signal<string | null>(null);
   readonly shareCopied = signal(false);
   readonly shareCopyError = signal<string | null>(null);
+
+  readonly savingClip = signal(false);
 
   readonly newClipModalOpen = signal(false);
   readonly newClipText = signal('');
@@ -558,6 +451,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
   private pushedMobileHistory = false;
   private mobileOriginClipId: string | null = null;
   private savedNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private shareToastTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly isInitialLoading = computed(
     () => !this.store.initialSyncDone() && this.store.syncStatus() !== 'error' && this.store.liveClips().length === 0
@@ -603,6 +497,29 @@ export class HistoryComponent implements OnInit, OnDestroy {
   readonly recentClips = computed(() => this.filteredClips().filter((clip) => !clip.isPinned));
   readonly orderedClips = computed<readonly ClipEntry[]>(() => [...this.pinnedClips(), ...this.recentClips()]);
 
+  readonly groups = computed<readonly ClipGroup[]>(() => {
+    const result: ClipGroup[] = [];
+    const pinned = this.pinnedClips();
+    if (pinned.length > 0) {
+      result.push({ key: 'pinned', label: 'Pinned', clips: pinned });
+    }
+    const startOfToday = new Date().setHours(0, 0, 0, 0);
+    const byDay = new Map<number, ClipEntry[]>();
+    for (const clip of this.recentClips()) {
+      const daysAgo = Math.max(0, Math.ceil((startOfToday - clip.timestamp) / MS_PER_DAY));
+      const bucket = byDay.get(daysAgo);
+      if (bucket) {
+        bucket.push(clip);
+      } else {
+        byDay.set(daysAgo, [clip]);
+      }
+    }
+    for (const [daysAgo, clips] of byDay) {
+      result.push({ key: `day-${daysAgo}`, label: dayLabel(clips[0].timestamp, daysAgo), clips });
+    }
+    return result;
+  });
+
   readonly selectedClip = computed<ClipEntry | null>(() => {
     const list = this.orderedClips();
     if (list.length === 0) {
@@ -618,13 +535,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
     return list[0];
   });
 
-  readonly shareTargetMissing = computed(() => {
-    const target = this.shareTargetClip();
-    if (!target || this.createdShareUrl() !== null) {
-      return false;
-    }
-    return !this.store.liveClips().some((clip) => clip.id === target.id);
-  });
+  readonly shareExpiryNote = computed(() => `Opens once, expires ${formatShortDate(this.shareExpiresAt())}.`);
 
   readonly selectedImage = computed<LoadedImageFile | null>(() => {
     const clip = this.selectedClip();
@@ -679,6 +590,10 @@ export class HistoryComponent implements OnInit, OnDestroy {
       clearTimeout(this.savedNoticeTimer);
       this.savedNoticeTimer = null;
     }
+    if (this.shareToastTimer !== null) {
+      clearTimeout(this.shareToastTimer);
+      this.shareToastTimer = null;
+    }
   }
 
   @HostListener('window:popstate')
@@ -709,10 +624,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
       return;
     }
 
-    if (event.key === 'n' && !inEditable && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      event.preventDefault();
-      this.openNewClipModal();
-    }
   }
 
   onListKeydown(event: KeyboardEvent): void {
@@ -763,7 +674,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
 
   selectClip(clip: ClipEntry, openMobile: boolean): void {
     this.selectedClipId.set(clip.id);
-    if (openMobile && window.innerWidth < 768) {
+    if (openMobile && window.innerWidth < NARROW_VIEWPORT_PX) {
       this.mobileOriginClipId = clip.id;
       if (!this.mobilePreviewOpen()) {
         window.history.pushState({ yankMobilePreview: true }, '');
@@ -847,13 +758,33 @@ export class HistoryComponent implements OnInit, OnDestroy {
 
   rowMeta(clip: ClipEntry): string {
     const age = formatCompactAge(clip.timestamp);
-    return clip.sourceApp ? `${clip.sourceApp} · ${age}` : age;
+    return clip.deviceName ? `${clip.deviceName} · ${age}` : age;
   }
 
   previewSubtitle(clip: ClipEntry): string {
-    const age = formatCompactAge(clip.timestamp);
-    const when = age === 'now' ? 'just now' : `${age} ago`;
-    return `Copied ${when}`;
+    return `From ${clip.deviceName ?? 'another device'} · ${formatCompactAge(clip.timestamp)}`;
+  }
+
+  glyphFor(clip: ClipEntry): IconName {
+    switch (clip.displayKind) {
+      case 'link':
+        return 'link';
+      case 'code':
+        return 'code';
+      default:
+        return 'text';
+    }
+  }
+
+  activateRow(clip: ClipEntry): void {
+    this.selectClip(clip, false);
+    if (window.innerWidth < NARROW_VIEWPORT_PX) {
+      void this.copySelected();
+    }
+  }
+
+  openRowActions(clip: ClipEntry): void {
+    this.selectClip(clip, true);
   }
 
   kindLabel(clip: ClipEntry): string {
@@ -900,32 +831,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
     return null;
   }
 
-  unreadableInboxLabel(id: string): string {
-    if (this.store.unreadableInbox().length < 2) {
-      return 'Could not save inbox item';
-    }
-    return `Could not save inbox item ${id.slice(0, inboxIdPrefixChars)}`;
-  }
-
-  shareLimitSummary(choice: ShareExpiryChoice): string {
-    if (choice === 'one-view') {
-      return 'Opens once · expires in 7 days';
-    }
-    if (choice === '1-day') {
-      return 'Multiple views · expires in 1 day';
-    }
-    return 'Multiple views · expires in 7 days';
-  }
-
-  onShareChoiceKeydown(event: KeyboardEvent): void {
-    if (this.shareBusy()) {
-      return;
-    }
-    handleRadioGroupKeydown(event, shareChoices, this.shareChoice(), (next) => {
-      this.shareChoice.set(next);
-    });
-  }
-
   onDialogCancel(event: Event, busy: boolean, which: 'share' | 'new-clip'): void {
     event.preventDefault();
     if (busy) {
@@ -944,24 +849,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
       return null;
     }
     return `${session.serverOrigin}:${session.keys.accountHeader}`;
-  }
-
-  async discardInboxItem(id: string): Promise<void> {
-    if (this.discardingInboxId() === id) {
-      return;
-    }
-    this.discardingInboxId.set(id);
-    this.inboxDiscardError.set(null);
-    try {
-      await this.store.discardUnreadableInboxItem(id);
-    } catch (err) {
-      console.warn('Could not discard an inbox item.', err);
-      this.inboxDiscardError.set(err instanceof Error ? err.message : 'Could not discard the inbox item.');
-    } finally {
-      if (this.discardingInboxId() === id) {
-        this.discardingInboxId.set(null);
-      }
-    }
   }
 
   async copySelected(): Promise<void> {
@@ -1010,6 +897,29 @@ export class HistoryComponent implements OnInit, OnDestroy {
     }
   }
 
+  async saveSelected(): Promise<void> {
+    const clip = this.selectedClip();
+    if (!clip || this.savingClip()) {
+      return;
+    }
+    this.copyError.set(null);
+    this.savingClip.set(true);
+    try {
+      await this.store.saveClip(clip);
+      this.savedClipIds.update((ids) => new Set(ids).add(clip.id));
+      this.announcement.set('Saved');
+    } catch (err) {
+      if (err instanceof SavedFormError) {
+        this.copyError.set(err.message);
+      } else {
+        console.warn('Could not save the clip.', err);
+        this.copyError.set(writeFailureMessage(err, 'Could not save this clip. Try again.'));
+      }
+    } finally {
+      this.savingClip.set(false);
+    }
+  }
+
   deleteSelected(): void {
     const clip = this.selectedClip();
     if (!clip) {
@@ -1021,58 +931,54 @@ export class HistoryComponent implements OnInit, OnDestroy {
     }
   }
 
-  openShareModal(): void {
+  /** One tap: makes the link, copies it and says when it expires. The dialog opens only when the link could not be copied or made. */
+  async shareSelected(): Promise<void> {
     const clip = this.selectedClip();
-    if (!clip) {
+    if (!clip || this.shareBusy()) {
       return;
     }
-    this.shareTargetClip.set(clip);
-    this.shareChoice.set('one-view');
-    this.createdShareChoice.set('one-view');
-    this.shareError.set(null);
-    this.createdShareUrl.set(null);
-    this.shareCopied.set(false);
-    this.shareCopyError.set(null);
-    this.shareModalOpen.set(true);
-  }
-
-  closeShareModal(): void {
-    if (this.shareBusy()) {
-      return;
-    }
-    this.shareModalOpen.set(false);
-    this.shareTargetClip.set(null);
-    this.createdShareUrl.set(null);
-    this.shareError.set(null);
-    this.shareCopyError.set(null);
-  }
-
-  async confirmShare(): Promise<void> {
-    const clip = this.shareTargetClip();
-    if (!clip || this.shareBusy() || this.shareTargetMissing()) {
-      return;
-    }
-    const choice = this.shareChoice();
     this.shareBusy.set(true);
     this.shareError.set(null);
     this.shareCopyError.set(null);
+    this.shareCopied.set(false);
+    this.createdShareUrl.set(null);
     try {
-      const url = await this.store.createShareLink(clip, choice);
-      this.createdShareChoice.set(choice);
-      this.createdShareUrl.set(url);
-      const copied = await this.clipboard.copyText(url);
+      const link = await this.store.createShareLink(clip);
+      const copied = await this.clipboard.copyText(link.url);
       if (copied.ok) {
-        this.shareCopied.set(true);
-        this.announcement.set('Share link copied');
+        this.showShareToast(`Link copied · opens once, expires ${formatShortDate(link.expiresAt)}`);
       } else {
-        this.shareCopied.set(false);
-        this.shareCopyError.set(copied.message);
+        this.shareExpiresAt.set(link.expiresAt);
+        this.createdShareUrl.set(link.url);
+        this.shareCopyError.set(SHARE_COPY_FAILED);
+        this.shareModalOpen.set(true);
       }
     } catch (err) {
-      this.shareError.set(err instanceof Error ? err.message : 'Unable to create share link.');
+      console.warn('Could not create the share link.', err);
+      this.shareError.set(err instanceof Error ? err.message : 'Could not create the share link.');
+      this.shareModalOpen.set(true);
     } finally {
       this.shareBusy.set(false);
     }
+  }
+
+  private showShareToast(text: string): void {
+    this.shareToast.set(text);
+    this.announcement.set(text);
+    if (this.shareToastTimer !== null) {
+      clearTimeout(this.shareToastTimer);
+    }
+    this.shareToastTimer = setTimeout(() => {
+      this.shareToast.set(null);
+      this.shareToastTimer = null;
+    }, SHARE_TOAST_MS);
+  }
+
+  closeShareModal(): void {
+    this.shareModalOpen.set(false);
+    this.createdShareUrl.set(null);
+    this.shareError.set(null);
+    this.shareCopyError.set(null);
   }
 
   async copyShareUrl(): Promise<void> {
@@ -1087,7 +993,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
       this.announcement.set('Copied');
     } else {
       this.shareCopied.set(false);
-      this.shareCopyError.set(result.message);
+      this.shareCopyError.set(SHARE_COPY_FAILED);
     }
   }
 
@@ -1134,7 +1040,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
       this.newClipText.set('');
       this.showSavedClipNotice({ id: created.id, hiddenBySearch: !visibleInSearch });
     } catch (err) {
-      this.newClipError.set(err instanceof Error ? err.message : 'Unable to save clip.');
+      this.newClipError.set(writeFailureMessage(err, err instanceof Error ? err.message : 'Unable to save clip.'));
     } finally {
       this.newClipBusy.set(false);
     }
@@ -1187,7 +1093,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
   private classifyFileError(err: unknown, kind: 'image' | 'text'): FileErrorState {
     const noun = kind === 'image' ? 'Image' : 'Text';
     if (err instanceof ApiError) {
-      if (err.status === 404 || err.status === 410) {
+      if (err.status === 404) {
         return { message: `${noun} file is no longer available on the server.`, retryable: false };
       }
       return { message: `Could not reach the sync server to load this ${kind}.`, retryable: true };

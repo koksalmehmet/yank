@@ -27,15 +27,6 @@ internal static class AppLockTimeoutMeta
         AppLockTimeout.OneHour,
     ];
 
-    public static string Label(AppLockTimeout timeout) => timeout switch
-    {
-        AppLockTimeout.Immediately => "Immediately",
-        AppLockTimeout.OneMinute => "1 minute",
-        AppLockTimeout.FifteenMinutes => "15 minutes",
-        AppLockTimeout.OneHour => "1 hour",
-        _ => "15 minutes",
-    };
-
     public static AppLockTimeout Parse(string? raw)
     {
         if (int.TryParse(raw, out var seconds))

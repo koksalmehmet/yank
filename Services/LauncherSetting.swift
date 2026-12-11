@@ -4,176 +4,166 @@
 import AppKit
 
 enum LauncherSetting: String, CaseIterable {
-    case darkAppearance, login, haptic, sound, accent, icon, launcher, caret, shortcut
-    case keep, expire, apps, clean, remember, spotlight, askHistory, rememberWorkedOnText, forgetApp, forgetTimeRange, tags, short, openFolder, ai, aiHideSecrets
-    case keepopen, paste, click, about
-    case menuBarStyle, soundCue, capture, backups, clearHistory
-    case aiAddress, aiModel, aiKey, aiRemoveKeys, aliases, rowKeys, integrations, appSort, permissions, updates, releaseNotes
-    case sync, syncAccount, serverAddress, enrolmentToken, pairingCode, recoveryKey, syncStatus, syncNow
-    case waitingClips, addDevice, removeDevice, openWeb, translateTo, learningLanguages
-    case smartPaste, forgetPrivateClips, privateClipLifetime
-    case mcpAgents
-    case appLock, appLockTimeout
+    case login, icon, launcher, caret, appLock, appLockTimeout
+    case expire, apps, capture, forgetPrivateClips, privateClipLifetime, clearHistory, forgetApp, forgetTimeRange
+    case autoClear, cleanLinks, awakeLidClosed, awakeTellPhone
+    case ai, aiHideSecrets, aiAddress, aiModel, aiSpeechModel, aiKey, aiRemoveKeys, translateTo, askHistory, mcpAgents
+    case openFolder, integrations
+    case aiServiceKind, aiAgent, aiFindAgents
+    case dictateOnHold, speechProvider, speechModel, speechLanguage, speechSpeakers, speechVocabulary, speechSwaps, appStyles
+    case phonesType, digestOn, digestTime
+    case recoveryKey, syncStatus, waitingClips, addDevice, removeDevice, openWeb, paste
+
+    /// The settings the four Settings pages still show.
+    private static let shown: Set<LauncherSetting> = [
+        .login, .icon, .launcher, .appLock,
+        .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange,
+        .autoClear, .cleanLinks, .awakeLidClosed, .awakeTellPhone,
+        .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiSpeechModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
+        .aiServiceKind, .aiAgent, .aiFindAgents,
+        .dictateOnHold, .speechProvider, .speechModel, .speechLanguage, .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles,
+        .phonesType, .digestOn, .digestTime,
+        .addDevice, .removeDevice, .recoveryKey, .syncStatus,
+    ]
 
     var isAvailable: Bool {
-        (self != .translateTo && self != .learningLanguages) || YankTool.ID.translate.isAvailable
+        Self.shown.contains(self) && (self != .translateTo || YankTool.ID.translate.isAvailable)
+    }
+
+    /// The heading a setting's row sits under: the keep-awake switches under "While awake", the rest under "Settings".
+    var groupTitle: String {
+        switch self {
+        case .awakeLidClosed, .awakeTellPhone: "While awake"
+        default: "Settings"
+        }
     }
 
     var name: String {
         switch self {
-        case .darkAppearance: "Appearance"
         case .login: "Open at login"
-        case .haptic: "Haptic feedback"
-        case .sound: "Sound"
-        case .accent: "Accent"
         case .icon: "Show in menu bar"
-        case .launcher: "Open launcher"
+        case .launcher: "Yank key"
         case .caret: "Open snippets with ;"
-        case .shortcut: "Open clipboard history"
-        case .keep: "History limit"
         case .expire: "Keep clips for"
-        case .apps: "Never keep copies from"
-        case .clean: "Clean terminal text"
-        case .remember: "Remember where clips come from"
-        case .spotlight: "Find clips in Spotlight"
+        case .autoClear: "Empty the clipboard after"
+        case .cleanLinks: "Clean links when copied"
+        case .awakeLidClosed: "Keep working with the lid closed, on power"
+        case .awakeTellPhone: "Tell my iPhone when it ends or stalls"
+        case .apps: "Never keep from"
         case .askHistory: "Ask your history"
-        case .rememberWorkedOnText: "Remember text Yank works on"
         case .forgetApp: "Forget an app"
         case .forgetTimeRange: "Forget a time range"
-        case .tags: "Suggest tags"
-        case .short: "Ignore short copies"
         case .openFolder: "Scripts folder"
-        case .ai: "AI provider"
+        case .ai: "Model"
         case .aiHideSecrets: "Hide secrets"
-        case .keepopen: "Keep history open"
         case .paste: "Paste automatically"
-        case .click: "Click a clip to paste it"
-        case .about: "About Yank"
-        case .menuBarStyle: "Menu bar icon style"
-        case .soundCue: "Sound cue"
-        case .capture: "Pause capture"
-        case .backups: "Include history in backups"
+        case .capture: "Pause"
         case .clearHistory: "Clear history"
         case .aiAddress: "Base address"
-        case .aiModel: "Model"
+        case .aiModel: "Model name"
+        case .aiSpeechModel: "Provider speech model"
         case .aiKey: "API key"
         case .aiRemoveKeys: "Remove saved API keys"
-        case .aliases: "Aliases"
-        case .rowKeys: "Result keys"
         case .integrations: "What Yank searches"
-        case .appSort: "Sort apps"
-        case .permissions: "Permissions"
-        case .updates: "Check for updates"
-        case .releaseNotes: "Release notes"
-        case .sync: "Sync method"
-        case .syncAccount: "Account"
-        case .serverAddress: "Server address"
-        case .enrolmentToken: "Enrolment token"
-        case .pairingCode: "Pairing code"
         case .recoveryKey: "Recovery key"
         case .syncStatus: "Status"
-        case .syncNow: "Sync now"
         case .waitingClips: "Waiting clips"
         case .addDevice: "Add device"
-        case .removeDevice: "Change account key…"
+        case .removeDevice: "Remove"
         case .openWeb: "Open Yank on the web"
-        case .translateTo: "Translate to"
-        case .learningLanguages: "I’m learning"
-        case .smartPaste: "Smart paste"
-        case .forgetPrivateClips: "Forget one-time codes and passwords"
+        case .translateTo: "Translate"
+        case .forgetPrivateClips: "Forget passwords and one-time codes"
         case .privateClipLifetime: "Forget after"
-        case .mcpAgents: "Agents"
-        case .appLock: "Lock Yank"
+        case .mcpAgents: "Let AI agents on this Mac use Yank"
+        case .appLock: "Require Touch ID"
         case .appLockTimeout: "Require after"
+        case .aiServiceKind: "Talks to"
+        case .aiAgent: "Agent"
+        case .aiFindAgents: "Find your agents again"
+        case .dictateOnHold: "Hold the Yank key to dictate"
+        case .speechModel: "Speech model"
+        case .speechProvider: "Use my provider for speech"
+        case .speechLanguage: "Speech language"
+        case .speechSpeakers: "Tell speakers apart in meetings"
+        case .speechVocabulary: "Words to spell right"
+        case .speechSwaps: "Words to swap"
+        case .appStyles: "Writing style for an app"
+        case .phonesType: "Let my phones type here"
+        case .digestOn: "Daily digest"
+        case .digestTime: "Show it from"
         }
     }
 
     var keywords: [String] {
         switch self {
-        case .darkAppearance: ["dark", "theme", "appearance", "night"]
         case .login: ["startup", "launch on startup"]
-        case .haptic: ["vibration", "trackpad"]
-        case .sound: ["audio", "silence"]
-        case .accent: ["color", "accent"]
         case .icon: ["status", "tray"]
         case .launcher: ["launcher shortcut", "search hotkey", "Yank key"]
         case .caret: ["semicolon", "inline snippets", "caret"]
-        case .shortcut: ["paste shortcut", "history hotkey", "clipboard key"]
-        case .keep: ["capacity", "maximum clips"]
         case .expire: ["retention", "delete old copies"]
+        case .autoClear: ["clear clipboard", "auto clear", "erase clipboard", "passwords", "timer", "wipe"]
+        case .cleanLinks: ["tracking", "utm", "fbclid", "strip", "parameters", "privacy", "link"]
+        case .awakeLidClosed: ["keep awake", "clamshell", "sleep", "agent", "lid"]
+        case .awakeTellPhone: ["keep awake", "notify", "alert", "agent", "phone", "finished", "stalled"]
         case .apps: ["password", "privacy", "excluded apps"]
-        case .clean: ["plain text", "paste behavior"]
-        case .remember: ["source", "origin", "copied from"]
-        case .spotlight: ["index clips"]
         case .askHistory: ["history", "question", "memory"]
-        case .rememberWorkedOnText: ["memory", "history", "selection", "translate", "grab text", "writing"]
         case .forgetApp: ["memory", "history", "forget", "app", "privacy", "erase"]
         case .forgetTimeRange: ["memory", "history", "forget", "today", "days", "range", "privacy", "erase"]
-        case .tags: ["automatic tags"]
-        case .short: ["minimum length"]
         case .openFolder: ["scripts", "shell"]
         case .ai: ["assistant", "model"]
         case .aiHideSecrets: ["hide", "secrets", "redact", "privacy"]
-        case .keepopen: ["stay open", "click away"]
         case .paste: ["accessibility", "automatic paste"]
-        case .click: ["mouse", "double click"]
-        case .about: ["version", "website", "links"]
-        case .menuBarStyle: ["color", "monochrome", "plain", "status icon"]
-        case .soundCue: ["audio", "alert tone"]
         case .capture: ["pause", "resume", "record clipboard"]
-        case .backups: ["backup", "restore", "time machine"]
         case .clearHistory: ["delete all clips", "erase clipboard"]
         case .aiAddress: ["ai", "endpoint", "api URL"]
         case .aiModel: ["ai", "language model"]
+        case .aiSpeechModel: ["speech", "transcription", "model"]
         case .aiKey: ["ai", "api key", "credentials"]
         case .aiRemoveKeys: ["AI credentials", "keychain"]
-        case .aliases: ["rename", "keyword", "prefix"]
-        case .rowKeys: ["shortcut", "hotkey", "custom keys"]
         case .integrations: ["search sources", "tools", "apps", "files", "extensions"]
-        case .appSort: ["sort", "order", "apps"]
-        case .permissions: ["access", "automation", "full disk access", "calendar", "reminders", "notifications"]
-        case .updates: ["version", "download", "upgrade", "restart"]
-        case .releaseNotes: ["what’s new", "changelog"]
-        case .sync: ["iCloud", "provider", "self hosted", "devices"]
-        case .syncAccount: ["join", "new account", "enrol"]
-        case .serverAddress: ["self hosted", "server", "URL"]
-        case .enrolmentToken: ["join", "token"]
-        case .pairingCode: ["pair", "join", "code"]
         case .recoveryKey: ["recover", "encryption", "key"]
         case .syncStatus: ["failure", "error", "last synced"]
-        case .syncNow: ["retry", "refresh"]
         case .waitingClips: ["held clips", "pending sync"]
         case .addDevice: ["pair", "QR", "second device"]
         case .removeDevice: ["revoke", "disconnect", "change key", "remove device", "remove a device"]
         case .openWeb: ["web", "browser"]
         case .translateTo: ["translation language", "target language"]
-        case .learningLanguages: ["learning", "study", "vocabulary", "cefr", "dutch", "translation", "language"]
-        case .smartPaste: ["paste format", "Markdown", "CSV"]
         case .forgetPrivateClips: ["OTP", "privacy", "self-destructing clips"]
         case .privateClipLifetime: ["code expiry", "password expiry"]
         case .mcpAgents: ["mcp", "agent", "agents", "claude", "local server"]
         case .appLock: ["lock", "Touch ID", "Face ID", "biometric", "password", "privacy", "security"]
         case .appLockTimeout: ["lock", "Touch ID", "Face ID", "biometric", "password", "timeout", "idle", "after"]
+        case .aiServiceKind: ["ai", "provider", "own service", "agent", "claude code", "codex"]
+        case .aiAgent: ["ai", "claude code", "codex", "provider"]
+        case .aiFindAgents: ["ai", "claude code", "codex", "locate", "scan"]
+        case .dictateOnHold: ["dictation", "speech", "voice", "microphone", "talk", "hold", "type by voice"]
+        case .speechProvider: ["speech", "cloud", "transcription", "dictation"]
+        case .speechModel: ["dictation", "speech", "voice", "download", "parakeet", "whisper", "transcribe"]
+        case .speechLanguage: ["dictation", "speech", "voice", "language", "transcribe"]
+        case .speechSpeakers: ["meeting", "speakers", "diarize", "who spoke", "labels", "transcript"]
+        case .speechVocabulary: ["dictation", "speech", "vocabulary", "names", "terms", "sounds like", "spelling"]
+        case .speechSwaps: ["dictation", "speech", "replace", "replacements", "swap words"]
+        case .appStyles: ["dictation", "speech", "tone", "formal", "casual", "concise", "word for word", "per app"]
+        case .phonesType: ["type on computer", "iphone", "phone", "keyboard", "dictation", "remote"]
+        case .digestOn: ["morning", "digest", "summary", "this morning", "daily"]
+        case .digestTime: ["morning", "digest", "time", "daily"]
         }
     }
 
     var place: YankSettingsPlace {
         switch self {
-        case .darkAppearance, .login, .haptic, .sound, .accent, .icon, .menuBarStyle, .soundCue, .launcher, .shortcut,
-             .appLock, .appLockTimeout:
+        case .login, .icon, .launcher, .appLock, .appLockTimeout, .dictateOnHold, .speechProvider, .speechModel, .speechLanguage,
+             .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles, .phonesType:
             .general
-        case .keep, .expire, .apps, .clean, .remember, .spotlight, .askHistory, .rememberWorkedOnText,
-             .forgetApp, .forgetTimeRange, .tags, .short, .keepopen, .paste, .click,
-             .capture, .backups, .clearHistory, .caret, .smartPaste, .forgetPrivateClips, .privateClipLifetime:
-            .clipboard
-        case .openFolder, .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .aliases, .rowKeys,
-             .integrations, .appSort, .permissions, .translateTo, .learningLanguages, .mcpAgents:
-            .launcher
-        case .sync, .syncAccount, .serverAddress, .enrolmentToken, .pairingCode, .recoveryKey, .syncStatus,
-             .syncNow, .waitingClips, .addDevice, .removeDevice, .openWeb:
-            .sync
-        case .about, .updates, .releaseNotes:
-            .about
+        case .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange, .paste,
+             .caret, .privateClipLifetime, .autoClear, .cleanLinks:
+            .history
+        case .recoveryKey, .syncStatus, .waitingClips, .addDevice, .removeDevice, .openWeb:
+            .devices
+        case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiSpeechModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
+             .integrations, .openFolder, .awakeLidClosed, .awakeTellPhone, .aiServiceKind, .aiAgent, .aiFindAgents,
+             .digestOn, .digestTime:
+            .commands
         }
     }
 
@@ -184,55 +174,39 @@ enum LauncherSetting: String, CaseIterable {
     @MainActor
     func value(in settings: SettingsManager) -> Bool? {
         switch self {
-        case .darkAppearance: settings.launcherDarkAppearance
         case .login: settings.launchAtLogin
-        case .haptic: settings.hapticFeedbackEnabled
         case .caret: settings.caretLauncherEnabled
-        case .remember: settings.rememberClipSources
-        case .spotlight: settings.spotlightIndexingEnabled
         case .askHistory: settings.askYourHistory
-        case .rememberWorkedOnText: settings.rememberWorkedOnText
         case .aiHideSecrets: settings.launcherAI.hideSecrets
-        case .tags: settings.aiTaggingEnabled
-        case .keepopen: settings.keepHistoryWindowOpen
-        case .click: settings.clickToPasteInQuickViews
+        case .speechProvider: settings.launcherAI.speechProvider == nil ? nil : settings.launcherAI.useProviderForSpeech
+        case .cleanLinks: settings.cleanLinks
+        case .awakeLidClosed: settings.awakeLidClosed
+        case .awakeTellPhone: settings.awakeTellPhone
         default: nil
         }
     }
 
     @MainActor
-    func set(_ enabled: Bool, settings: SettingsManager, store: ClipboardStore) -> String? {
+    func set(_ enabled: Bool, settings: SettingsManager) -> String? {
         switch self {
-        case .darkAppearance:
-            settings.setLauncherDarkAppearance(enabled)
         case .login:
             return settings.toggleLaunchAtLogin(enabled)
-        case .haptic:
-            settings.hapticFeedbackEnabled = enabled
-            settings.save()
         case .caret:
             settings.setCaretLauncherEnabled(enabled)
-        case .remember:
-            settings.setRememberClipSources(enabled)
-            store.setRememberClipSources(enabled)
-        case .spotlight:
-            if enabled && settings.appLockEnabled {
-                return "Turn off Lock Yank to index clips in Spotlight."
-            }
-            settings.setSpotlightIndexingEnabled(enabled)
         case .askHistory:
             settings.setAskYourHistory(enabled)
-        case .rememberWorkedOnText:
-            settings.setRememberWorkedOnText(enabled)
-        case .tags:
-            settings.setAITaggingEnabled(enabled)
         case .aiHideSecrets:
             settings.launcherAI.hideSecrets = enabled
-        case .keepopen:
-            settings.keepHistoryWindowOpen = enabled
+        case .speechProvider:
+            guard settings.launcherAI.speechProvider != nil else { return "Set up your speech provider in Commands first." }
+            settings.launcherAI.useProviderForSpeech = enabled
+        case .cleanLinks:
+            settings.setCleanLinks(enabled)
+        case .awakeLidClosed:
+            settings.awakeLidClosed = enabled
             settings.save()
-        case .click:
-            settings.clickToPasteInQuickViews = enabled
+        case .awakeTellPhone:
+            settings.awakeTellPhone = enabled
             settings.save()
         default: break
         }

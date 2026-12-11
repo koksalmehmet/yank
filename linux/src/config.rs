@@ -11,181 +11,12 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::PermissionsExt;
 
 pub const APP_ID: &str = "app.yank.Yank";
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-
+pub const DEFAULT_PANEL_SHORTCUT: &str = "Super+V";
+/// The command line that opens the panel, for a key set up in system settings.
+pub const PANEL_COMMAND: &str = "yank --panel";
+const LEGACY_LAUNCHER_SHORTCUT: &str = "Alt+Space";
 const PRIVATE_DIR_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AppearanceMode {
-    System,
-    Light,
-    Dark,
-}
-
-impl AppearanceMode {
-    pub fn from_index(idx: u32) -> Self {
-        match idx {
-            1 => Self::Light,
-            2 => Self::Dark,
-            _ => Self::System,
-        }
-    }
-
-    pub fn to_index(self) -> u32 {
-        match self {
-            Self::System => 0,
-            Self::Light => 1,
-            Self::Dark => 2,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AccentChoice {
-    Amber,
-    #[serde(alias = "coral")]
-    Terracotta,
-    Rose,
-    #[serde(alias = "violet")]
-    Plum,
-    #[serde(alias = "cobalt")]
-    Indigo,
-    Teal,
-    Forest,
-    #[serde(alias = "slate")]
-    Graphite,
-}
-
-impl AccentChoice {
-    pub const ALL: [AccentChoice; 8] = [
-        Self::Amber,
-        Self::Terracotta,
-        Self::Rose,
-        Self::Plum,
-        Self::Indigo,
-        Self::Teal,
-        Self::Forest,
-        Self::Graphite,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Amber => "Amber",
-            Self::Terracotta => "Terracotta",
-            Self::Rose => "Rose",
-            Self::Plum => "Plum",
-            Self::Indigo => "Indigo",
-            Self::Teal => "Teal",
-            Self::Forest => "Forest",
-            Self::Graphite => "Graphite",
-        }
-    }
-
-    pub fn hex(self) -> &'static str {
-        match self {
-            Self::Amber => "#FBBF24",
-            Self::Terracotta => "#E2683C",
-            Self::Rose => "#F43F5E",
-            Self::Plum => "#A855F7",
-            Self::Indigo => "#6366F1",
-            Self::Teal => "#14B8A6",
-            Self::Forest => "#22A06B",
-            Self::Graphite => "#64748B",
-        }
-    }
-
-    pub fn light_ink_hex(self) -> &'static str {
-        match self {
-            Self::Amber => "#826312",
-            Self::Terracotta => "#B24A22",
-            Self::Rose => "#C02B47",
-            Self::Plum => "#8B3FD6",
-            Self::Indigo => "#4F46E5",
-            Self::Teal => "#0A7066",
-            Self::Forest => "#0A7853",
-            Self::Graphite => "#5C6A7F",
-        }
-    }
-
-    pub fn dark_ink_hex(self) -> &'static str {
-        match self {
-            Self::Amber => "#FBBF24",
-            Self::Terracotta => "#F08A5D",
-            Self::Rose => "#FB7185",
-            Self::Plum => "#C084FC",
-            Self::Indigo => "#818CF8",
-            Self::Teal => "#2DD4BF",
-            Self::Forest => "#34D399",
-            Self::Graphite => "#94A3B8",
-        }
-    }
-
-    pub fn on_accent_hex(self) -> &'static str {
-        match self {
-            Self::Plum | Self::Indigo => "#000000",
-            Self::Graphite => "#FFFFFF",
-            _ => "#1A1916",
-        }
-    }
-
-    pub fn rgb(self) -> (u8, u8, u8) {
-        match self {
-            Self::Amber => (251, 191, 36),
-            Self::Terracotta => (226, 104, 60),
-            Self::Rose => (244, 63, 94),
-            Self::Plum => (168, 85, 247),
-            Self::Indigo => (99, 102, 241),
-            Self::Teal => (20, 184, 166),
-            Self::Forest => (34, 160, 107),
-            Self::Graphite => (100, 116, 139),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HistoryLimit {
-    OneHundred,
-    FiveHundred,
-    OneThousand,
-    NoLimit,
-}
-
-impl HistoryLimit {
-    pub fn upgraded_default() -> Self {
-        Self::NoLimit
-    }
-
-    pub fn from_index(idx: u32) -> Self {
-        match idx {
-            0 => Self::OneHundred,
-            1 => Self::FiveHundred,
-            2 => Self::OneThousand,
-            _ => Self::NoLimit,
-        }
-    }
-
-    pub fn to_index(self) -> u32 {
-        match self {
-            Self::OneHundred => 0,
-            Self::FiveHundred => 1,
-            Self::OneThousand => 2,
-            Self::NoLimit => 3,
-        }
-    }
-
-    pub fn max_clips(self) -> Option<usize> {
-        match self {
-            Self::OneHundred => Some(100),
-            Self::FiveHundred => Some(500),
-            Self::OneThousand => Some(1000),
-            Self::NoLimit => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -193,26 +24,65 @@ pub enum RetentionDays {
     Seven,
     Thirty,
     Ninety,
+    Year,
     Forever,
 }
 
 impl RetentionDays {
+    pub const ALL: [RetentionDays; 5] = [
+        Self::Seven,
+        Self::Thirty,
+        Self::Ninety,
+        Self::Year,
+        Self::Forever,
+    ];
+
     pub fn from_index(idx: u32) -> Self {
-        match idx {
-            0 => Self::Seven,
-            1 => Self::Thirty,
-            2 => Self::Ninety,
-            _ => Self::Forever,
-        }
+        Self::ALL.get(idx as usize).copied().unwrap_or(Self::Forever)
     }
 
     pub fn to_index(self) -> u32 {
+        Self::ALL
+            .iter()
+            .position(|choice| *choice == self)
+            .unwrap_or(Self::ALL.len() - 1) as u32
+    }
+
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Seven => 0,
-            Self::Thirty => 1,
-            Self::Ninety => 2,
-            Self::Forever => 3,
+            Self::Seven => "1 week",
+            Self::Thirty => "1 month",
+            Self::Ninety => "3 months",
+            Self::Year => "1 year",
+            Self::Forever => "Forever",
         }
+    }
+
+    /// The window in days; zero keeps clips until they are deleted.
+    pub fn days(self) -> u32 {
+        match self {
+            Self::Seven => 7,
+            Self::Thirty => 30,
+            Self::Ninety => 90,
+            Self::Year => 365,
+            Self::Forever => 0,
+        }
+    }
+
+    pub fn from_days(days: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.days() == days)
+    }
+
+    /// The shortest choice that keeps at least the window another device or an older build synced.
+    pub fn from_minutes(minutes: i64) -> Self {
+        const MINUTES_PER_DAY: i64 = 24 * 60;
+        if minutes <= 0 {
+            return Self::Forever;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.days() > 0 && i64::from(choice.days()) * MINUTES_PER_DAY >= minutes)
+            .unwrap_or(Self::Forever)
     }
 
     pub fn max_age_millis(self) -> Option<i64> {
@@ -221,6 +91,7 @@ impl RetentionDays {
             Self::Seven => Some(7 * DAY_MS),
             Self::Thirty => Some(30 * DAY_MS),
             Self::Ninety => Some(90 * DAY_MS),
+            Self::Year => Some(365 * DAY_MS),
             Self::Forever => None,
         }
     }
@@ -234,24 +105,6 @@ pub enum AppSortOrder {
     Name,
 }
 
-impl AppSortOrder {
-    pub fn from_index(idx: u32) -> Self {
-        match idx {
-            1 => Self::RecentlyUsed,
-            2 => Self::Name,
-            _ => Self::MostUsed,
-        }
-    }
-
-    pub fn to_index(self) -> u32 {
-        match self {
-            Self::MostUsed => 0,
-            Self::RecentlyUsed => 1,
-            Self::Name => 2,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SyncMode {
@@ -259,19 +112,24 @@ pub enum SyncMode {
     SelfHosted,
 }
 
+/// The step of coming back that the digest last showed for one saved item, and the day it showed it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResurfacedShown {
+    pub stage: u8,
+    pub day: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub first_run_completed: bool,
-    pub launcher_shortcut: String,
-    pub clipboard_shortcut: String,
+    #[serde(alias = "launcher_shortcut")]
+    pub panel_shortcut: String,
+    #[serde(default)]
+    pub shortcut_migrated: bool,
     pub start_at_login: bool,
     pub show_tray_icon: bool,
-    pub appearance: AppearanceMode,
-    pub accent: AccentChoice,
     pub capture_paused: bool,
-    #[serde(default = "HistoryLimit::upgraded_default")]
-    pub history_limit: HistoryLimit,
     pub retention: RetentionDays,
     pub excluded_apps: Vec<String>,
     pub ignore_short_copies: bool,
@@ -295,8 +153,32 @@ pub struct Settings {
     pub pending_setup: bool,
     #[serde(default)]
     pub sync_stopped: String,
-    #[serde(default)]
-    pub sync_successor: String,
+    /// Keep working with the lid closed while an agent runs, on power.
+    pub keep_awake_lid_closed: bool,
+    /// Tell the person's phones when the agent's work ends or stalls.
+    pub keep_awake_tell_phone: bool,
+    /// Programs to watch besides the known agents, by file name.
+    pub keep_awake_programs: Vec<String>,
+    /// The agent Yank may ask: `claude`, `codex`, or empty for none.
+    pub ai_agent: String,
+    /// The login shell's search path, found once, so an agent that needs `node` finds it.
+    pub agent_search_path: String,
+    /// Where each agent's command is, by program name, found once through the login shell.
+    pub agent_executables: std::collections::BTreeMap<String, String>,
+    /// The folder the last hand-off to an agent started in.
+    pub hand_off_folder: String,
+    /// Whether this computer types what a paired phone sends it. Off until the person turns it on, and never synced.
+    pub phones_may_type: bool,
+    /// What the RemoteDesktop portal gave for typing, so that it does not ask again.
+    pub typing_restore_token: String,
+    pub speech_provider_on: bool,
+    pub speech_provider_address: String,
+    pub speech_provider_model: String,
+    /// The day, as year-month-day, the digest last came, so that it comes once a day. Never synced.
+    pub last_digest_day: String,
+    /// The latest "come back to this" step the daily digest showed for each saved item, by its id, and the day.
+    /// Never synced.
+    pub resurfaced_shown: std::collections::BTreeMap<String, ResurfacedShown>,
     /// Set when an existing settings file cannot be read. A later save must not replace it.
     #[serde(skip, default)]
     persist_blocked: bool,
@@ -312,14 +194,11 @@ impl Default for Settings {
             .unwrap_or_else(|| "Linux".to_string());
         Self {
             first_run_completed: false,
-            launcher_shortcut: "Alt+Space".to_string(),
-            clipboard_shortcut: "Ctrl+Shift+V".to_string(),
+            panel_shortcut: DEFAULT_PANEL_SHORTCUT.to_string(),
+            shortcut_migrated: true,
             start_at_login: true,
             show_tray_icon: true,
-            appearance: AppearanceMode::System,
-            accent: AccentChoice::Amber,
             capture_paused: false,
-            history_limit: HistoryLimit::FiveHundred,
             retention: RetentionDays::Thirty,
             excluded_apps: vec![
                 "org.keepassxc.KeePassXC".to_string(),
@@ -344,7 +223,20 @@ impl Default for Settings {
             pending_account_creation: false,
             pending_setup: false,
             sync_stopped: String::new(),
-            sync_successor: String::new(),
+            keep_awake_lid_closed: false,
+            keep_awake_tell_phone: true,
+            keep_awake_programs: Vec::new(),
+            ai_agent: String::new(),
+            agent_search_path: String::new(),
+            agent_executables: std::collections::BTreeMap::new(),
+            hand_off_folder: String::new(),
+            phones_may_type: false,
+            typing_restore_token: String::new(),
+            speech_provider_on: false,
+            speech_provider_address: String::new(),
+            speech_provider_model: crate::provider::DEFAULT_SPEECH_MODEL.to_string(),
+            last_digest_day: String::new(),
+            resurfaced_shown: std::collections::BTreeMap::new(),
             persist_blocked: false,
         }
     }
@@ -353,7 +245,6 @@ impl Default for Settings {
 impl Settings {
     fn blocked_default() -> Self {
         Self {
-            history_limit: HistoryLimit::NoLimit,
             persist_blocked: true,
             ..Self::default()
         }
@@ -430,8 +321,8 @@ pub fn load_settings() -> Settings {
         eprintln!("yank: could not restrict settings.json: {err}");
     }
     match fs::read_to_string(&path) {
-        Ok(raw) => match serde_json::from_str(&raw) {
-            Ok(settings) => settings,
+        Ok(raw) => match serde_json::from_str::<Settings>(&raw) {
+            Ok(settings) => migrate_settings(settings),
             Err(err) => {
                 eprintln!(
                     "yank: settings.json could not be parsed ({err}); leaving the file unchanged"
@@ -439,18 +330,23 @@ pub fn load_settings() -> Settings {
                 Settings::blocked_default()
             }
         },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let mut settings = Settings::default();
-            if database_path().exists() {
-                settings.history_limit = HistoryLimit::NoLimit;
-            }
-            settings
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Settings::default(),
         Err(err) => {
             eprintln!("yank: could not read settings.json ({err}); leaving the file unchanged");
             Settings::blocked_default()
         }
     }
+}
+
+/// Moves settings written by earlier versions onto the single panel key.
+fn migrate_settings(mut settings: Settings) -> Settings {
+    if !settings.shortcut_migrated {
+        if settings.panel_shortcut == LEGACY_LAUNCHER_SHORTCUT {
+            settings.panel_shortcut = DEFAULT_PANEL_SHORTCUT.to_string();
+        }
+        settings.shortcut_migrated = true;
+    }
+    settings
 }
 
 pub fn save_settings(settings: &Settings) -> Result<(), std::io::Error> {

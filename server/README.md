@@ -134,7 +134,7 @@ fields below. Relative file paths resolve from the process working directory.
 | `YANK_SYNC_RELAY_TIMEOUT_SECONDS` | `relayTimeoutSeconds` | 5 seconds, from 1 to 300 |
 | `YANK_SYNC_MAX_RECORD_BYTES` | `maxRecordBytes` | 1048576 bytes (1 MiB) per encrypted record |
 | `YANK_SYNC_MAX_FILE_BYTES` | `maxFileBytes` | 268435456 bytes (256 MiB) per encrypted file |
-| `YANK_SYNC_ACCOUNT_QUOTA_BYTES` | `accountQuotaBytes` | 2147483648 bytes (2 GiB) per account, counting sealed records with their 56-byte headers, sealed files, inbox items with a header of 100 bytes plus the encapsulated key (32 bytes, or 1120 bytes for an X-Wing seal; 130 bytes for v2 headers, 48 bytes for v1 headers), and shares with their 17-byte headers |
+| `YANK_SYNC_ACCOUNT_QUOTA_BYTES` | `accountQuotaBytes` | 10737418240 bytes (10 GiB) per account, counting sealed records with their 56-byte headers, sealed files and pending uploads at their declared length, inbox items with a header of 100 bytes plus the encapsulated key (32 bytes, or 1120 bytes for an X-Wing seal; 130 bytes for v2 headers, 48 bytes for v1 headers), and shares with their 17-byte headers |
 | `YANK_SYNC_MAX_JSON_BYTES` | `maxJSONBytes` | 65536 bytes (64 KiB) per JSON request |
 | `YANK_SYNC_PAIRING_BYTES` | `pairingBytes` | 8388608 bytes (8 MiB) of decoded pairing messages across the server |
 | `YANK_SYNC_PAIRING_IDS` | `pairingIDs` | 1024 outstanding pairing IDs |
@@ -325,8 +325,7 @@ a pairing code.
 ## Back up and restore
 
 Use a data directory dedicated to one server process. Each account directory holds `account.json`
-with the authority public key, highest reserved position, freeze deadline, the freeze's key
-thumbprint and named successors, account move details, and
+with the authority public key, highest reserved position, and
 the inbox key record when one is registered. A raw 32-byte X25519 public key is treated as an
 inbox key record with no X-Wing key. The `records/<collection>_<id>` files store the
 version, position, ciphertext length, salt and sealed bytes. The `files/<id>` files hold the
@@ -338,8 +337,7 @@ grant: its name, kind, scope, key thumbprint, passkey association, the SHA-256 o
 token, and the SHA-256 of each live access token. `passkeys/<id>` stores the passkey name, bounded WebAuthn
 credential fields (without raw attestation blobs, within 16 KiB) and counter, and (for PRF-capable
 authenticators) the random PRF salt and AES-256-GCM wrapped seed; revoking a passkey deletes that
-file and ends every grant bound to it. An account key change deletes every predecessor
-passkey file, including its seed wrap. `shares/<id>` stores a version, the expiry, a one-view flag and the ciphertext the
+file and ends every grant bound to it. `shares/<id>` stores a version, the expiry, a one-view flag and the ciphertext the
 device sent. A share may be a clip or one tool.
 
 Format 2 shared snippet libraries live under `libraries/<id>/`. The `library.json` file holds the
@@ -359,8 +357,8 @@ Both `session` and `account` grants can read their account's registered record w
 history at `GET /v1/libraries/{id}/history`. Both box and activation entries include
 `parentR`. The owner sees each invited member's `inviteId` alongside their record and tag.
 Library summaries and changes pages include `r` and `parentR` from the current committed rotation.
-At epoch 1 both fields are omitted. A closed library rejects a rotation with 409 `library-closed`
-before the server checks its ID. On an open library, a committed ID returns the original summary.
+At epoch 1 both fields are omitted.
+A committed ID returns the original summary.
 A new rotation that names its own ID as its parent returns 400. If the expected epoch is greater
 than 1, a parent other than the current checkpoint returns 412 `conflict`. The server then
 returns 409 `rotation` if a different rotation already used that parent. Members can look up a
@@ -383,7 +381,7 @@ one every five seconds per address, plus at most eight outstanding starts per ad
 are fixed.
 
 Each record position is saved before the record becomes visible. A restart discards unfinished
-`.tmp-*` writes and finishes deleting `.purge-*` moved accounts. An interrupted write can leave
+`.tmp-*` writes and finishes deleting `.purge-*` accounts. An interrupted write can leave
 a gap in positions. The server refuses to start if a committed record has a truncated header or
 body, so an incomplete backup cannot silently replace a record or roll its position back.
 
@@ -412,34 +410,7 @@ The following choices fill in details Appendix A leaves open.
   identical file already present. It checks existence, conflicts and quota before copying.
   After resolving a disk failure mid-copy and restarting the server, an identical retry can
   finish any remaining files.
-- A freeze blocks record writes, file uploads and deletions, copying into the frozen account,
-  inbox posts and deletes, inbox-token changes, inbox key updates, share creates and deletes,
-  passkey registration, seed updates and revocation, new grants, and all shared library
-  mutations by the frozen account.
-  It permits reads, grant revocation, sign-out, refresh, and a public open of a share. Copy and
-  move need the live freeze, the recorded link, and a grant on the successor for the same key.
-  Move also needs the successor's account marker and `If-Match` on the predecessor's newest
-  position. A missing link answers 403, a successor without its account marker answers 409
-  `not-ready`, and a stale position answers 412. An authenticated moved account returns 410
-  with its successor's id until the periodic sweep deletes it after 30 days. Repeating a
-  completed move returns 410. Authority sign-in and ended grants on the predecessor also return
-  410 `moved`. The move deletes the predecessor's passkeys and their stored seed wraps. Signing
-  in with a deleted passkey returns 401 `unauthorized`. The successor inherits no passkeys or
-  library memberships.
-- The predecessor leaves shared libraries it joined. It loses access to the library and its
-  history, pending invites are deleted, and the members are woken. New invites and snippet
-  writes stay blocked until the owner rotates the key. Libraries owned by the predecessor
-  close with their final snippet generation. The move removes the owner from the member list
-  and deletes pending invites. Closed summaries include `"closed": true` and `closesAt` in Unix
-  seconds. Remaining members can read the library and their history until that deadline,
-  30 days after the move. They can leave with a 204 response without triggering a rekey.
-  Other mutations of the closed library return 409 `library-closed` when a current member has
-  access to the target. Requests from non-members return 404. The periodic sweep deletes the
-  library after the deadline.
-- An account created with a predecessor's access token is staged and can create or join libraries
-  only after activation. The sweep deletes it when the predecessor
-  moves to a different account or disappears, or seven days after its creation if the
-  predecessor has not moved to it. Creating an account that already exists with the same key returns 200.
+- Creating an account that already exists with the same key returns 200.
 - Pairing posts return 204, including exact replays. Fetching leaves messages available until
   expiry and returns an empty array if none are present. One client address may open at most
   8 new pairing ids and post at most 256 KiB of decoded messages. Those counts are released when

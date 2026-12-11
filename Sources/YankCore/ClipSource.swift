@@ -11,7 +11,7 @@ public struct ClipSource: Equatable, Codable, Sendable {
     public let storedValue: String
 
     public init?(documentAddress: String) {
-        guard documentAddress.count <= Self.maximumLength,
+        guard documentAddress.scalarCount <= Self.maximumLength,
               let url = URL(string: documentAddress, encodingInvalidCharacters: false) else { return nil }
         switch url.scheme?.lowercased() {
         case "file":
@@ -31,7 +31,7 @@ public struct ClipSource: Equatable, Codable, Sendable {
     }
 
     public init?(filePath: String) {
-        guard filePath.hasPrefix("/"), filePath.count <= Self.maximumLength,
+        guard filePath.hasPrefix("/"), filePath.scalarCount <= Self.maximumLength,
               !filePath.utf8.contains(0) else { return nil }
         let url = URL(filePath: filePath, directoryHint: .inferFromPath)
         self.init(url: url, displayName: url.lastPathComponent, storedValue: filePath)

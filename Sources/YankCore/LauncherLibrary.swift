@@ -132,8 +132,9 @@ public struct LauncherLibrary: Equatable, Codable, Sendable {
         a != b ? a < b : aID.uuidString < bID.uuidString
     }
 
-    public mutating func saveSnippet(id: UUID, name: String, keyword: String?, text: String, now: Date)
-        throws(LauncherLibraryError) {
+    public mutating func saveSnippet(
+        id: UUID, name: String, keyword: String?, text: String, group: String? = nil, now: Date
+    ) throws(LauncherLibraryError) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw .emptyName }
         guard !text.allSatisfy(\.isWhitespace) else { throw .emptyText }
@@ -147,25 +148,38 @@ public struct LauncherLibrary: Equatable, Codable, Sendable {
         } else {
             savedKeyword = existing?.keyword
         }
+        let savedGroup = group.map { SavedItem.normalizedGroup($0) } ?? existing?.group
 
         if let index {
-            allSnippets[index].update(name: name, keyword: savedKeyword, text: text, now: now)
+            allSnippets[index].update(name: name, keyword: savedKeyword, text: text, group: savedGroup, now: now)
         } else {
-            allSnippets.append(.init(id: id, name: name, keyword: savedKeyword, text: text, now: now))
+            allSnippets.append(.init(id: id, name: name, keyword: savedKeyword, text: text, group: savedGroup, now: now))
             allSnippets.sort { Self.createdFirst($0.createdAt, $0.id, $1.createdAt, $1.id) }
         }
     }
 
-    mutating func saveQuicklink(id: UUID, name: String, address: String, now: Date) throws(LauncherLibraryError) {
+    mutating func saveQuicklink(
+        id: UUID, name: String, address: String, keyword: String? = nil, group: String? = nil, now: Date
+    ) throws(LauncherLibraryError) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw .emptyName }
         guard LauncherQuicklink.url(address: address, query: "query") != nil else { throw .invalidAddress }
 
-        if let index = allQuicklinks.firstIndex(where: { $0.id == id }) {
-            guard !allQuicklinks[index].isDeleted else { throw .itemDeleted }
-            allQuicklinks[index].update(name: name, address: address, now: now)
+        let index = allQuicklinks.firstIndex { $0.id == id }
+        let existing = index.map { allQuicklinks[$0] }
+        guard existing?.isDeleted != true else { throw .itemDeleted }
+        let savedKeyword: String?
+        if let keyword {
+            savedKeyword = try validatedKeyword(keyword, for: id)
         } else {
-            allQuicklinks.append(.init(id: id, name: name, address: address, now: now))
+            savedKeyword = existing?.keyword
+        }
+        let savedGroup = group.map { SavedItem.normalizedGroup($0) } ?? existing?.group
+
+        if let index {
+            allQuicklinks[index].update(name: name, address: address, keyword: savedKeyword, group: savedGroup, now: now)
+        } else {
+            allQuicklinks.append(.init(id: id, name: name, address: address, keyword: savedKeyword, group: savedGroup, now: now))
             allQuicklinks.sort { Self.createdFirst($0.createdAt, $0.id, $1.createdAt, $1.id) }
         }
     }
@@ -174,7 +188,7 @@ public struct LauncherLibrary: Equatable, Codable, Sendable {
         let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return nil }
         guard !keyword.contains(where: \.isWhitespace) else { throw .keywordHasSpace }
-        if let other = snippet(withKeyword: keyword), other.id != id {
+        if let other = keywordOwner(of: keyword), other.id != id {
             throw .keywordInUse(by: other.name)
         }
         return keyword
@@ -216,26 +230,117 @@ public struct LauncherLibrary: Equatable, Codable, Sendable {
         return true
     }
 
-    private var keywordOwners: [[Character]: LauncherSnippet] {
-        var owners: [[Character]: LauncherSnippet] = [:]
-        for snippet in snippets {
-            guard let keyword = snippet.keyword else { continue }
-            let folded = LauncherSearchText(keyword).characters
+    /// Every live Saved item, oldest first: text snippets and links together.
+    public var savedItems: [SavedItem] {
+        (snippets.map { SavedItem($0) } + quicklinks.map { SavedItem($0) })
+            .sorted { Self.createdFirst($0.createdAt, $0.id, $1.createdAt, $1.id) }
+    }
+
+    /// The group names in use, in alphabetical order.
+    public var savedGroups: [String] {
+        Set(savedItems.compactMap(\.group)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// The Saved item that owns a keyword, or `nil` when no live item claims it.
+    public func savedItem(withKeyword keyword: String) -> SavedItem? {
+        guard let owner = keywordOwner(of: keyword) else { return nil }
+        return savedItems.first { $0.id == owner.id }
+    }
+
+    /// Creates or edits a Saved item and returns its identifier. A blank keyword or group clears it. A new item
+    /// is a link when its content is a web address and text otherwise. An existing item keeps its kind, so editing
+    /// a text item whose body is an address leaves it text, and a link edited to something that is not an address
+    /// is refused.
+    @discardableResult
+    public mutating func saveItem(
+        id: UUID?, name: String, keyword: String?, content: String, group: String?, now: Date
+    ) throws(LauncherLibraryError) -> UUID {
+        let keyword = keyword ?? ""
+        let group = group ?? ""
+        guard let id else {
+            let fresh = UUID()
+            try saveNew(id: fresh, name: name, keyword: keyword, content: content, group: group, now: now)
+            return fresh
+        }
+        if let existing = savedItems.first(where: { $0.id == id }) {
+            try save(kind: existing.kind, id: id, name: name, keyword: keyword, content: content, group: group, now: now)
+            return id
+        }
+        guard !allSnippets.contains(where: { $0.id == id }), !allQuicklinks.contains(where: { $0.id == id }) else {
+            throw .itemDeleted
+        }
+        try saveNew(id: id, name: name, keyword: keyword, content: content, group: group, now: now)
+        return id
+    }
+
+    private mutating func saveNew(
+        id: UUID, name: String, keyword: String, content: String, group: String, now: Date
+    ) throws(LauncherLibraryError) {
+        try save(kind: SavedItem.kind(of: content), id: id, name: name, keyword: keyword, content: content,
+                 group: group, now: now)
+    }
+
+    private mutating func save(
+        kind: SavedItem.Kind, id: UUID, name: String, keyword: String, content: String, group: String, now: Date
+    ) throws(LauncherLibraryError) {
+        switch kind {
+        case .text: try saveSnippet(id: id, name: name, keyword: keyword, text: content, group: group, now: now)
+        case .link:
+            try saveQuicklink(id: id, name: name, address: content.trimmingCharacters(in: .whitespacesAndNewlines),
+                              keyword: keyword, group: group, now: now)
+        }
+    }
+
+    /// Deletes a Saved item and returns what Undo needs.
+    public mutating func deleteSavedItem(_ id: UUID, now: Date) -> SavedRemoval? {
+        if let removed = deleteSnippet(id, now: now) { return .text(removed.item, deletedAt: removed.deletedAt) }
+        if let removed = deleteQuicklink(id, now: now) { return .link(removed.item, deletedAt: removed.deletedAt) }
+        return nil
+    }
+
+    /// Brings a deleted Saved item back, unless something newer has happened to it.
+    @discardableResult
+    public mutating func undoDelete(_ removal: SavedRemoval, now: Date) -> Bool {
+        switch removal {
+        case .text(let snippet, let deletedAt): undoDelete(snippet, deletedAt: deletedAt, now: now)
+        case .link(let link, let deletedAt): undoDelete(link, deletedAt: deletedAt, now: now)
+        }
+    }
+
+    private struct KeywordClaim {
+        let id: UUID
+        let name: String
+        let keyword: String
+        let changedAt: Date
+    }
+
+    private var keywordOwners: [[Character]: KeywordClaim] {
+        let claims = snippets.compactMap { item in
+            item.keyword.map { KeywordClaim(id: item.id, name: item.name, keyword: $0, changedAt: item.keywordField.changedAt) }
+        } + quicklinks.compactMap { item in
+            item.keyword.map { KeywordClaim(id: item.id, name: item.name, keyword: $0, changedAt: item.keywordField.changedAt) }
+        }
+        var owners: [[Character]: KeywordClaim] = [:]
+        for claim in claims {
+            let folded = LauncherSearchText(claim.keyword).characters
             if let owner = owners[folded] {
-                let candidateTime = snippet.keywordField.changedAt
-                let ownerTime = owner.keywordField.changedAt
-                guard candidateTime > ownerTime
-                    || (candidateTime == ownerTime && snippet.id.uuidString < owner.id.uuidString) else { continue }
+                guard claim.changedAt > owner.changedAt
+                    || (claim.changedAt == owner.changedAt && claim.id.uuidString < owner.id.uuidString) else { continue }
             }
-            owners[folded] = snippet
+            owners[folded] = claim
         }
         return owners
     }
 
-    func snippet(withKeyword keyword: String) -> LauncherSnippet? {
+    private func keywordOwner(of keyword: String) -> KeywordClaim? {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return keywordOwners[LauncherSearchText(trimmed).characters]
+    }
+
+    func snippet(withKeyword keyword: String) -> LauncherSnippet? {
+        guard let owner = keywordOwner(of: keyword) else { return nil }
+        return snippets.first { $0.id == owner.id }
     }
 
     public var snippetCommands: [LauncherCommand] {
@@ -253,12 +358,13 @@ public struct LauncherLibrary: Equatable, Codable, Sendable {
     }
 
     public var quicklinkCommands: [LauncherCommand] {
-        quicklinks.map { quicklink in
+        let owners = Set(keywordOwners.values.map(\.id))
+        return quicklinks.map { quicklink in
             LauncherCommand(
                 id: .init(provider: Self.quicklinkProvider, name: quicklink.id.uuidString),
                 title: quicklink.name,
                 subtitle: quicklink.address,
-                keywords: [],
+                keywords: owners.contains(quicklink.id) ? quicklink.keyword.map { [$0] } ?? [] : [],
                 defaultAction: .open,
                 otherActions: [.edit, .delete]
             )

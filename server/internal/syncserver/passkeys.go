@@ -30,7 +30,8 @@ const (
 	maxPasskeyLoginPerSource     = 8
 	maxPasskeyRegisterPerAccount = 8
 	passkeyPRFSaltBytes          = 32
-	passkeyWrappedSeedSize       = 12 + 20 + 16
+	passkeyWrapOverhead          = 12 + 16
+	passkeyChainKeySize          = 20
 )
 
 var (
@@ -45,42 +46,43 @@ type passkeyLoc struct {
 }
 
 type passkeyEntry struct {
-	id              string
-	credentialID    string
-	name            string
-	userHandle      []byte
-	credential      webauthn.Credential
-	hasPRF          bool
-	prfSalt         string
-	wrappedSeed     string
-	seedInvalidated bool
-	created         time.Time
-	lastUsed        time.Time
+	id           string
+	credentialID string
+	name         string
+	userHandle   []byte
+	credential   webauthn.Credential
+	hasPRF       bool
+	prfSalt      string
+	wrappedSeed  string
+	// device is the thumbprint of the device that registered the passkey. Removing that device removes the
+	// passkey, and a sign-in with it needs that device to be approved.
+	device   [32]byte
+	created  time.Time
+	lastUsed time.Time
 }
 
 type storedPasskey struct {
-	Version         int                 `json:"version"`
-	Name            string              `json:"name"`
-	UserHandle      []byte              `json:"userHandle"`
-	Credential      webauthn.Credential `json:"credential"`
-	HasPRF          bool                `json:"hasPrf"`
-	PRFSalt         string              `json:"prfSalt,omitempty"`
-	WrappedSeed     string              `json:"wrappedSeed,omitempty"`
-	SeedInvalidated bool                `json:"seedInvalidated,omitempty"`
-	Created         time.Time           `json:"created"`
-	LastUsed        time.Time           `json:"lastUsed,omitzero"`
+	Version     int                 `json:"version"`
+	Name        string              `json:"name"`
+	UserHandle  []byte              `json:"userHandle"`
+	Credential  webauthn.Credential `json:"credential"`
+	HasPRF      bool                `json:"hasPrf"`
+	PRFSalt     string              `json:"prfSalt,omitempty"`
+	WrappedSeed string              `json:"wrappedSeed,omitempty"`
+	Device      []byte              `json:"device,omitempty"`
+	Created     time.Time           `json:"created"`
+	LastUsed    time.Time           `json:"lastUsed,omitzero"`
 }
 
 type passkeyView struct {
-	ID              string `json:"id"`
-	CredentialID    string `json:"credentialId"`
-	UserID          string `json:"userId"`
-	Name            string `json:"name"`
-	HasPRF          bool   `json:"hasPrf"`
-	HasWrappedSeed  bool   `json:"hasWrappedSeed"`
-	SeedInvalidated bool   `json:"seedInvalidated"`
-	Created         int64  `json:"created"`
-	LastUsed        int64  `json:"lastUsed,omitempty"`
+	ID             string `json:"id"`
+	CredentialID   string `json:"credentialId"`
+	UserID         string `json:"userId"`
+	Name           string `json:"name"`
+	HasPRF         bool   `json:"hasPrf"`
+	HasWrappedSeed bool   `json:"hasWrappedSeed"`
+	Created        int64  `json:"created"`
+	LastUsed       int64  `json:"lastUsed,omitempty"`
 }
 
 type passkeyCeremony struct {
@@ -196,7 +198,11 @@ func validPRFSalt(text string) bool {
 
 func validWrappedSeed(text string) bool {
 	raw, ok := decodeBinary(text)
-	return ok && len(raw) == passkeyWrappedSeedSize
+	if !ok || len(raw) <= passkeyWrapOverhead {
+		return false
+	}
+	keys, rest := (len(raw)-passkeyWrapOverhead)/passkeyChainKeySize, (len(raw)-passkeyWrapOverhead)%passkeyChainKeySize
+	return rest == 0 && keys <= maxChainKeys
 }
 
 func storedCredential(cred webauthn.Credential) webauthn.Credential {
@@ -211,16 +217,16 @@ func hasRawAttestation(att webauthn.CredentialAttestation) bool {
 
 func marshalPasskey(entry passkeyEntry) ([]byte, error) {
 	data, err := json.Marshal(storedPasskey{
-		Version:         storageVersion,
-		Name:            entry.name,
-		UserHandle:      entry.userHandle,
-		Credential:      storedCredential(entry.credential),
-		HasPRF:          entry.hasPRF,
-		PRFSalt:         entry.prfSalt,
-		WrappedSeed:     entry.wrappedSeed,
-		SeedInvalidated: entry.seedInvalidated,
-		Created:         entry.created,
-		LastUsed:        entry.lastUsed,
+		Version:     storageVersion,
+		Name:        entry.name,
+		UserHandle:  entry.userHandle,
+		Credential:  storedCredential(entry.credential),
+		HasPRF:      entry.hasPRF,
+		PRFSalt:     entry.prfSalt,
+		WrappedSeed: entry.wrappedSeed,
+		Device:      entry.device[:],
+		Created:     entry.created,
+		LastUsed:    entry.lastUsed,
 	})
 	if err != nil {
 		return nil, err
@@ -264,19 +270,26 @@ func (a *account) loadPasskeys() error {
 		} else if stored.PRFSalt != "" && !validPRFSalt(stored.PRFSalt) {
 			return errInvalidPasskey
 		}
+		var device [32]byte
+		if len(stored.Device) != 0 {
+			if len(stored.Device) != len(device) {
+				return errInvalidPasskey
+			}
+			copy(device[:], stored.Device)
+		}
 		needsCompaction := rawSize > passkeyFileLimit || hasRawAttestation(stored.Credential.Attestation)
 		pk := passkeyEntry{
-			id:              entry.Name(),
-			credentialID:    binaryEncoding.EncodeToString(stored.Credential.ID),
-			name:            stored.Name,
-			userHandle:      stored.UserHandle,
-			credential:      storedCredential(stored.Credential),
-			hasPRF:          stored.HasPRF,
-			prfSalt:         stored.PRFSalt,
-			wrappedSeed:     stored.WrappedSeed,
-			seedInvalidated: stored.SeedInvalidated,
-			created:         stored.Created,
-			lastUsed:        stored.LastUsed,
+			id:           entry.Name(),
+			credentialID: binaryEncoding.EncodeToString(stored.Credential.ID),
+			name:         stored.Name,
+			userHandle:   stored.UserHandle,
+			credential:   storedCredential(stored.Credential),
+			hasPRF:       stored.HasPRF,
+			prfSalt:      stored.PRFSalt,
+			wrappedSeed:  stored.WrappedSeed,
+			device:       device,
+			created:      stored.Created,
+			lastUsed:     stored.LastUsed,
 		}
 		if needsCompaction {
 			if _, err := marshalPasskey(pk); err != nil {
@@ -292,6 +305,29 @@ func (a *account) loadPasskeys() error {
 	for i := 1; i < len(a.passkeys); i++ {
 		if a.passkeys[i-1].id == a.passkeys[i].id {
 			return errInvalidPasskey
+		}
+	}
+	return nil
+}
+
+// bindUnboundPasskeys binds a passkey that has no device, because it was registered before passkeys were bound,
+// to the key of a live grant that signed in with it. A passkey no live grant has used stays unbound, and the
+// approval gate treats it as unapproved. The caller holds a.mu, or owns the account while it loads.
+func (a *account) bindUnboundPasskeys(now time.Time) error {
+	for index, entry := range a.passkeys {
+		if entry.device != ([32]byte{}) {
+			continue
+		}
+		for _, grant := range a.grants {
+			if grant.passkeyID != entry.id || !grant.refreshLive(now) {
+				continue
+			}
+			entry.device = grant.thumb
+			if err := a.savePasskey(entry); err != nil {
+				return err
+			}
+			a.passkeys[index] = entry
+			break
 		}
 	}
 	return nil
@@ -341,25 +377,6 @@ func (s *diskStore) unbindPasskey(credID string, loc passkeyLoc) {
 	}
 }
 
-func (s *diskStore) clearMovedAccountPasskeysLocked(acc *account) error {
-	if len(acc.passkeys) == 0 {
-		return nil
-	}
-	dir := filepath.Join(acc.dir, "passkeys")
-	var removeErr error
-	for _, entry := range acc.passkeys {
-		s.unbindPasskey(entry.credentialID, passkeyLoc{account: acc.id, id: entry.id})
-		if err := os.Remove(filepath.Join(dir, entry.id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			removeErr = errors.Join(removeErr, err)
-		}
-	}
-	if err := errors.Join(removeErr, syncDirectory(dir)); err != nil {
-		return err
-	}
-	acc.passkeys = nil
-	return nil
-}
-
 func (s *Server) passkeyOrigin(r *http.Request) (webOriginPolicy, bool) {
 	if len(s.webOrigins) == 0 {
 		return webOriginPolicy{}, false
@@ -391,15 +408,14 @@ func passkeyViewOf(entry passkeyEntry) passkeyView {
 		lastUsed = entry.lastUsed.Unix()
 	}
 	return passkeyView{
-		ID:              entry.id,
-		CredentialID:    entry.credentialID,
-		UserID:          binaryEncoding.EncodeToString(entry.userHandle),
-		Name:            entry.name,
-		HasPRF:          entry.hasPRF,
-		HasWrappedSeed:  entry.wrappedSeed != "",
-		SeedInvalidated: entry.seedInvalidated,
-		Created:         entry.created.Unix(),
-		LastUsed:        lastUsed,
+		ID:             entry.id,
+		CredentialID:   entry.credentialID,
+		UserID:         binaryEncoding.EncodeToString(entry.userHandle),
+		Name:           entry.name,
+		HasPRF:         entry.hasPRF,
+		HasWrappedSeed: entry.wrappedSeed != "",
+		Created:        entry.created.Unix(),
+		LastUsed:       lastUsed,
 	}
 }
 
@@ -545,7 +561,7 @@ func (s *Server) passkeyRegisterBegin(w http.ResponseWriter, r *http.Request, a 
 	})
 }
 
-func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request, a *account) {
+func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request, a *account, device [32]byte) {
 	body, ok := decodeStrictStdJSON[struct {
 		ChallengeID string          `json:"challengeId"`
 		Name        string          `json:"name"`
@@ -641,6 +657,7 @@ func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request, a
 		hasPRF:       body.HasPRF,
 		prfSalt:      body.PRFSalt,
 		wrappedSeed:  body.WrappedSeed,
+		device:       device,
 		created:      now,
 	}
 	if _, err := marshalPasskey(entry); err != nil {
@@ -699,7 +716,6 @@ func (s *Server) updatePasskeySeed(w http.ResponseWriter, r *http.Request, a *ac
 	entry.hasPRF = true
 	entry.prfSalt = body.PRFSalt
 	entry.wrappedSeed = body.WrappedSeed
-	entry.seedInvalidated = false
 	if err := a.savePasskey(entry); err != nil {
 		a.failed = true
 		a.notify()
@@ -721,21 +737,32 @@ func (s *Server) deletePasskey(w http.ResponseWriter, r *http.Request, a *accoun
 		storeError(w, err)
 		return
 	}
-	index, entry, exists := a.passkeyByID(id)
-	if !exists {
+	found, err := s.removePasskeyLocked(a, id)
+	if !found {
 		fail(w, http.StatusNotFound, "not-found")
 		return
 	}
-	path := filepath.Join(a.dir, "passkeys", id)
-	if err := os.Remove(path); err != nil {
+	if err != nil {
 		storeError(w, err)
 		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// removePasskeyLocked deletes a passkey and every grant bound to it. The caller holds a.mu.
+func (s *Server) removePasskeyLocked(a *account, id string) (bool, error) {
+	index, entry, exists := a.passkeyByID(id)
+	if !exists {
+		return false, nil
+	}
+	path := filepath.Join(a.dir, "passkeys", id)
+	if err := os.Remove(path); err != nil {
+		return true, err
 	}
 	if err := syncDirectory(filepath.Dir(path)); err != nil {
 		a.failed = true
 		a.notify()
-		storeError(w, err)
-		return
+		return true, err
 	}
 	s.store.unbindPasskey(entry.credentialID, passkeyLoc{account: a.id, id: entry.id})
 	a.passkeys = slices.Delete(a.passkeys, index, index+1)
@@ -743,11 +770,7 @@ func (s *Server) deletePasskey(w http.ResponseWriter, r *http.Request, a *accoun
 	for _, thumb := range thumbs {
 		s.revokeOIDCThumb(a.id, thumb)
 	}
-	if err != nil {
-		storeError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return true, err
 }
 
 func (s *Server) passkeyLoginBegin(w http.ResponseWriter, r *http.Request) {
@@ -930,7 +953,7 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	matchedAccount.mu.Lock()
 	now = s.now().UTC()
 	index, entry, exists := matchedAccount.passkeyByID(matchedPasskeyID)
-	if !matchedAccount.state.MovedAt.IsZero() || !exists || entry.credentialID != validatedCredID ||
+	if !exists || entry.credentialID != validatedCredID ||
 		!bytes.Equal(entry.credential.ID, validatedCred.ID) ||
 		!bytes.Equal(entry.credential.PublicKey, validatedCred.PublicKey) {
 		matchedAccount.mu.Unlock()
@@ -942,7 +965,12 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	issuing := entry.wrappedSeed != "" && !entry.seedInvalidated
+	if !matchedAccount.deviceApproved(entry.device) {
+		matchedAccount.mu.Unlock()
+		fail(w, http.StatusForbidden, "device-not-approved")
+		return
+	}
+	issuing := entry.wrappedSeed != ""
 	if issuing && matchedAccount.liveGrantCount(now, proof.thumb) >= maxGrants {
 		matchedAccount.mu.Unlock()
 		slowDown(w, time.Minute)
@@ -986,9 +1014,7 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !issuing {
 		reason := "no-prf"
-		if entry.seedInvalidated {
-			reason = "rotated"
-		} else if entry.hasPRF {
+		if entry.hasPRF {
 			reason = "unwrapped"
 		}
 		accountID := matchedAccount.id

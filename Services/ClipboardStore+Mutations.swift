@@ -71,6 +71,14 @@ extension ClipboardStore {
         Feedback.emit(.pin)
     }
 
+    /// Swaps in clips that a Saved migration released from their pin, bookmark and tags.
+    func replaceItems(_ replacements: [ClipboardItem]) {
+        guard !replacements.isEmpty else { return }
+        let byID = Dictionary(replacements.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        items = items.map { byID[$0.id] ?? $0 }
+        persist()
+    }
+
     func toggleBookmark(for item: ClipboardItem) {
         ClipboardMutations.toggleBookmark(&items, id: item.id)
         persist()
@@ -97,11 +105,6 @@ extension ClipboardStore {
     func setOCRText(_ text: String?, for item: ClipboardItem) {
         guard let text, ClipboardItem.isUsableOCRText(text) else { return }
         ClipboardMutations.setOCRText(text, id: item.id, in: &items)
-        persist()
-    }
-
-    func setAIEnrichment(tags: [String], title: String?, for item: ClipboardItem) {
-        ClipboardMutations.setAIEnrichment(tags: tags, title: title, id: item.id, in: &items)
         persist()
     }
 
@@ -159,7 +162,8 @@ extension ClipboardStore {
             textContent: content, textFilename: blob?.primaryFilename, isPinned: original.isPinned,
             isBookmarked: original.isBookmarked, tags: original.tags, originalSizeBytes: size, searchIndex: searchIndex,
             modifiedAt: max(.now, original.modifiedAt.addingTimeInterval(0.001)), deviceOrigin: original.deviceOrigin,
-            annotationClocks: original.annotationClocks ?? .init(allAt: original.modifiedAt)
+            annotationClocks: original.annotationClocks ?? .init(allAt: original.modifiedAt),
+            deviceName: original.deviceName
         )
         items[index] = replacement
         blobDeletionsAwaitingSnapshot.formUnion(ClipboardBlobCleanup.referencesToDelete(removing: [original], keeping: items))

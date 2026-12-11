@@ -108,6 +108,7 @@ struct YankToolsPage: View {
     private static let rowHeight: CGFloat = 56
 
     let model: YankWindowModel
+    var opensBuilder = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
@@ -123,15 +124,13 @@ struct YankToolsPage: View {
     @State private var trying = false
     @State private var generation = 0
     @State private var seenBuilderToken: UUID?
-    @State private var swipe: ClipboardPanelSwipe?
+    @State private var swipe: RowSwipe?
     @State private var swipeID: String?
     @State private var lastDrag = CGSize.zero
     @State private var revealedSwipe: ToolSwipeReveal?
     @State private var recordingToolID: String?
     @State private var keyError: String?
-    @State private var aliasDrafts: [String: String] = [:]
     @State private var sharingID: String?
-    @State private var builderAlias = ""
     @State private var builderKey: ShortcutCandidate?
     @State private var builderRecording = false
     @State private var builderKeyError: String?
@@ -149,10 +148,13 @@ struct YankToolsPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear(perform: openRequestedBuilder)
+        .onAppear {
+            if opensBuilder { startBuilder("") }
+            openRequestedBuilder()
+        }
         .onChange(of: model.launcher.toolBuilderRequest?.token) { _, _ in openRequestedBuilder() }
         .onChange(of: model.settingsNavigation.request) { _, _ in
-            guard model.settingsNavigation.place == .tools else { return }
+            guard model.settingsNavigation.place == .commands else { return }
             if model.settingsNavigation.selectedRow == "builder" {
                 openRequestedBuilder()
             } else {
@@ -163,10 +165,6 @@ struct YankToolsPage: View {
 
     private var list: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            if library.tools.isEmpty {
-                Text("Tools run your saved tasks from the launcher.")
-                    .foregroundStyle(.secondary)
-            }
             HStack {
                 Button(YankCommandID.makeTool.command.title) { startBuilder("") }
                 Spacer(minLength: 0)
@@ -238,9 +236,6 @@ struct YankToolsPage: View {
                 })
             }
             HStack(spacing: Space.md) {
-                TextField("Alias", text: aliasBinding(tool))
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { commitAlias(tool) }
                 Button("Edit") { library.reveal(tool.id) }
                     .accessibilityLabel("Show \(tool.manifest.name) in Finder")
                 Button("Delete", role: .destructive) { delete(tool.id) }
@@ -256,7 +251,7 @@ struct YankToolsPage: View {
                     Label("Delete", systemImage: "trash")
                         .font(.system(size: TypeScale.control, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: ClipboardPanelSwipe.revealWidth)
+                        .frame(width: RowSwipe.revealWidth)
                         .frame(maxHeight: .infinity)
                         .background(Color.yankDynamic(light: YankInk.danger.light, dark: YankInk.danger.light))
                 }
@@ -286,7 +281,7 @@ struct YankToolsPage: View {
                         ProgressView().controlSize(.small)
                     }
                     Spacer(minLength: 0)
-                    Button("Back to Tools") { mode = .list }
+                    Button("Back to tools") { mode = .list }
                 }
                 if let draft {
                     HStack(spacing: Space.md) {
@@ -307,8 +302,6 @@ struct YankToolsPage: View {
                     codeBlock(revealed, label: draft.manifest.entry.file)
                         .task(id: draft.approvalHash) { await reveal(draft.source) }
                     TextField("Sample input", text: $sample)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Alias", text: $builderAlias)
                         .textFieldStyle(.roundedBorder)
                     HStack(spacing: Space.md) {
                         Button {
@@ -385,7 +378,7 @@ struct YankToolsPage: View {
     }
 
     private func openRequestedBuilder() {
-        guard model.settingsNavigation.place == .tools, model.settingsNavigation.selectedRow == "builder",
+        guard model.settingsNavigation.place == .commands, model.settingsNavigation.selectedRow == "builder",
               let request = model.launcher.toolBuilderRequest, request.token != seenBuilderToken else { return }
         seenBuilderToken = request.token
         startBuilder(request.prompt)
@@ -497,9 +490,7 @@ struct YankToolsPage: View {
         let id = draft.manifest.id
         var note: String?
         if let builderKey { note = model.launcher.assignToolKey(id, builderKey) }
-        if note == nil { note = model.launcher.assignToolAlias(id, builderAlias) }
         if let note { library.report(note) }
-        builderAlias = ""
         builderKey = nil
         builderRecording = false
         builderKeyError = nil
@@ -524,11 +515,7 @@ struct YankToolsPage: View {
     }
 
     private func shareMenu(_ tool: YankLoadedTool) -> some View {
-        Menu("Share Link") {
-            ForEach(ClipShareChoice.allCases, id: \.self) { choice in
-                Button(choice.title) { share(tool, choice) }
-            }
-        }
+        Button("Share link") { share(tool) }
         .disabled(sharingID == tool.id)
         .accessibilityLabel("Share \(tool.manifest.name)")
     }
@@ -546,7 +533,7 @@ struct YankToolsPage: View {
                 .foregroundStyle(error == nil ? Color.secondary : Color.yankDanger)
                 .lineLimit(2)
             Spacer(minLength: 0)
-            if canRemove { Button("Remove Shortcut", action: remove) }
+            if canRemove { Button("Remove shortcut", action: remove) }
             Button("Cancel", action: cancel)
         }
         .font(.system(size: TypeScale.body))
@@ -561,25 +548,11 @@ struct YankToolsPage: View {
         }
     }
 
-    private func aliasBinding(_ tool: YankLoadedTool) -> Binding<String> {
-        Binding(
-            get: { aliasDrafts[tool.id] ?? tool.alias ?? "" },
-            set: { aliasDrafts[tool.id] = $0 }
-        )
-    }
-
-    private func commitAlias(_ tool: YankLoadedTool) {
-        let draft = aliasDrafts[tool.id] ?? tool.alias ?? ""
-        if let message = model.launcher.assignToolAlias(tool.id, draft) {
-            library.report(message)
-        }
-    }
-
-    private func share(_ tool: YankLoadedTool, _ choice: ClipShareChoice) {
+    private func share(_ tool: YankLoadedTool) {
         guard sharingID == nil else { return }
         sharingID = tool.id
         Task {
-            let result = await YankToolShare.share(tool, choice: choice, account: model.launcher.pushAccount)
+            let result = await YankToolShare.share(tool, account: model.launcher.pushAccount)
             sharingID = nil
             library.report(result.message)
         }
@@ -609,7 +582,7 @@ struct YankToolsPage: View {
             .onChanged { value in
                 if swipeID != id {
                     let initial = revealedSwipe?.id == id ? revealedSwipe?.offset ?? 0 : 0
-                    swipe = ClipboardPanelSwipe(initialOffset: initial)
+                    swipe = RowSwipe(initialOffset: initial)
                     swipeID = id
                     lastDrag = .zero
                     revealedSwipe = nil
@@ -628,7 +601,7 @@ struct YankToolsPage: View {
                 case .commit(.delete):
                     delete(id)
                 case .reveal(.delete):
-                    revealedSwipe = ToolSwipeReveal(id: id, offset: ClipboardPanelSwipe.Action.delete.revealOffset)
+                    revealedSwipe = ToolSwipeReveal(id: id, offset: RowSwipe.Action.delete.revealOffset)
                 default:
                     revealedSwipe = nil
                 }

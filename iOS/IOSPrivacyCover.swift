@@ -11,7 +11,7 @@ struct IOSPrivacyCoverView: View {
         Color.yankSurface
             .ignoresSafeArea()
             .overlay {
-                YankBrandGlyph(size: IOSMetric.emptyIconSize)
+                YankBrandGlyph()
             }
     }
 }

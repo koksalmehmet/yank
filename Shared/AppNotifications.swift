@@ -6,13 +6,9 @@ import Foundation
 extension Notification.Name {
     static let yankIgnoreNextChange = Notification.Name("yankIgnoreNextChange")
     static let yankHotkeyChanged = Notification.Name("yankHotkeyChanged")
-    static let yankLauncherHotkeyChanged = Notification.Name("yankLauncherHotkeyChanged")
     static let yankMenuBarVisibilityChanged = Notification.Name("yankMenuBarVisibilityChanged")
-    static let yankMenuBarIconStyleChanged = Notification.Name("yankMenuBarIconStyleChanged")
-    static let yankSpotlightIndexingChanged = Notification.Name("yankSpotlightIndexingChanged")
     static let yankHistoryMemoryChanged = Notification.Name("yankHistoryMemoryChanged")
     static let yankReconciledStoreDidChange = Notification.Name("yankReconciledStoreDidChange")
-    static let yankAITaggingChanged = Notification.Name("yankAITaggingChanged")
     static let yankCaptureSettingsChanged = Notification.Name("yankCaptureSettingsChanged")
     static let yankSyncPreferenceChanged = Notification.Name("yankSyncPreferenceChanged")
     static let yankDidCapture = Notification.Name("yankDidCapture")
@@ -24,7 +20,12 @@ extension Notification.Name {
     /// Posted by Settings to stop waiting for clips that cannot upload; carries `SyncNotificationKey.clipIDs`.
     static let yankKeepClipsLocalRequested = Notification.Name("yankKeepClipsLocalRequested")
     static let yankMCPServerPreferenceChanged = Notification.Name("yankMCPServerPreferenceChanged")
-    static let yankShelfDidChange = Notification.Name("yankShelfDidChange")
+    /// A Saved note, page, meeting or file was changed on this device, so the sync should send it.
+    static let yankSavedChanged = Notification.Name("yankSavedChanged")
+    /// A notice was written on this device, so the sync should send it.
+    static let yankNoticesChanged = Notification.Name("yankNoticesChanged")
+    /// The sync replaced the notices on this device, so a computer can act on ones that arrived.
+    static let yankNoticesReplaced = Notification.Name("yankNoticesReplaced")
     static let yankAppLockDidLock = Notification.Name("yankAppLockDidLock")
 }
 

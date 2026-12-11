@@ -7,7 +7,7 @@ import WidgetKit
 @main
 struct YankWidgetBundle: WidgetBundle {
     var body: some Widget {
-        PinnedClipsWidget()
+        YankMicrophoneLiveActivity()
         if #available(iOS 18.0, *) {
             SaveClipboardControl()
             OpenYankControl()

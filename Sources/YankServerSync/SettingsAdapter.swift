@@ -36,53 +36,93 @@ public final class SettingsAdapter: SyncCollectionAdapter {
         let local = try store.syncedSettings.flatMap { settings throws(SyncError) in
             settings.wasChosen ? try SettingsWire(settings) : nil
         }
+        var base: ItemObject?
+        var newest = Date.distantPast
         if let remote {
             let json = try encodeItem(remote)
             let incumbent = try decodeItem(SettingsWire.self, json)
             if local.map({ $0.updatedAt <= incumbent.updatedAt || $0.updatedAt == entries?.keptAt }) ?? true {
-                return [try SyncLocalItem(id: Self.id, json: json, newestChange: incumbent.updatedAt.date)]
+                base = remote
+                newest = incumbent.updatedAt.date
             }
         }
-        guard let local else { return [] }
-        var known = try decodeItem(ItemObject.self, encodeItem(local))
-        if local.retentionMinutes == nil {
-            known["retentionMinutes"] = remote?["retentionMinutes"]
-            known["retentionDays"] = remote?["retentionDays"]
+        if base == nil, let local {
+            var known = try decodeItem(ItemObject.self, encodeItem(local))
+            if local.retentionMinutes == nil {
+                known["retentionMinutes"] = remote?["retentionMinutes"]
+                known["retentionDays"] = remote?["retentionDays"]
+            }
+            let extras = remote?.unknown(excluding: SettingsWire.keys) ?? [:]
+            base = known.addingUnknown(extras)
+            newest = local.updatedAt.date
         }
-        let extras = remote?.unknown(excluding: SettingsWire.keys) ?? [:]
-        let json = try encodeItem(known.addingUnknown(extras))
-        return [try SyncLocalItem(id: Self.id, json: json, newestChange: local.updatedAt.date)]
+        let merged = SyncedSettingFields.reconcile(parseFields(in: remote ?? [:]), store.syncedFields)
+        var item: ItemObject
+        if let base {
+            item = base
+        } else if !merged.isEmpty {
+            item = Self.noOpinion
+        } else {
+            return []
+        }
+        for (key, field) in merged.fields {
+            item[key] = .object(["value": field.value,
+                                 "changedAt": .integer(try ItemTime(field.changedAt).milliseconds)])
+            newest = max(newest, field.changedAt)
+        }
+        return [try SyncLocalItem(id: Self.id, json: encodeItem(item), newestChange: newest)]
     }
 
+    /// The record of a device that has chosen a settings field but never the retention: the largest history
+    /// limit older readers know, no retention keys and the time 0, which every reader takes as no opinion.
+    private static let noOpinion: ItemObject = [
+        "historyLimit": .integer(Int64(HistoryLimit.unlimited.rawValue)),
+        "updatedAt": .integer(0)
+    ]
+
     public func newestChange(in item: SyncIncomingItem) throws(SyncError) -> Date {
-        try decode(item).updatedAt.date
+        let fields = try parseFields(in: decodeItem(ItemObject.self, item.json))
+        return try fields.fields.values.map(\.changedAt).reduce(decode(item).updatedAt.date, max)
     }
 
     public func merge(_ items: [SyncIncomingItem]) throws(SyncError) -> SyncMergeResult {
         var entries = metadata.entries
         var adopted: SyncedSettings?
+        var adoptedFields: SyncedSettingFields?
         for item in items {
             let remote = try decode(item)
             let current = adopted ?? store.syncedSettings
             let currentTime = try current.map { settings throws(SyncError) in try ItemTime(settings.updatedAt) }
-            let local = try current.flatMap { settings throws(SyncError) in
+            var local = try current.flatMap { settings throws(SyncError) in
                 settings.wasChosen ? try ["updatedAt": SettingsWire(settings).version()] : nil
             } ?? [:]
             if let settings = remote.settings, currentTime.map({ remote.updatedAt > $0 }) ?? true {
                 adopted = settings
             }
-            entries[Self.id, default: .init()].extras = try decodeItem(ItemObject.self, item.json)
-            entries[Self.id, default: .init()].receive(["updatedAt": try remote.version()], local: local)
+            let object = try decodeItem(ItemObject.self, item.json)
+            let remoteFields = parseFields(in: object)
+            let localFields = adoptedFields ?? store.syncedFields
+            let settled = SyncedSettingFields.reconcile(localFields, remoteFields)
+            if settled != localFields { adoptedFields = settled }
+            local.merge(try versions(of: localFields)) { _, field in field }
+            var received = ["updatedAt": try remote.version()]
+            received.merge(try versions(of: remoteFields)) { _, field in field }
+            entries[Self.id, default: .init()].extras = object
+            entries[Self.id, default: .init()].receive(received, local: local)
         }
         try metadata.save(entries)
         if let adopted { try apply(adopted) }
+        if let adoptedFields { store.applySyncedFields(adoptedFields) }
         return try SyncMergeResult(items: localItems())
     }
 
     public func acknowledge(_ item: SyncIncomingItem, at position: UInt64) throws(SyncError) {
         var entries = metadata.entries
-        entries[Self.id, default: .init()].settle(["updatedAt": try decode(item).version()])
-        entries[Self.id, default: .init()].extras = try decodeItem(ItemObject.self, item.json)
+        let object = try decodeItem(ItemObject.self, item.json)
+        var settled = ["updatedAt": try decode(item).version()]
+        settled.merge(try versions(of: parseFields(in: object))) { _, field in field }
+        entries[Self.id, default: .init()].settle(settled)
+        entries[Self.id, default: .init()].extras = object
         try metadata.save(entries)
     }
 
@@ -101,6 +141,7 @@ public final class SettingsAdapter: SyncCollectionAdapter {
                 .contains("updatedAt")
         } ?? false
         var entries = try successorEntry(incoming, remote: remote)
+        try rebaseFields(remote: incoming, entry: entry, baselines: baselines)
         if let remote {
             let currentTime = try current.map { settings throws(SyncError) in try ItemTime(settings.updatedAt) }
             if let local, local.updatedAt > remote.updatedAt {
@@ -143,8 +184,51 @@ public final class SettingsAdapter: SyncCollectionAdapter {
     private func successorEntry(_ incoming: SyncIncomingItem?, remote: SettingsWire?)
         throws(SyncError) -> [Data: SyncMetadata.Entry] {
         guard let incoming, let remote else { return [:] }
-        return [Self.id: .init(settled: ["updatedAt": try remote.version()],
-                               extras: try decodeItem(ItemObject.self, incoming.json))]
+        let object = try decodeItem(ItemObject.self, incoming.json)
+        var settled = ["updatedAt": try remote.version()]
+        settled.merge(try versions(of: parseFields(in: object))) { _, field in field }
+        return [Self.id: .init(settled: settled, extras: object)]
+    }
+
+    /// After the account's records were replaced, the server's fields stand, except the ones changed here that
+    /// the server has not seen and that are not older than its copy.
+    private func rebaseFields(remote incoming: SyncIncomingItem?, entry: SyncMetadata.Entry,
+                              baselines: [Data: SyncRebaseBaseline]) throws(SyncError) {
+        let remote = try incoming.map { item throws(SyncError) in
+            try parseFields(in: decodeItem(ItemObject.self, item.json))
+        } ?? SyncedSettingFields()
+        let local = store.syncedFields
+        let changes = try entry.localChanges(versions(of: local), baseline: baselines[Self.id])
+        var result = remote.fields
+        for (key, field) in local.fields where changes.contains(Self.fieldPrefix + key) {
+            if let other = result[key], field.changedAt < other.changedAt { continue }
+            result[key] = field
+        }
+        let settled = SyncedSettingFields(result)
+        if settled != local { store.applySyncedFields(settled) }
+    }
+
+    private static let fieldPrefix = "field."
+
+    /// A field whose change time is not a time cannot be ordered, so it is skipped and the other fields still
+    /// sync, as the rule for a value of the wrong type says.
+    private func parseFields(in object: ItemObject) -> SyncedSettingFields {
+        var result: [String: LauncherField<ItemJSON>] = [:]
+        for key in SyncedSettingFields.Key.allCases.map(\.rawValue) {
+            guard case .object(let body)? = object[key], let clock = body["changedAt"] else { continue }
+            let time: ItemTime
+            do { time = try decodeItem(ItemTime.self, encodeItem(clock)) } catch { continue }
+            result[key] = .init(value: body["value"] ?? .null, changedAt: time.date)
+        }
+        return SyncedSettingFields(result)
+    }
+
+    private func versions(of fields: SyncedSettingFields) throws(SyncError) -> [String: FieldVersion] {
+        var result: [String: FieldVersion] = [:]
+        for (key, field) in fields.fields {
+            result[Self.fieldPrefix + key] = try FieldVersion(field.value, at: ItemTime(field.changedAt))
+        }
+        return result
     }
 }
 
@@ -168,7 +252,7 @@ private struct SettingsWire: Codable {
     }
 
     var settings: SyncedSettings? {
-        guard let limit = HistoryLimit(rawValue: historyLimit) else { return nil }
+        guard updatedAt.milliseconds > 0, let limit = HistoryLimit(rawValue: historyLimit) else { return nil }
         let retention: Int?
         if let days = retentionDays, days >= 0, days <= Int.max / SyncedSettings.minutesPerDay {
             if let minutes = retentionMinutes, Self.legacyDays(minutes) == days {

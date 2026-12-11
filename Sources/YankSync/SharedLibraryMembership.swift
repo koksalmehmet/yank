@@ -30,10 +30,8 @@ public extension SyncAccountCoordinator {
                                        r: genesis, ownerKey: ownerKey)
         let opened = try openedLibrary(summary, libraryID: id, record: record)
         try saveLocalLibrary(record, libraryID: id, access: access)
-        if !opened.isClosed {
-            try await writeLibraryRecord(LoadedLibraryRecord(membership: record, synced: nil, position: nil),
-                                         libraryID: id, access: access)
-        }
+        try await writeLibraryRecord(LoadedLibraryRecord(membership: record, synced: nil, position: nil),
+                                     libraryID: id, access: access)
         return opened
     }
 
@@ -43,7 +41,7 @@ public extension SyncAccountCoordinator {
         defer { end() }
         let access = try await activeAccess()
         try await requireWritable(access)
-        let summary = try await requireOpenLibrary(libraryID: libraryID, access: access)
+        let summary = try await currentLibrarySummary(libraryID: libraryID, access: access)
         let opened = try await openSharedLibrary(summary, libraryID: libraryID, access: access, recover: false)
         var loaded = try await loadLibraryRecord(libraryID: libraryID, access: access)
         let record = loaded.membership
@@ -147,11 +145,7 @@ public extension SyncAccountCoordinator {
         if !loaded.rejoining {
             try saveLocalLibrary(saved, libraryID: parsed.libraryID, access: access)
         }
-        if !opened.isClosed {
-            try await writeLibraryRecord(loaded, libraryID: parsed.libraryID, access: access)
-        } else if loaded.rejoining {
-            throw .http(.libraryClosed)
-        }
+        try await writeLibraryRecord(loaded, libraryID: parsed.libraryID, access: access)
         return opened
     }
 
@@ -171,7 +165,6 @@ public extension SyncAccountCoordinator {
         defer { end() }
         let access = try await activeAccess()
         try await requireWritable(access)
-        _ = try await requireOpenLibrary(libraryID: libraryID, access: access)
         try await performServerCall(access) {
             try await access.client.deleteLibrary(access.keys, id: libraryID)
         }
@@ -190,19 +183,12 @@ public extension SyncAccountCoordinator {
         let authorizedIDs = Set(summaries.map(\.id))
         var opened: [SyncOpenedLibrary] = []
         var failed: [SyncLibraryIssue] = []
-        var unopenedClosedLibraries: [String: Date?] = [:]
         for summary in summaries {
-            if summary.isClosed {
-                unopenedClosedLibraries.updateValue(summary.closureDate, forKey: summary.id)
-            }
             do throws(SyncAccountError) {
                 guard let id = Wire.readHexID(summary.id) else { throw .libraryUnverified }
                 let library = try await openSharedLibrary(summary, libraryID: id, access: access, recover: true,
                                                           rotateIfNeeded: true, onIssue: onIssue)
                 opened.append(library)
-                if library.isClosed { unopenedClosedLibraries.removeValue(forKey: library.idHex) }
-            } catch .http(.libraryClosed) {
-                unopenedClosedLibraries.updateValue(summary.closureDate, forKey: summary.id)
             } catch .libraryActivationPending {
                 continue
             } catch .needsPairingAgain(let retirement) {
@@ -212,7 +198,7 @@ public extension SyncAccountCoordinator {
             } catch {
                 switch error {
                 case .libraryConflict, .http(.network), .http(.unreachable), .http(.badGateway),
-                     .http(.internalServer), .http(.rateLimited), .http(.frozen):
+                     .http(.internalServer), .http(.rateLimited):
                     throw error
                 default:
                     break
@@ -228,8 +214,7 @@ public extension SyncAccountCoordinator {
                 onIssue(issue)
             }
         }
-        return SyncFetchedSharedLibraries(authorizedIDs: authorizedIDs, opened: opened, failed: failed,
-                                          unopenedClosedLibraries: unopenedClosedLibraries)
+        return SyncFetchedSharedLibraries(authorizedIDs: authorizedIDs, opened: opened, failed: failed)
     }
 
     func fetchSharedLibrary(libraryID: Data, knownKey _: Data?, knownEpoch _: UInt64) async throws(SyncAccountError)
@@ -246,13 +231,11 @@ public extension SyncAccountCoordinator {
 }
 
 extension SyncAccountCoordinator {
-    func requireOpenLibrary(libraryID: Data, access: SyncAccountAccess) async throws(SyncAccountError)
+    func currentLibrarySummary(libraryID: Data, access: SyncAccountAccess) async throws(SyncAccountError)
         -> SyncLibrarySummary {
-        let summary = try await performServerCall(access) {
+        try await performServerCall(access) {
             try await access.client.getLibrary(access.keys, id: libraryID)
         }
-        guard !summary.isClosed else { throw .http(.libraryClosed) }
-        return summary
     }
 
     func openSharedLibrary(_ summary: SyncLibrarySummary, libraryID: Data, access: SyncAccountAccess,
@@ -262,7 +245,7 @@ extension SyncAccountCoordinator {
         guard summary.format == YankSync.libraryFormat, summary.id == Wire.hex(libraryID) else {
             throw .libraryUnverified
         }
-        var loaded = try await loadLibraryRecord(libraryID: libraryID, access: access, readOnly: summary.isClosed)
+        var loaded = try await loadLibraryRecord(libraryID: libraryID, access: access)
         guard summary.owner == loaded.membership.owner else { throw .libraryUnverified }
         let target = try libraryCheckpoint(epoch: summary.epoch, r: summary.r, libraryID: libraryID, record: loaded.membership)
         guard target.epoch >= loaded.membership.epoch else { throw .libraryRollback }
@@ -286,7 +269,7 @@ extension SyncAccountCoordinator {
             throw .libraryHistoryConflict
         }
 
-        if isOwner, recover, !summary.isClosed, loaded.membership.pending != nil {
+        if isOwner, recover, loaded.membership.pending != nil {
             if let recovered = try await resumeLibraryRotation(libraryID: libraryID, summary: summary, loaded: loaded,
                                                                 access: access) {
                 return try openedLibrary(recovered.summary, libraryID: libraryID, record: recovered.record,
@@ -298,16 +281,12 @@ extension SyncAccountCoordinator {
             return try await openSharedLibrary(refreshed, libraryID: libraryID, access: access, recover: false)
         }
 
-        if !isOwner || summary.isClosed, let last = walk.last, let newKey = history.boxes[last] {
+        if !isOwner, let last = walk.last, let newKey = history.boxes[last] {
             let pending = loaded.membership.pending
             if isOwner, pending?.key != Wire.base64URL(newKey) { throw .libraryUnverified }
             loaded.membership.finalize(last.checkpoint, key: newKey, pins: isOwner ? pending?.pins : nil)
             if last.checkpoint != target, !loaded.rejoining {
-                if summary.isClosed {
-                    try saveLocalLibrary(loaded.membership, libraryID: libraryID, access: access)
-                } else {
-                    loaded = try await writeLibraryRecord(loaded, libraryID: libraryID, access: access)
-                }
+                loaded = try await writeLibraryRecord(loaded, libraryID: libraryID, access: access)
             }
         }
         guard target == loaded.membership.checkpoint else {
@@ -319,7 +298,7 @@ extension SyncAccountCoordinator {
         }
 
         var notice: String?
-        if isOwner, !summary.isClosed {
+        if isOwner {
             if recover, target.epoch > 1 {
                 try await resumeFinalizedActivation(libraryID: libraryID, summary: summary, record: loaded.membership,
                                                     history: history, access: access)
@@ -330,10 +309,6 @@ extension SyncAccountCoordinator {
             notice = "Member keys conflict. Affected members need a new invite."
         }
         let opened = try openedLibrary(summary, libraryID: libraryID, record: loaded.membership, notice: notice)
-        if opened.isClosed {
-            try saveLocalLibrary(loaded.membership, libraryID: libraryID, access: access, rejoining: loaded.rejoining)
-            return opened
-        }
         loaded = try await writeLibraryRecord(loaded, libraryID: libraryID, access: access)
         if isOwner, rotateIfNeeded, (summary.needsRekey || loaded.membership.hasPinConflict) {
             let snapshot = try await libraryRotationSnapshot(libraryID: libraryID, summary: summary,
@@ -366,7 +341,7 @@ extension SyncAccountCoordinator {
         return SyncOpenedLibrary(id: libraryID, idHex: summary.id, name: name, key: key, r: r, epoch: record.epoch,
                                  position: summary.position, owner: summary.owner, members: summary.members,
                                  rekeyRequired: summary.needsRekey || record.hasPinConflict || record.pending != nil,
-                                 notice: notice, closed: summary.closed, closesAt: summary.closureDate)
+                                 notice: notice)
     }
 
     private func openLibraryName(salt: String, ciphertext: String, libraryID: Data, epoch: UInt64,

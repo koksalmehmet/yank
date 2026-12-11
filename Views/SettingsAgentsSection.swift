@@ -11,8 +11,8 @@ struct SettingsAgentsSection: View {
     @State private var actionError: String?
 
     var body: some View {
-        YankSettingsGroup("Agents", setting: .mcpAgents) {
-            YankSettingsToggle("mcp.server", title: "Local MCP server", isOn: Binding(
+        Group {
+            YankSettingsToggle(.mcpAgents, isOn: Binding(
                 get: { settings.mcpServerEnabled },
                 set: { enabled in
                     actionError = nil
@@ -21,26 +21,21 @@ struct SettingsAgentsSection: View {
             ))
             if settings.mcpServerEnabled, let mcpServer {
                 statusRow(mcpServer.state)
-            }
-            if let mcpServer {
                 ForEach(mcpServer.agentStore.agents) { agent in
                     agentRow(agent, isRunning: mcpServer.isAgentRunning(agent.id), server: mcpServer)
                 }
-            }
-            YankSettingsRow("mcp.connect", title: "Connected agents") {
-                Button("Connect an agent…") {
-                    actionError = nil
-                    showingConnectSheet = true
+                YankSettingsRow("mcp.connect", title: "Connected agents") {
+                    Button("Connect an agent…") {
+                        actionError = nil
+                        showingConnectSheet = true
+                    }
+                    .sheet(isPresented: $showingConnectSheet) {
+                        MCPConnectAgentSheet(mcpServer: mcpServer)
+                    }
                 }
-                .disabled(mcpServer == nil)
             }
             if let actionError {
                 note(actionError, color: Color.yankDanger)
-            }
-        }
-        .sheet(isPresented: $showingConnectSheet) {
-            if let mcpServer {
-                MCPConnectAgentSheet(mcpServer: mcpServer)
             }
         }
     }
@@ -199,9 +194,7 @@ private struct MCPConnectAgentSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Create Token", action: createAgent)
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.active.color)
-                    .foregroundStyle(AppTheme.active.onAccent)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
                     .disabled(trimmed.isEmpty)
             }
@@ -245,9 +238,7 @@ private struct MCPConnectAgentSheet: View {
                     self.connection = nil
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.active.color)
-                .foregroundStyle(AppTheme.active.onAccent)
+                .buttonStyle(YankButtonStyle(role: .primary))
                 .keyboardShortcut(.defaultAction)
             }
         }

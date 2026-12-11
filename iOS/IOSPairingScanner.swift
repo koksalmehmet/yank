@@ -8,7 +8,7 @@ import VisionKit
 
 @MainActor
 enum IOSPairingCamera {
-    static let unavailableMessage = "Allow the camera in Settings to scan, or type the code."
+    static let unavailableMessage = "Allow the camera in Settings to scan, or paste the link."
 
     static func requestAccess() async -> Bool {
         guard DataScannerViewController.isSupported else { return false }
@@ -24,61 +24,135 @@ enum IOSPairingCamera {
     }
 }
 
+/// What a scanned or pasted link asks for: join with a pairing code, or set up the first device with an invite.
+enum IOSScannedLink {
+    case pairing(address: SyncServerAddress, code: String)
+    case invite(SyncInviteLink)
+
+    private static let legacyPairingPrefix = "yank-pair:"
+
+    /// Accepts `<server>/pair#<code>`, `<server>/invite#<invite>` and the `yank-pair:<server>#<code>` older builds show.
+    init?(parsing text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let link = SyncPairingLink(parsing: trimmed), Self.isPairingCode(link.code) {
+            self = .pairing(address: link.address, code: YankSyncPresentation.groupedCode(link.code))
+        } else if let invite = SyncInviteLink(parsing: trimmed) {
+            self = .invite(invite)
+        } else if trimmed.hasPrefix(Self.legacyPairingPrefix) {
+            let parts = trimmed.dropFirst(Self.legacyPairingPrefix.count).split(separator: "#", omittingEmptySubsequences: false)
+            guard parts.count == 2, let address = try? SyncServerAddress(String(parts[0])),
+                  Self.isPairingCode(String(parts[1])) else { return nil }
+            self = .pairing(address: address, code: YankSyncPresentation.groupedCode(String(parts[1])))
+        } else {
+            return nil
+        }
+    }
+
+    private static func isPairingCode(_ code: String) -> Bool {
+        !code.contains(where: { $0.isWhitespace || $0 == "-" })
+            && (try? YankSync(primitives: AppleSyncPrimitives()).readPairingCode(code)) != nil
+    }
+}
+
+/// The title row of the Add device screens: the name on the left, a close button on the right.
+struct IOSAddDeviceHeader: View {
+    var title = "Add device"
+    let close: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.yank(.title3, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 17, weight: .regular))
+                    .frame(width: ControlTarget.touch, height: ControlTarget.touch)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Close")
+        }
+        .padding(.leading, Space.xl)
+        .padding(.trailing, Space.md)
+    }
+}
+
 struct IOSPairingScanner: View {
     let preview: Bool
     let initiallyInvalid: Bool
+    var notice: String? = nil
     let cancel: () -> Void
     let unavailable: () -> Void
-    let scanned: (SyncServerAddress, String) -> Void
+    let scanned: (IOSScannedLink) -> Void
     @State private var invalid = false
     @State private var finished = false
 
     private static let invalidMessage = "That is not a Yank pairing code."
+    private static let viewportSize: CGFloat = 280
+    private static let viewportRadius: CGFloat = 28
+    private static let viewportBorder: CGFloat = 4
+    private static let pasteButtonFill = Color(white: 0.165)
+
+    private var message: String? {
+        if let notice { return notice }
+        return initiallyInvalid || invalid ? Self.invalidMessage : nil
+    }
 
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .bottom) {
-                if preview {
-                    Color.black.ignoresSafeArea()
-                } else {
-                    PairingCameraView(recognized: recognize, unavailable: cameraUnavailable)
-                        .ignoresSafeArea(edges: .bottom)
-                }
-                if initiallyInvalid || invalid {
-                    Text(Self.invalidMessage)
-                        .font(.yank(.body))
-                        .multilineTextAlignment(.center)
-                        .padding(Space.lg)
-                        .background(Color.yankRaised, in: RoundedRectangle(cornerRadius: Radius.md))
-                        .padding(Space.xl)
-                        .onAppear { AccessibilityNotification.Announcement(Self.invalidMessage).post() }
-                }
+        VStack(spacing: Space.xxxl) {
+            IOSAddDeviceHeader(close: cancel)
+            Spacer(minLength: 0)
+            Text("Scan the code on your other device")
+                .font(.yank(.title3))
+                .multilineTextAlignment(.center)
+            viewport
+            if let message {
+                Text(message)
+                    .font(.yank(.subheadline))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.horizontal, Space.xl)
+                    .onAppear { AccessibilityNotification.Announcement(message).post() }
             }
-            .navigationTitle("Scan QR Code")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: cancel)
-                }
+            Spacer(minLength: 0)
+            Button { recognize(UIPasteboard.general.string) } label: {
+                Text("Paste link")
+                    .font(.yank(.body, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
+                    .background(Self.pasteButtonFill, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+            }
+            .padding(.horizontal, Space.xxxl)
+            .padding(.bottom, Space.xl)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .tint(.white)
+        .preferredColorScheme(.dark)
+    }
+
+    private var viewport: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.viewportRadius, style: .continuous)
+        return ZStack {
+            if !preview {
+                PairingCameraView(recognized: recognize, unavailable: cameraUnavailable)
             }
         }
+        .frame(width: Self.viewportSize, height: Self.viewportSize)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.white, lineWidth: Self.viewportBorder))
+        .accessibilityLabel("Camera")
     }
 
     private func recognize(_ payload: String?) {
         guard !finished else { return }
-        let prefix = "yank-pair:"
-        if let payload, payload.hasPrefix(prefix) {
-            let parts = payload.dropFirst(prefix.count).split(separator: "#", omittingEmptySubsequences: false)
-            if parts.count == 2,
-               let address = try? SyncServerAddress(String(parts[0])),
-               !parts[1].contains(where: { $0.isWhitespace || $0 == "-" }),
-               (try? YankSync(primitives: AppleSyncPrimitives()).readPairingCode(String(parts[1]))) != nil {
-                finished = true
-                scanned(address, YankSyncPresentation.groupedCode(String(parts[1])))
-                return
-            }
+        guard let link = payload.flatMap(IOSScannedLink.init(parsing:)) else {
+            invalid = true
+            return
         }
-        invalid = true
+        finished = true
+        scanned(link)
     }
 
     private func cameraUnavailable() {
@@ -88,7 +162,7 @@ struct IOSPairingScanner: View {
     }
 }
 
-private struct PairingCameraView: UIViewControllerRepresentable {
+struct PairingCameraView: UIViewControllerRepresentable {
     let recognized: (String?) -> Void
     let unavailable: () -> Void
 

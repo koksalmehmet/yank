@@ -13,27 +13,63 @@ internal sealed class TrayIcon
     private readonly DispatcherTimer _dip = new() { Interval = TimeSpan.FromMilliseconds(Metrics.TrayDipMilliseconds) };
     private nint _icon;
     private bool _paused;
+    private bool _recording;
+    private const string RecordingTip = "Yank is recording a meeting";
+    private const string IdleTip = "Yank";
     private bool _added;
+    private bool _visible;
 
-    public TrayIcon(nint hwnd)
+    public TrayIcon(nint hwnd, bool visible)
     {
         _hwnd = hwnd;
+        _visible = visible;
         _dip.Tick += (_, _) =>
         {
             _dip.Stop();
             Update(shift: 0);
         };
+        Theme.Changed += () => Update(shift: 0);
         Update(shift: 0);
+    }
+
+    /// <summary>Shows or hides the icon without forgetting its state. A hidden icon stays hidden through every later update.</summary>
+    public void SetVisible(bool visible)
+    {
+        if (_visible == visible)
+        {
+            return;
+        }
+
+        _visible = visible;
+        if (visible)
+        {
+            Update(shift: 0);
+        }
+        else
+        {
+            Remove();
+        }
     }
 
     public void SetPaused(bool paused)
     {
-        if (_paused == paused && _added)
+        if (_paused == paused && (_added || !_visible))
         {
             return;
         }
 
         _paused = paused;
+        Update(shift: 0);
+    }
+
+    public void SetRecording(bool recording)
+    {
+        if (_recording == recording)
+        {
+            return;
+        }
+
+        _recording = recording;
         Update(shift: 0);
     }
 
@@ -65,7 +101,12 @@ internal sealed class TrayIcon
 
     private void Update(int shift)
     {
-        var next = Native.BrandIcon(shift, _paused);
+        if (!_visible)
+        {
+            return;
+        }
+
+        var next = Native.BrandIcon(shift, _paused, Theme.Dark, _recording);
         var data = Data();
         data.hIcon = next;
         var ok = Native.Shell_NotifyIcon(_added ? Native.NimModify : Native.NimAdd, ref data);
@@ -89,6 +130,6 @@ internal sealed class TrayIcon
         uID = IconId,
         uFlags = Native.NifMessage | Native.NifIcon | Native.NifTip,
         uCallbackMessage = Native.TrayCallback,
-        szTip = "Yank",
+        szTip = _recording ? RecordingTip : IdleTip,
     };
 }

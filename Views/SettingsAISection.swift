@@ -7,13 +7,16 @@ import SwiftUI
 struct SettingsAISection: View {
     @Bindable var settings: LauncherAISettings
     var setting: String? = nil
+    @State private var address = ""
+    @FocusState private var editingAddress: Bool
     @State private var key = ""
+    @State private var keyEndpoint: ChatCompletionsLauncherAI.Endpoint?
     @State private var keyError: String?
     @State private var confirmKeyRemoval = false
     @State private var keyRemovalMessage: String?
 
     var body: some View {
-        YankSettingsGroup("AI") {
+        Group {
             let unavailable = MacLauncherAI.unavailableReason
             YankSettingsRow(.ai) {
                 Picker("AI provider", selection: $settings.provider) {
@@ -26,16 +29,15 @@ struct SettingsAISection: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            YankSettingsToggle(.aiHideSecrets, isOn: $settings.hideSecrets)
             if let unavailable {
                 note(unavailable)
             }
             if showsService {
+                YankSettingsToggle(.aiHideSecrets, isOn: $settings.hideSecrets)
                 serviceFields
-            }
-            YankSettingsRow(.aiRemoveKeys) {
-                Button("Remove…", role: .destructive) { confirmKeyRemoval = true }
-                    .accessibilityLabel("Remove saved API keys")
+                if settings.serviceKind == .endpoint {
+                    removeKeysRow
+                }
             }
             if let keyRemovalMessage {
                 note(keyRemovalMessage, color: keyError == nil ? .secondary : .yankDanger)
@@ -44,29 +46,83 @@ struct SettingsAISection: View {
                     }
             }
         }
-        .alert("Remove Saved API Keys?", isPresented: $confirmKeyRemoval) {
-            Button("Cancel", role: .cancel) {}
-            Button("Remove Keys", role: .destructive, action: removeSavedKeys)
-        } message: {
-            Text("This removes saved Launcher AI keys for all service addresses on this Mac.")
+    }
+
+    private var removeKeysRow: some View {
+        YankSettingsRow(.aiRemoveKeys) {
+            Button("Remove…", role: .destructive) { confirmKeyRemoval = true }
+                .accessibilityLabel("Remove saved API keys")
+                .alert("Remove Saved API Keys?", isPresented: $confirmKeyRemoval) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Remove Keys", role: .destructive, action: removeSavedKeys)
+                } message: {
+                    Text("This removes saved Launcher AI keys for all service addresses on this Mac.")
+                }
         }
     }
 
     private var showsService: Bool {
         settings.provider == .ownService ||
-            [LauncherSetting.aiAddress, .aiModel, .aiKey].contains { $0.rawValue == setting }
+            [LauncherSetting.aiAddress, .aiModel, .aiSpeechModel, .aiKey].contains { $0.rawValue == setting }
     }
 
+    @ViewBuilder
     private var serviceFields: some View {
+        YankSettingsRow(.aiServiceKind) {
+            Picker("Talks to", selection: $settings.serviceKind) {
+                ForEach(LauncherAISettings.ServiceKind.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        if settings.serviceKind == .agent {
+            agentFields
+        } else {
+            endpointFields
+        }
+    }
+
+    private var agentFields: some View {
+        let found = AgentCLI.allCases.filter { settings.agentLocation?.executables[$0] != nil }
+        return Group {
+            if found.isEmpty {
+                note("No Claude Code or Codex was found on this Mac.")
+            } else {
+                YankSettingsRow(.aiAgent) {
+                    Picker("Agent", selection: $settings.agent) {
+                        ForEach(found, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            YankSettingsRow(.aiFindAgents) {
+                Button("Find") { Task { await settings.findAgents() } }
+            }
+            if settings.provider == .ownService {
+                note("When you ask the agent, its text goes to the service that agent uses. Yank keeps no key for it.")
+            }
+        }
+        .task { if settings.agentLocation == nil { await settings.findAgents() } }
+    }
+
+    private var endpointFields: some View {
         let endpoint = settings.endpoint
         return Group {
             YankSettingsRow(.aiAddress) {
-                TextField("Base address", text: $settings.address, prompt: Text("https://…"))
+                TextField("Base address", text: $address, prompt: Text("https://…"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
+                    .focused($editingAddress)
+                    .onSubmit(saveAddress)
+                    .onAppear { address = settings.address }
+                    .onChange(of: editingAddress) { _, editing in
+                        if !editing { saveAddress() }
+                    }
+                    .onDisappear(perform: saveAddress)
             }
-            if !settings.address.isEmpty && endpoint == nil {
+            if !address.isEmpty && ChatCompletionsLauncherAI.Endpoint(address) == nil {
                 note("Use HTTPS for remote addresses. HTTP is allowed for loopback addresses.", color: .yankDanger)
             }
             YankSettingsRow(.aiModel) {
@@ -75,32 +131,47 @@ struct SettingsAISection: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
             }
+            YankSettingsRow(.aiSpeechModel) {
+                TextField("Provider speech model", text: $settings.speechModel, prompt: Text(SpeechProvider.defaultModel))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 240)
+            }
             YankSettingsRow(.aiKey) {
                 SecureField("API key", text: Binding(get: { key }, set: { value in
+                    guard address == settings.address, let endpoint = settings.endpoint, endpoint == keyEndpoint else { return }
                     key = value
-                    guard let endpoint else { return }
                     keyRemovalMessage = nil
                     keyOperation { try settings.saveKey(value, for: endpoint) }
                 }), prompt: endpoint?.isLoopback == true ? Text("Optional") : nil)
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
-                    .disabled(endpoint == nil)
+                    .disabled(endpoint == nil || ChatCompletionsLauncherAI.Endpoint(address) != endpoint)
+                    .onChange(of: endpoint, initial: true) { _, endpoint in
+                        key = ""
+                        keyEndpoint = endpoint
+                        keyOperation {
+                            if let endpoint { key = try settings.loadKey(for: endpoint) }
+                        }
+                    }
+                    .onDisappear {
+                        key = ""
+                        keyEndpoint = nil
+                    }
             }
             if let keyError { note(keyError, color: .yankDanger) }
             if settings.provider == .ownService {
                 note("When you run an AI command, its text is sent to the address you entered.")
             }
         }
-        .onChange(of: endpoint, initial: true) { _, endpoint in
-            key = ""
-            keyOperation {
-                if let endpoint { key = try settings.loadKey(for: endpoint) }
-            }
-        }
-        .onDisappear {
-            key = ""
-            keyError = nil
+    }
+
+    private func saveAddress() {
+        guard address != settings.address else { return }
+        keyOperation {
+            try settings.saveAddress(address)
+            keyRemovalMessage = nil
         }
     }
 

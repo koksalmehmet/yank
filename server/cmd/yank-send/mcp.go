@@ -224,6 +224,8 @@ func publicToolError(err error) string {
 		return "frozen"
 	case "the item is too large":
 		return "too-large"
+	case "the account is out of space":
+		return "quota-exceeded"
 	case "the inbox token was refused":
 		return "unauthorized"
 	default:

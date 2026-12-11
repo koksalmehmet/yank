@@ -6,6 +6,7 @@ package com.thepatientzero.yank.data
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.room.withTransaction
 import com.thepatientzero.yank.sync.SyncCrypto
 import com.thepatientzero.yank.sync.SyncEngine
@@ -31,7 +32,6 @@ import java.time.ZoneId
 enum class ClipKind { TEXT, LINK, COLOR, CODE, IMAGE }
 
 enum class ClipTimeGroup(val title: String) {
-    PINNED("Pinned"),
     TODAY("Today"),
     YESTERDAY("Yesterday"),
     EARLIER("Earlier"),
@@ -42,6 +42,12 @@ data class ClipClassification(
     val swatchColorInt: Int?,
 )
 
+sealed interface ClipSaveResult {
+    data class Saved(val name: String, val alreadySaved: Boolean, val readPage: String?) : ClipSaveResult
+
+    data class Failed(val message: String) : ClipSaveResult
+}
+
 class ClipRepository(
     private val context: Context,
     private val database: YankDatabase,
@@ -49,6 +55,8 @@ class ClipRepository(
 ) {
     private val clipDao = database.clipDao()
     private val snippetDao = database.snippetDao()
+    private val quicklinkDao = database.quicklinkDao()
+    private val savedItemDao = database.savedItemDao()
     private val clipsDir: File = File(context.filesDir, CLIPS_DIR_NAME).apply { mkdirs() }
     private val stagingDir: File = File(context.filesDir, STAGING_DIR_NAME).apply { mkdirs() }
 
@@ -60,12 +68,14 @@ class ClipRepository(
         Build.MODEL?.takeIf { it.isNotBlank() },
     ).joinToString(" ").ifBlank { "Android" }
 
+    /** The notes, pages, meetings and files of Saved. */
+    val saved = SavedRepository(context, database, activeAccountProvider, ::stagingDirectory, deviceName)
+
     fun observeLiveClips(): Flow<List<ClipEntity>> = clipDao.observeLiveClips()
 
     fun observeLiveSnippets(): Flow<List<SnippetEntity>> = snippetDao.observeAllLiveSnippets()
 
-    fun observeLiveClipCountOutsideAccount(accountId: String): Flow<Int> =
-        clipDao.observeLiveClipCountOutsideAccount(accountId)
+    fun observeLiveQuicklinks(): Flow<List<QuicklinkEntity>> = quicklinkDao.observeAllLiveQuicklinks()
 
     suspend fun getClipById(id: String): ClipEntity? =
         withContext(Dispatchers.IO) { clipDao.getById(id) }
@@ -238,6 +248,240 @@ class ClipRepository(
         }
     }
 
+    /**
+     * Saves a clip to Saved under a name and an optional keyword. Text becomes a text item and an address becomes a
+     * link. The next sync uploads it. Returns what the person must fix, or null once it is saved.
+     */
+    suspend fun saveClipToSaved(clipId: String, name: String, keywordInput: String): String? = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val clip = clipDao.getById(clipId)?.takeIf { it.deletedAtMs == null }
+                ?: return@withTransaction "That clip is gone."
+            val text = SavedContent.textOf(clip) ?: return@withTransaction "Only text and links can be saved."
+            val title = name.trim()
+            if (title.isEmpty()) return@withTransaction "Give it a name."
+            val keyword = SavedContent.keywordFrom(keywordInput)
+            if (keyword.any { it.isWhitespace() }) return@withTransaction "A keyword has no spaces."
+            if (keyword.isNotEmpty() &&
+                (snippetDao.countLiveWithKeyword(keyword) > 0 || quicklinkDao.countLiveWithKeyword(keyword) > 0 ||
+                    savedItemDao.countLiveWithKeyword(keyword) > 0)
+            ) {
+                return@withTransaction "Another Saved item already uses ;$keyword."
+            }
+            val now = System.currentTimeMillis()
+            insertSaved(
+                id = SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH)),
+                text = text,
+                name = title,
+                keyword = keyword.ifEmpty { null },
+                createdAtMs = now,
+                stamp = now,
+            )
+            null
+        }
+    }
+
+    suspend fun saveClip(clipId: String): ClipSaveResult = withContext(Dispatchers.IO) {
+        val clip = clipDao.getById(clipId)?.takeIf { it.deletedAtMs == null } ?: return@withContext ClipSaveResult.Failed("That clip is gone.")
+        if (clip.type == TYPE_IMAGE) return@withContext saveImageClip(clip)
+        val text = fullTextFor(clip)?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext ClipSaveResult.Failed("There is nothing to save.")
+        when {
+            SavedContent.isLink(text) && SavedRecord.isWebAddress(text) -> {
+                val address = LinkCleaner.load(context).clean(text)
+                val existing = saved.existingPage(address)
+                val page = saved.savePage(address, existing?.name ?: address, readableText = null)
+                    ?: return@withContext ClipSaveResult.Failed("Could not save this link.")
+                ClipSaveResult.Saved(page.name, alreadySaved = existing != null, readPage = address)
+            }
+            text.toByteArray(Charsets.UTF_8).size <= SavedRecord.MAX_NOTE_BYTES -> {
+                val existing = saved.existingNote(text)
+                val note = existing ?: saved.createNote(text) ?: return@withContext ClipSaveResult.Failed("Could not save this text.")
+                ClipSaveResult.Saved(note.name, alreadySaved = existing != null, readPage = null)
+            }
+            else -> saveLongText(text)
+        }
+    }
+
+    private suspend fun saveImageClip(clip: ClipEntity): ClipSaveResult {
+        val filename = clip.imageFilename ?: return ClipSaveResult.Failed("The image is not on this phone.")
+        val file = imageFileFor(filename).takeIf { it.isFile } ?: return ClipSaveResult.Failed("The image is not on this phone.")
+        val extension = file.extension
+        val name = displayTitle(clip).replace('/', '-').takeCharacters(SavedRecord.MAX_NAME_CHARACTERS)
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: OCTET_STREAM
+        return fileResult(saved.saveLocalFile(file, "$name.$extension", mime, SavedRecord.ORIGIN_SAVE, kept = true))
+    }
+
+    private suspend fun saveLongText(text: String): ClipSaveResult {
+        val staged = File(stagingDirectory(), "long_text_${SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH))}.txt")
+        return try {
+            staged.writeText(text, Charsets.UTF_8)
+            val name = SavedContent.nameFor(text).replace('/', '-')
+            fileResult(saved.saveLocalFile(staged, "$name.txt", TEXT_PLAIN, SavedRecord.ORIGIN_SAVE, kept = true))
+        } finally {
+            staged.delete()
+        }
+    }
+
+    private fun fileResult(result: SaveFileResult): ClipSaveResult = when (result) {
+        is SaveFileResult.Saved -> ClipSaveResult.Saved(result.item.name, alreadySaved = false, readPage = null)
+        is SaveFileResult.AlreadySaved -> ClipSaveResult.Saved(result.item.name, alreadySaved = true, readPage = null)
+        is SaveFileResult.Failed -> ClipSaveResult.Failed(result.message)
+    }
+
+    /** Adds a text item or a link to Saved, whichever [text] is. It waits for upload. */
+    private suspend fun insertSaved(
+        id: String,
+        text: String,
+        name: String,
+        keyword: String?,
+        createdAtMs: Long,
+        stamp: Long,
+    ) {
+        val accountId = activeAccountProvider().orEmpty()
+        if (SavedContent.isLink(text)) {
+            quicklinkDao.upsert(
+                QuicklinkEntity(
+                    id = id,
+                    syncAccountId = accountId,
+                    name = name,
+                    nameChangedAtMs = stamp,
+                    keyword = keyword,
+                    keywordChangedAtMs = stamp,
+                    group = null,
+                    groupChangedAtMs = stamp,
+                    address = text.trim(),
+                    addressChangedAtMs = stamp,
+                    createdAtMs = createdAtMs,
+                    deleted = false,
+                    deletedChangedAtMs = stamp,
+                    syncPosition = 0L,
+                    dirty = true,
+                ),
+            )
+        } else {
+            snippetDao.upsert(
+                SnippetEntity(
+                    id = id,
+                    syncAccountId = accountId,
+                    name = name,
+                    nameChangedAtMs = stamp,
+                    keyword = keyword,
+                    keywordChangedAtMs = stamp,
+                    group = null,
+                    groupChangedAtMs = stamp,
+                    text = text,
+                    textChangedAtMs = stamp,
+                    createdAtMs = createdAtMs,
+                    deleted = false,
+                    deletedChangedAtMs = stamp,
+                    syncPosition = 0L,
+                    dirty = true,
+                ),
+            )
+        }
+    }
+
+    /** Removes a text item from Saved. It stays as a deletion, with empty content, until it has synced. */
+    suspend fun removeSnippet(id: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val snippet = snippetDao.getById(id)?.takeIf { !it.deleted } ?: return@withTransaction
+            val now = deletionClock(snippet, snippet.textChangedAtMs)
+            snippetDao.upsert(
+                snippet.copy(
+                    name = "",
+                    nameChangedAtMs = now,
+                    keyword = null,
+                    keywordChangedAtMs = now,
+                    group = null,
+                    groupChangedAtMs = now,
+                    text = "",
+                    textChangedAtMs = now,
+                    deleted = true,
+                    deletedChangedAtMs = now,
+                    dirty = true,
+                ),
+            )
+        }
+    }
+
+    /** Removes a link from Saved. It stays as a deletion, with empty content, until it has synced. */
+    suspend fun removeQuicklink(id: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val link = quicklinkDao.getById(id)?.takeIf { !it.deleted } ?: return@withTransaction
+            val now = deletionClock(link, link.addressChangedAtMs)
+            quicklinkDao.upsert(
+                link.copy(
+                    name = "",
+                    nameChangedAtMs = now,
+                    keyword = null,
+                    keywordChangedAtMs = now,
+                    group = null,
+                    groupChangedAtMs = now,
+                    address = "",
+                    addressChangedAtMs = now,
+                    deleted = true,
+                    deletedChangedAtMs = now,
+                    dirty = true,
+                ),
+            )
+        }
+    }
+
+    /** A time later than every clock of the item, so that a deletion wins over what other devices hold. */
+    private fun deletionClock(item: SavedFields, contentClock: Long): Long = maxOf(
+        System.currentTimeMillis(),
+        item.nameChangedAtMs + 1L,
+        item.keywordChangedAtMs + 1L,
+        item.groupChangedAtMs + 1L,
+        item.deletedChangedAtMs + 1L,
+        contentClock + 1L,
+    )
+
+    /**
+     * Moves pinned and bookmarked text clips into Saved. A Saved item keeps the clip's id and takes its field times
+     * from the clip, so a copy made on another device merges into it. The clip stays, without pin and bookmark.
+     * Images and long text cannot become Saved; they keep their pin. Running it again moves only what is new.
+     * Returns how many clips moved.
+     */
+    suspend fun migrateProtectedClipsToSaved(): Int = withContext(Dispatchers.IO) {
+        val activeAccount = activeAccountProvider()
+        database.withTransaction {
+            var moved = 0
+            for (clip in clipDao.getProtectedLiveClips()) {
+                val text = SavedContent.textOf(clip) ?: continue
+                if (snippetDao.getById(clip.id) == null && quicklinkDao.getById(clip.id) == null) {
+                    insertSaved(
+                        id = clip.id,
+                        text = text,
+                        name = SavedContent.nameFor(text),
+                        keyword = null,
+                        createdAtMs = clip.timestampMs,
+                        stamp = maxOf(clip.pinnedAtMs, clip.bookmarkedAtMs, clip.tagsAtMs),
+                    )
+                }
+                val releasedAt = maxOf(
+                    System.currentTimeMillis(),
+                    clip.pinnedAtMs + 1L,
+                    clip.bookmarkedAtMs + 1L,
+                    clip.tagsAtMs + 1L,
+                )
+                clipDao.upsert(
+                    clip.copy(
+                        isPinned = false,
+                        isBookmarked = false,
+                        pinnedAtMs = releasedAt,
+                        bookmarkedAtMs = releasedAt,
+                        tagsAtMs = releasedAt,
+                        modifiedAtMs = maxOf(clip.modifiedAtMs, releasedAt),
+                        dirty = clip.dirty || (activeAccount != null && clip.syncAccountId == activeAccount),
+                        localRevision = clip.localRevision + 1L,
+                    ),
+                )
+                moved += 1
+            }
+            moved
+        }
+    }
+
     suspend fun togglePin(id: String): ClipEntity? = withContext(Dispatchers.IO) {
         val activeAccount = activeAccountProvider()
         database.withTransaction {
@@ -405,6 +649,7 @@ class ClipRepository(
             }
             syncedDelete to collectUnreferencedFiles(candidateImages, candidateTexts)
         }
+        saved.deleteAllFileClips()
         deleteFiles(filesToDelete)
         anySyncedDelete
     }
@@ -509,19 +754,10 @@ class ClipRepository(
     suspend fun countClipsOlderThan(retention: RetentionPeriod): Int = withContext(Dispatchers.IO) {
         if (retention.days <= 0) return@withContext 0
         val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
-        clipDao.getClipsOlderThan(cutoffMs).count { !isProtected(it) }
+        clipDao.getClipsOlderThan(cutoffMs).count { !isProtected(it) } + saved.countFileClipsOlderThan(cutoffMs)
     }
 
-    suspend fun countClipsExceedingLimit(limit: HistoryClipLimit): Int = withContext(Dispatchers.IO) {
-        if (limit.count <= 0) return@withContext 0
-        val unprotectedCount = unprotectedLiveClipsNewestFirst().size
-        (unprotectedCount - limit.count).coerceAtLeast(0)
-    }
-
-    suspend fun pruneHistory(
-        retention: RetentionPeriod,
-        historyLimit: HistoryClipLimit? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
+    suspend fun pruneHistory(retention: RetentionPeriod): Boolean = withContext(Dispatchers.IO) {
         val filesToDelete = try {
             database.withTransaction {
                 val candidateImages = linkedSetOf<String>()
@@ -535,18 +771,18 @@ class ClipRepository(
                         clipDao.deleteById(clip.id)
                     }
                 }
-                if (historyLimit != null && historyLimit.count > 0) {
-                    val overflow = unprotectedLiveClipsNewestFirst().drop(historyLimit.count)
-                    for (clip in overflow) {
-                        clip.imageFilename?.let(candidateImages::add)
-                        clip.textFilename?.let(candidateTexts::add)
-                        clipDao.deleteById(clip.id)
-                    }
+                for (clip in unprotectedLiveClipsNewestFirst().drop(CLIP_CEILING)) {
+                    clip.imageFilename?.let(candidateImages::add)
+                    clip.textFilename?.let(candidateTexts::add)
+                    clipDao.deleteById(clip.id)
                 }
                 collectUnreferencedFiles(candidateImages, candidateTexts)
             }
         } catch (_: UnreadableClipTagsException) {
             return@withContext false
+        }
+        if (retention.days > 0) {
+            saved.pruneFileClips(System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY)
         }
         deleteFiles(filesToDelete)
         true
@@ -558,12 +794,18 @@ class ClipRepository(
         const val TYPE_TEXT = "text"
         const val TYPE_IMAGE = "image"
         const val INLINE_TEXT_LIMIT_BYTES = 50_000
+
         const val PREVIEW_TEXT_LENGTH = 500
+
+        /** The most clips kept whatever "Keep clips for" says; Saved clips do not count. */
+        const val CLIP_CEILING = 10_000
         private const val TAG = "YankClipRepository"
         private const val CLIPS_DIR_NAME = "clips"
         private const val STAGING_DIR_NAME = "sync_staging"
         private const val MILLIS_PER_DAY = 86_400_000L
         private const val MAX_TITLE_LENGTH = 120
+        private const val OCTET_STREAM = "application/octet-stream"
+        private const val TEXT_PLAIN = "text/plain"
         private const val MAX_COLOR_TEXT_LENGTH = 48
 
         private val HEX_COLOR_REGEX = Regex("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
@@ -609,20 +851,14 @@ class ClipRepository(
             }
         }
 
-        fun subtitleFor(clip: ClipEntity, nowMs: Long = System.currentTimeMillis()): String {
+        /** Row meta from the boards: "MacBook Pro · 5m" for a clip from another device, "2m" for this one. */
+        fun metaFor(clip: ClipEntity, thisDeviceName: String, nowMs: Long = System.currentTimeMillis()): String {
             val age = compactAge(clip.timestampMs, nowMs)
-            val source = clip.sourceApp?.takeIf { it.isNotBlank() }
-            return if (clip.isPinned && source != null) {
-                source
-            } else if (source != null) {
-                "$source · $age"
-            } else {
-                age
-            }
+            val origin = clip.deviceOrigin.takeIf { it.isNotBlank() && it != thisDeviceName }
+            return if (origin != null) "$origin · $age" else age
         }
 
         fun timeGroupFor(clip: ClipEntity, zone: ZoneId = ZoneId.systemDefault()): ClipTimeGroup {
-            if (clip.isPinned) return ClipTimeGroup.PINNED
             val today = LocalDate.now(zone)
             val clipDate = Instant.ofEpochMilli(clip.timestampMs).atZone(zone).toLocalDate()
             return when {

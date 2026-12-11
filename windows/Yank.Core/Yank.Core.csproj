@@ -9,6 +9,10 @@
     <Version>1.0.0</Version>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="link-cleaning.json" LogicalName="link-cleaning.json" />
+    <EmbeddedResource Include="..\..\docs\speech-models.json" LogicalName="speech-models.json" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
   </ItemGroup>

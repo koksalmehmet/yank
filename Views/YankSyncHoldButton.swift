@@ -22,7 +22,7 @@ struct YankSyncHoldButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button("Hold to confirm") {}
+        Button("Hold: I saved it") {}
             .buttonStyle(.borderedProminent)
             .tint(AppTheme.active.color)
             .foregroundStyle(AppTheme.active.onAccent)

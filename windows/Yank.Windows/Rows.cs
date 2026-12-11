@@ -7,7 +7,6 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.System;
 
@@ -16,19 +15,15 @@ namespace Yank.Windows;
 internal sealed class ResultList : Grid
 {
     private const double RealizeMargin = 480;
-    private const double DividerHeight = 9;
-    private const double DividerInset = 4;
-    private const double BarInset = 12;
+    private const double HeadingIndent = 16;
 
     private readonly Grid _layer = new() { VerticalAlignment = VerticalAlignment.Top };
-    private readonly Border _bar;
     private readonly TextBlock _liveStatus;
-    private readonly Spring _barY;
     private readonly DispatcherTimer _stagger = new() { Interval = TimeSpan.FromSeconds(Motion.FrameSeconds) };
     private readonly List<Entry> _entries = [];
     private readonly List<Item> _items = [];
 
-    private sealed record Item(double Top, double Height, Entry? Entry, string Heading, int Row);
+    private sealed record Item(double Top, double Height, Entry? Entry, string Heading, int Row, string Note = "");
     private readonly List<int> _rowItems = [];
     private readonly Dictionary<int, FrameworkElement> _realized = [];
     private readonly List<(int Row, FrameworkElement Element)> _waiting = [];
@@ -40,15 +35,6 @@ internal sealed class ResultList : Grid
 
     public ResultList()
     {
-        _bar = new Border
-        {
-            Width = 3,
-            Height = 16,
-            Background = Theme.AccentInk,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            IsHitTestVisible = false,
-        };
         _liveStatus = new TextBlock
         {
             Opacity = 0,
@@ -57,8 +43,6 @@ internal sealed class ResultList : Grid
             IsHitTestVisible = false,
         };
         AutomationProperties.SetLiveSetting(_liveStatus, AutomationLiveSetting.Polite);
-        _barY = new Spring(BarInset);
-        _barY.Changed += value => _bar.Margin = new Thickness(0, value, 0, 0);
         _stagger.Tick += (_, _) => Reveal();
         EffectiveViewportChanged += (_, args) =>
         {
@@ -66,13 +50,11 @@ internal sealed class ResultList : Grid
             Realize();
         };
         Children.Add(_layer);
-        Children.Add(_bar);
         Children.Add(_liveStatus);
     }
 
     public event Action? RowInvoked;
 
-    public event Action<Entry?>? SelectionChanged;
 
     public event Action<double>? ScrollTo;
 
@@ -104,13 +86,12 @@ internal sealed class ResultList : Grid
         _selected = 0;
         ContentHeight = 0;
         _layer.Height = 0;
-        _bar.Visibility = Visibility.Collapsed;
-        SelectionChanged?.Invoke(null);
     }
 
-    public void Set(IReadOnlyList<Entry> entries, bool scrollToSelection = false)
+    /// <summary>Shows the entries under their section headings. A non-empty <paramref name="note"/> is a muted line under a leading "Recent" heading, above the entries.</summary>
+    public void Set(IReadOnlyList<Entry> entries, bool scrollToSelection = false, string note = "")
     {
-        var identity = string.Join('\n', entries.Select(entry => entry.Id));
+        var identity = note + '\n' + string.Join('\n', entries.Select(entry => entry.Id));
         var animate = Motion.Effects && identity != _identity;
         _identity = identity;
         _entries.Clear();
@@ -118,24 +99,26 @@ internal sealed class ResultList : Grid
         Reset();
         double y = 0;
         var section = "";
+        if (note.Length > 0)
+        {
+            _items.Add(new Item(y, Metrics.PanelSectionHeight, null, PanelSearch.SectionRecent, -1));
+            y += Metrics.PanelSectionHeight;
+            _items.Add(new Item(y, Metrics.PanelNoteHeight, null, "", -1, note));
+            y += Metrics.PanelNoteHeight;
+        }
+
         foreach (var entry in entries)
         {
-            if (entry.DividerBefore)
-            {
-                _items.Add(new Item(y, DividerHeight, null, "", -1));
-                y += DividerHeight;
-            }
-
             if (entry.Section.Length > 0 && entry.Section != section)
             {
                 section = entry.Section;
-                _items.Add(new Item(y, Metrics.SectionHeight, null, section, -1));
-                y += Metrics.SectionHeight;
+                _items.Add(new Item(y, Metrics.PanelSectionHeight, null, section, -1));
+                y += Metrics.PanelSectionHeight;
             }
 
             _rowItems.Add(_items.Count);
-            _items.Add(new Item(y, Metrics.RowHeight, entry, "", _rowItems.Count - 1));
-            y += Metrics.RowHeight;
+            _items.Add(new Item(y, Metrics.PanelRowHeight, entry, "", _rowItems.Count - 1));
+            y += Metrics.PanelRowHeight;
         }
 
         ContentHeight = y;
@@ -194,7 +177,7 @@ internal sealed class ResultList : Grid
 
         var item = _items[_rowItems[_selected]];
         var top = _viewport.IsEmpty ? 0 : _viewport.Y;
-        var height = !_viewport.IsEmpty && _viewport.Height > 0 ? _viewport.Height : Metrics.MaxLauncherHeight;
+        var height = !_viewport.IsEmpty && _viewport.Height > 0 ? _viewport.Height : Metrics.MaxPanelHeight;
         var bottom = top + height;
         double? target = null;
         if (item.Top < top)
@@ -227,7 +210,7 @@ internal sealed class ResultList : Grid
     {
         var hasViewport = !_viewport.IsEmpty && _viewport.Height > 0;
         var top = hasViewport ? _viewport.Y - RealizeMargin : 0;
-        var bottom = hasViewport ? _viewport.Y + _viewport.Height + RealizeMargin : Metrics.MaxLauncherHeight + RealizeMargin;
+        var bottom = hasViewport ? _viewport.Y + _viewport.Height + RealizeMargin : Metrics.MaxPanelHeight + RealizeMargin;
         foreach (var index in _realized.Keys.ToList())
         {
             var item = _items[index];
@@ -273,10 +256,10 @@ internal sealed class ResultList : Grid
         FrameworkElement element;
         if (item.Entry is Entry entry)
         {
-            var row = BuildRow(entry);
+            var row = new RowView(entry);
             var rowIndex = item.Row;
-            row.Background = rowIndex == _selected ? Theme.Selection : Theme.Transparent;
-            row.Margin = new Thickness(0, item.Top, 0, 0);
+            row.SetSelected(rowIndex == _selected);
+            row.Margin = new Thickness(Metrics.PanelInset, item.Top, Metrics.PanelInset, 0);
             row.PointerPressed += (_, args) =>
             {
                 Select(rowIndex);
@@ -288,19 +271,25 @@ internal sealed class ResultList : Grid
         }
         else if (item.Heading.Length > 0)
         {
-            var heading = Widgets.Text(item.Heading, 12, secondary: true, semibold: true);
-            heading.Height = Metrics.SectionHeight;
-            heading.Margin = new Thickness(16, item.Top, 12, 0);
+            var heading = Widgets.Section(item.Heading);
+            heading.Height = Metrics.PanelSectionHeight;
+            heading.VerticalAlignment = VerticalAlignment.Bottom;
+            heading.Padding = new Thickness(0, 0, 0, Space.Sm);
+            heading.Margin = new Thickness(HeadingIndent, item.Top, Space.Lg, 0);
+            AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
             element = heading;
+        }
+        else if (item.Note.Length > 0)
+        {
+            var note = Widgets.Text(item.Note, TypeScale.Small, secondary: true);
+            note.Height = Metrics.PanelNoteHeight;
+            note.Padding = new Thickness(0, Space.Md, 0, 0);
+            note.Margin = new Thickness(HeadingIndent, item.Top, Space.Lg, 0);
+            element = note;
         }
         else
         {
-            element = new Border
-            {
-                Height = 1,
-                Margin = new Thickness(BarInset, item.Top + DividerInset, BarInset, 0),
-                Background = Theme.Rule,
-            };
+            throw new InvalidOperationException("A result item is neither a row, a heading nor a note.");
         }
 
         element.VerticalAlignment = VerticalAlignment.Top;
@@ -344,20 +333,12 @@ internal sealed class ResultList : Grid
 
     private void Paint()
     {
-        _bar.Visibility = _entries.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         foreach (var (index, element) in _realized)
         {
-            if (_items[index].Row >= 0 && element is Panel row)
+            if (_items[index].Row >= 0 && element is RowView row)
             {
-                var isSelected = _items[index].Row == _selected;
-                row.Background = isSelected ? Theme.Selection : Theme.Transparent;
-                AutomationProperties.SetItemStatus(row, isSelected ? "Selected" : "");
+                row.SetSelected(_items[index].Row == _selected);
             }
-        }
-
-        if (_selected >= 0 && _selected < _rowItems.Count)
-        {
-            _barY.MoveTo(_items[_rowItems[_selected]].Top + BarInset);
         }
 
         var current = Current;
@@ -366,157 +347,32 @@ internal sealed class ResultList : Grid
             _liveStatus.Text = current.Detail.Length > 0 ? $"{current.Title}, {current.Detail}" : current.Title;
             FrameworkElementAutomationPeer.FromElement(_liveStatus)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
-
-        SelectionChanged?.Invoke(current);
-    }
-
-    private static Grid BuildRow(Entry entry)
-    {
-        var row = new Grid { Height = Metrics.RowHeight, Background = Theme.Transparent };
-        AutomationProperties.SetName(row, entry.Detail.Length > 0 ? $"{entry.Title}, {entry.Detail}" : entry.Title);
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-        var column = 1;
-        var icon = IconFor(entry);
-        if (icon is not null)
-        {
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
-            icon.Width = Metrics.IconSize;
-            icon.Height = Metrics.IconSize;
-            icon.VerticalAlignment = VerticalAlignment.Center;
-            icon.HorizontalAlignment = HorizontalAlignment.Left;
-            Grid.SetColumn(icon, column);
-            row.Children.Add(icon);
-            column++;
-        }
-
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var title = Widgets.Text(entry.Title, 14);
-        title.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(title, column);
-        row.Children.Add(title);
-        if (entry.Detail.Length > 0)
-        {
-            column++;
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var detail = Widgets.Text(entry.Detail, 12, secondary: true);
-            detail.Margin = new Thickness(12, 0, 12, 0);
-            detail.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(detail, column);
-            row.Children.Add(detail);
-        }
-
-        return row;
-    }
-
-    private const int ShortcutTargetCacheLimit = 256;
-    private static readonly Dictionary<string, string> ShortcutTargets = new(StringComparer.OrdinalIgnoreCase);
-
-    private static Image? IconFor(Entry entry)
-    {
-        if (entry.IconPath.Length == 0)
-        {
-            return null;
-        }
-
-        var path = entry.IconPath;
-        if (path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!ShortcutTargets.TryGetValue(path, out var target))
-            {
-                target = ShellLink.IconTarget(path);
-                if (ShortcutTargets.Count >= ShortcutTargetCacheLimit)
-                {
-                    var oldest = ShortcutTargets.Keys.First();
-                    ShortcutTargets.Remove(oldest);
-                }
-
-                ShortcutTargets[path] = target;
-            }
-
-            path = target;
-        }
-
-        var source = Native.ShellIcon(path, entry.Directory);
-        return source is null ? null : new Image { Source = source };
-    }
-}
-
-internal static class Glyphs
-{
-    private static readonly FontFamily Family = new("Segoe Fluent Icons, Segoe MDL2 Assets");
-
-    public static TextBlock? For(string title)
-    {
-        var glyph = title switch
-        {
-            "Open" => "\uE8A7",
-            "Paste" or "Paste plain" => "\uE77F",
-            "Show in File Explorer" => "\uE8B7",
-            "Copy path" => "\uE8C8",
-            "Give it a key…" => "\uE765",
-            "Give it an alias…" => "\uE8AC",
-            "Pin" or "Unpin" => "\uE718",
-            "Keep as top result" => "\uE734",
-            "Keep as snippet" => "\uE70B",
-            var s when s.StartsWith("Share", StringComparison.Ordinal) => "\uE72D",
-            "Delete" => "\uE74D",
-            "Pause capture" or "Resume" => "\uE769",
-            "Ignore next copy" => "\uE711",
-            "Paste sequence" or "Paste last 5 clips" => "\uE8FD",
-            "Settings…" => "\uE713",
-            "Quit" => "\uE7E8",
-            _ => "",
-        };
-        if (glyph.Length == 0)
-        {
-            return null;
-        }
-
-        return new TextBlock
-        {
-            Text = glyph,
-            FontFamily = Family,
-            FontSize = 14,
-            Foreground = title == "Delete" ? Theme.Danger : Theme.Secondary,
-            VerticalAlignment = VerticalAlignment.Center,
-            Width = 20,
-        };
     }
 }
 
 internal sealed class ActionMenu
 {
+    private const double SeparatorInset = 8;
+
     private readonly Popup _popup = new() { IsLightDismissEnabled = true };
-    private readonly TextBox _query = new();
-    private readonly StackPanel _rows = new();
+    private readonly StackPanel _rows = new() { Padding = new Thickness(Metrics.MenuInset) };
     private readonly TextBlock _liveStatus;
     private IReadOnlyList<RowAction> _actions = [];
     private int _selected;
 
     public ActionMenu()
     {
-        _query.PlaceholderText = "Search actions";
-        _query.FontFamily = Theme.Sans;
-        _query.FontSize = TypeScale.Input;
-        _query.Height = 36;
-        _query.BorderThickness = new Thickness(0);
-        _query.UseSystemFocusVisuals = true;
-        _query.Background = Theme.Transparent;
-        _query.Padding = new Thickness(Space.Lg, 0, Space.Lg, 0);
-        AutomationProperties.SetName(_query, "Search actions");
-        _query.TextChanged += (_, _) => Paint();
-        _query.PreviewKeyDown += (_, args) => args.Handled = Handle(args.Key);
         _liveStatus = new TextBlock { Opacity = 0, Height = 0, Width = 0, IsHitTestVisible = false };
         AutomationProperties.SetLiveSetting(_liveStatus, AutomationLiveSetting.Polite);
         var panel = new StackPanel { Width = Metrics.ActionWidth };
-        panel.Children.Add(_query);
         panel.Children.Add(_rows);
         panel.Children.Add(_liveStatus);
+        AutomationProperties.SetName(_rows, "Actions");
         _popup.Child = new Border
         {
-            Background = Theme.Panel,
-            CornerRadius = new CornerRadius(Radius.Lg),
-            BorderBrush = Theme.Rule,
+            Background = Theme.Card,
+            CornerRadius = new CornerRadius(Radius.Card),
+            BorderBrush = Theme.Divider,
             BorderThickness = new Thickness(1),
             Child = panel,
         };
@@ -529,14 +385,12 @@ internal sealed class ActionMenu
     public void Show(FrameworkElement anchor, IReadOnlyList<RowAction> actions)
     {
         _actions = actions;
-        _query.Text = "";
         _selected = 0;
         Paint();
         _popup.PlacementTarget = anchor;
         _popup.HorizontalOffset = Math.Max(Space.Md, anchor.ActualWidth - Metrics.ActionWidth - Space.Md);
         _popup.VerticalOffset = anchor.ActualHeight;
         _popup.IsOpen = true;
-        _query.Focus(FocusState.Programmatic);
     }
 
     public void Hide() => _popup.IsOpen = false;
@@ -554,10 +408,9 @@ internal sealed class ActionMenu
             return true;
         }
 
-        var shown = Shown();
         if (key == VirtualKey.Down)
         {
-            _selected = shown.Count == 0 ? 0 : Math.Min(shown.Count - 1, _selected + 1);
+            _selected = Math.Min(_actions.Count - 1, _selected + 1);
             Paint();
             return true;
         }
@@ -569,9 +422,9 @@ internal sealed class ActionMenu
             return true;
         }
 
-        if (key == VirtualKey.Enter && _selected >= 0 && _selected < shown.Count)
+        if (key == VirtualKey.Enter && _selected >= 0 && _selected < _actions.Count)
         {
-            var action = shown[_selected];
+            var action = _actions[_selected];
             Hide();
             action.Run();
             return true;
@@ -582,53 +435,42 @@ internal sealed class ActionMenu
 
     private void Paint()
     {
-        var shown = Shown();
-        if (_selected >= shown.Count)
-        {
-            _selected = Math.Max(0, shown.Count - 1);
-        }
-
         _rows.Children.Clear();
-        for (var index = 0; index < shown.Count; index++)
+        for (var index = 0; index < _actions.Count; index++)
         {
-            var action = shown[index];
+            var action = _actions[index];
             if (action.Danger)
             {
-                _rows.Children.Add(new Border { Height = 1, Margin = new Thickness(12, 4, 12, 4), Background = Theme.Rule });
+                _rows.Children.Add(new Border { Height = 1, Margin = new Thickness(SeparatorInset, Metrics.MenuInset, SeparatorInset, Metrics.MenuInset), Background = Theme.Divider });
             }
 
             var isSelected = index == _selected;
-            var row = new Grid { Height = Metrics.ActionRowHeight, Background = isSelected ? Theme.Selection : Theme.Transparent, Padding = new Thickness(Space.Lg, 0, Space.Lg, 0) };
+            var row = new Grid
+            {
+                Height = Metrics.ActionRowHeight,
+                CornerRadius = new CornerRadius(Radius.Pill),
+                Background = isSelected ? Theme.Highlight : Theme.Transparent,
+                Padding = new Thickness(Space.Lg, 0, Space.Lg, 0),
+            };
             AutomationProperties.SetName(row, action.Accelerator.Length > 0 ? $"{action.Title}, {action.Accelerator}" : action.Title);
             AutomationProperties.SetItemStatus(row, isSelected ? "Selected" : "");
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Space.Xxxl) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var glyph = Glyphs.For(action.Title);
-            if (glyph is not null)
-            {
-                glyph.VerticalAlignment = VerticalAlignment.Center;
-                row.Children.Add(glyph);
-            }
-
-            var title = Widgets.Text(action.Title, 14);
-            title.Foreground = action.Danger ? Theme.Danger : Theme.Ink;
-            title.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(title, 1);
+            var title = Widgets.Text(action.Title, TypeScale.Body);
+            title.Foreground = isSelected ? Theme.OnHighlight : Theme.Ink;
             row.Children.Add(title);
             if (action.Accelerator.Length > 0)
             {
-                var hint = Widgets.Text(action.Accelerator, 12, secondary: true);
-                hint.VerticalAlignment = VerticalAlignment.Center;
-                Grid.SetColumn(hint, 2);
+                var hint = Widgets.Text(action.Accelerator, TypeScale.Small, secondary: true);
+                hint.Foreground = isSelected ? Theme.OnHighlight : Theme.Secondary;
+                Grid.SetColumn(hint, 1);
                 row.Children.Add(hint);
             }
 
             var captured = index;
             row.PointerPressed += (_, args) =>
             {
-                _selected = captured;
-                var chosen = shown[captured];
+                var chosen = _actions[captured];
                 Hide();
                 chosen.Run();
                 args.Handled = true;
@@ -636,22 +478,11 @@ internal sealed class ActionMenu
             _rows.Children.Add(row);
         }
 
-        if (_selected >= 0 && _selected < shown.Count)
+        if (_selected >= 0 && _selected < _actions.Count)
         {
-            var current = shown[_selected];
+            var current = _actions[_selected];
             _liveStatus.Text = current.Accelerator.Length > 0 ? $"{current.Title}, {current.Accelerator}" : current.Title;
             FrameworkElementAutomationPeer.FromElement(_liveStatus)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
-    }
-
-    private List<RowAction> Shown()
-    {
-        var query = _query.Text.Trim();
-        if (query.Length == 0)
-        {
-            return _actions.ToList();
-        }
-
-        return _actions.Where(action => action.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 }

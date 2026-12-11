@@ -6,6 +6,7 @@ import { Router, RouterOutlet } from '@angular/router';
 import { AuthService } from './services/auth.service';
 import { ClipStoreService } from './services/clip-store.service';
 import { LibraryStoreService } from './services/library-store.service';
+import { SavedRecordsService } from './services/saved-records.service';
 
 function isEmbeddedInFrame(): boolean {
   try {
@@ -37,6 +38,7 @@ export class AppComponent {
   private readonly auth = inject(AuthService);
   private readonly clips = inject(ClipStoreService);
   private readonly libraries = inject(LibraryStoreService);
+  private readonly saved = inject(SavedRecordsService);
   private readonly router = inject(Router);
   private wasSignedIn = false;
 
@@ -48,6 +50,9 @@ export class AppComponent {
       if (signedIn) {
         untracked(() => {
           this.clips.startSync();
+          this.saved.resumeUploads().catch((err: unknown) => {
+            console.warn('Could not finish the uploads left from last time.', err);
+          });
         });
       } else if (this.wasSignedIn) {
         untracked(() => {

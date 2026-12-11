@@ -36,6 +36,7 @@ public sealed class ClipRecord
     public string? AiTitle { get; set; }
     public long? AiEnrichedAt { get; set; }
     public string DeviceOrigin { get; set; } = "";
+    public string DeviceName { get; set; } = "";
     public string? SourceJson { get; set; }
     public string? ExtrasJson { get; set; }
     public bool FromInbox { get; set; }
@@ -77,6 +78,7 @@ public sealed class ClipRecord
         AiTitle = AiTitle,
         AiEnrichedAt = AiEnrichedAt,
         DeviceOrigin = DeviceOrigin,
+        DeviceName = DeviceName,
         SourceJson = SourceJson,
         ExtrasJson = ExtrasJson,
         FromInbox = FromInbox,
@@ -114,6 +116,7 @@ public sealed class ClipRecord
         AiTitle = null;
         AiEnrichedAt = null;
         DeviceOrigin = "";
+        DeviceName = "";
         SourceJson = null;
         ExtrasJson = null;
         FromInbox = false;
@@ -130,11 +133,21 @@ public sealed record ClipSummary(
     long Changed,
     bool Pinned,
     string FilePath,
-    string? SearchIndex);
+    string? SearchIndex,
+    string DeviceOrigin,
+    string DeviceName);
+
+/// <summary>Text items sync as snippets, link items as quicklinks. Both are Saved.</summary>
+public enum SavedKind
+{
+    Text = 0,
+    Link = 1,
+}
 
 public sealed class SnippetRecord
 {
     public required string Id { get; init; }
+    public SavedKind Kind { get; init; }
     public long CreatedAt { get; set; }
     public required string Name { get; set; }
     public long NameChangedAt { get; set; }
@@ -142,6 +155,8 @@ public sealed class SnippetRecord
     public long TextChangedAt { get; set; }
     public string Keyword { get; set; } = "";
     public long KeywordChangedAt { get; set; }
+    public string Group { get; set; } = "";
+    public long GroupChangedAt { get; set; }
     public bool Deleted { get; set; }
     public long DeletedChangedAt { get; set; }
     public string? ExtrasJson { get; set; }
@@ -152,6 +167,7 @@ public sealed class SnippetRecord
     public SnippetRecord Clone() => new()
     {
         Id = Id,
+        Kind = Kind,
         CreatedAt = CreatedAt,
         Name = Name,
         NameChangedAt = NameChangedAt,
@@ -159,6 +175,8 @@ public sealed class SnippetRecord
         TextChangedAt = TextChangedAt,
         Keyword = Keyword,
         KeywordChangedAt = KeywordChangedAt,
+        Group = Group,
+        GroupChangedAt = GroupChangedAt,
         Deleted = Deleted,
         DeletedChangedAt = DeletedChangedAt,
         ExtrasJson = ExtrasJson,
@@ -172,6 +190,7 @@ public sealed class SnippetRecord
         Name = "";
         Body = "";
         Keyword = "";
+        Group = "";
         Deleted = true;
         DeletedChangedAt = deletedAtMs;
         ExtrasJson = null;
@@ -185,13 +204,14 @@ public sealed class UsageRecord
     public long LastUsed { get; set; }
 }
 
+public sealed record JsonRecordRow(string Id, string Json, bool Dirty);
+
 public sealed record SyncAccountState(ulong Bookmark, bool NeedsInventory, long LastInventory, bool InboxReady, bool DeviceRegistered, bool MarkerReady, bool InboxXWingSettled = false);
 
 public sealed record SyncRecordState(ulong RemotePosition, string EnvelopeDigest, string FilesJson, string PendingJson, string RejectedDigest);
 
 public sealed class YankDatabase : IDisposable
 {
-    public const int DefaultHistoryLimit = 500;
     public const int MaxImageBytes = 32 * 1024 * 1024;
     public const int MaxTextBytes = 16 * 1024 * 1024;
 
@@ -200,9 +220,17 @@ public sealed class YankDatabase : IDisposable
     private readonly SqliteConnection _connection;
     private readonly object _gate = new();
 
+    /// <summary>Where the content of saved items is kept, next to the database.</summary>
+    public string SavedFilesDirectory { get; }
+
+    /// <summary>Where speech models and recordings are kept, next to the database.</summary>
+    public string SpeechDirectory { get; }
+
     public YankDatabase(string path)
     {
         var directory = Path.GetDirectoryName(path);
+        SavedFilesDirectory = Path.Combine(string.IsNullOrEmpty(directory) ? "." : directory, "saved");
+        SpeechDirectory = Path.Combine(string.IsNullOrEmpty(directory) ? "." : directory, "speech");
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
@@ -215,6 +243,7 @@ public sealed class YankDatabase : IDisposable
         pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;";
         pragma.ExecuteNonQuery();
         Create();
+        PrunePhoneNotices(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
     public static string AccountScope(string serverOrigin, byte[] accountId) =>
@@ -262,7 +291,7 @@ public sealed class YankDatabase : IDisposable
         {
             using var command = _connection.CreateCommand();
             command.CommandText = """
-                SELECT id, kind, title, body, source_app, changed, pinned, file_path, search_index
+                SELECT id, kind, title, body, source_app, changed, pinned, file_path, search_index, device_origin, device_name
                 FROM clips
                 WHERE deleted=0
                 ORDER BY pinned DESC, changed DESC, created DESC
@@ -280,7 +309,9 @@ public sealed class YankDatabase : IDisposable
                     reader.GetInt64(5),
                     reader.GetInt64(6) != 0,
                     reader.GetString(7),
-                    reader.IsDBNull(8) ? null : reader.GetString(8)));
+                    reader.IsDBNull(8) ? null : reader.GetString(8),
+                    reader.GetString(9),
+                    reader.GetString(10)));
             }
 
             return clips;
@@ -369,22 +400,6 @@ public sealed class YankDatabase : IDisposable
         }
     }
 
-    public int CountClipsExceedingLimit(int limit)
-    {
-        lock (_gate)
-        {
-            if (limit < 1)
-            {
-                return 0;
-            }
-
-            using var command = _connection.CreateCommand();
-            command.CommandText = "SELECT COUNT(*) FROM clips WHERE deleted=0 AND pinned=0";
-            var total = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
-            return Math.Max(0, total - limit);
-        }
-    }
-
     public int CountClipsOlderThan(long cutoffMs)
     {
         lock (_gate)
@@ -413,7 +428,7 @@ public sealed class YankDatabase : IDisposable
                     deleted=1, deleted_at=created, file_path='', image=NULL, text_blob=NULL,
                     has_rich_content=0, ocr_text=NULL, is_truncated=0, original_size_bytes=NULL,
                     search_index=NULL, ai_tags_json='[]', ai_title=NULL, ai_enriched_at=NULL,
-                    device_origin='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
+                    device_origin='', device_name='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
                     local_revision=local_revision+1, dirty=1, dirty_scope=$scope
                 WHERE deleted=0 AND pinned=0 AND bookmarked=0
                   AND (tags_json IS NULL OR tags_json='' OR tags_json='[]')
@@ -449,7 +464,7 @@ public sealed class YankDatabase : IDisposable
                     deleted=1, deleted_at=$now, file_path='', image=NULL, text_blob=NULL,
                     has_rich_content=0, ocr_text=NULL, is_truncated=0, original_size_bytes=NULL,
                     search_index=NULL, ai_tags_json='[]', ai_title=NULL, ai_enriched_at=NULL,
-                    device_origin='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
+                    device_origin='', device_name='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
                     local_revision=local_revision+1,
                     dirty=CASE WHEN $scope <> '' THEN 1 ELSE 0 END,
                     dirty_scope=$scope
@@ -484,7 +499,7 @@ public sealed class YankDatabase : IDisposable
                     deleted=1, deleted_at=$now, file_path='', image=NULL, text_blob=NULL,
                     has_rich_content=0, ocr_text=NULL, is_truncated=0, original_size_bytes=NULL,
                     search_index=NULL, ai_tags_json='[]', ai_title=NULL, ai_enriched_at=NULL,
-                    device_origin='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
+                    device_origin='', device_name='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
                     local_revision=local_revision+1, dirty=1, dirty_scope=$scope
                 WHERE deleted=0 AND pinned=0 AND kind <> 'files' AND id NOT IN (
                   SELECT id FROM clips WHERE deleted=0 AND pinned=0 ORDER BY created DESC LIMIT $limit
@@ -739,12 +754,12 @@ public sealed class YankDatabase : IDisposable
         }
     }
 
-    public void CommitSnippetUpload(string scope, string id, long uploadedRevision, ulong position, string envelopeDigest)
+    public void CommitSnippetUpload(string scope, string collection, string id, long uploadedRevision, ulong position, string envelopeDigest)
     {
         lock (_gate)
         {
             using var transaction = _connection.BeginTransaction();
-            SaveSyncRecordStateUnlocked(scope, ClipSync.Snippets, id, new SyncRecordState(position, envelopeDigest, "{}", "", ""));
+            SaveSyncRecordStateUnlocked(scope, collection, id, new SyncRecordState(position, envelopeDigest, "{}", "", ""));
             var current = FindSnippetUnlocked(id);
             if (current is not null && current.LocalRevision == uploadedRevision)
             {
@@ -759,6 +774,7 @@ public sealed class YankDatabase : IDisposable
 
     public SnippetRecord CommitSnippetMerge(
         string scope,
+        string collection,
         string id,
         Func<SnippetRecord?, (SnippetRecord Merged, bool KeepDirty)> merge,
         ulong position,
@@ -773,7 +789,7 @@ public sealed class YankDatabase : IDisposable
             merged.Dirty = keepDirty;
             merged.DirtyScope = keepDirty ? scope : "";
             UpsertSnippetUnlocked(merged);
-            SaveSyncRecordStateUnlocked(scope, ClipSync.Snippets, id, new SyncRecordState(position, envelopeDigest, "{}", "", ""));
+            SaveSyncRecordStateUnlocked(scope, collection, id, new SyncRecordState(position, envelopeDigest, "{}", "", ""));
             transaction.Commit();
             return merged;
         }
@@ -794,6 +810,14 @@ public sealed class YankDatabase : IDisposable
             }
 
             return ids;
+        }
+    }
+
+    public void AddFileRemoval(string scope, string fileId)
+    {
+        lock (_gate)
+        {
+            AddFileRemovalUnlocked(scope, fileId);
         }
     }
 
@@ -880,6 +904,62 @@ public sealed class YankDatabase : IDisposable
         }
     }
 
+    public bool? PhoneNoticeWasTyped(string accountId, string id, long now)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT typed FROM phone_notices_acted
+                WHERE account_id=$account AND id=$id AND expires_at > $now
+                """;
+            command.Parameters.AddWithValue("$account", accountId);
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$now", now);
+            return command.ExecuteScalar() is long typed ? typed != 0 : null;
+        }
+    }
+
+    public bool TryClaimPhoneNotice(string accountId, string id, long expires, long now)
+    {
+        lock (_gate)
+        {
+            PrunePhoneNotices(now);
+
+            using var claim = _connection.CreateCommand();
+            claim.CommandText = """
+                INSERT INTO phone_notices_acted (account_id, id, expires_at, typed)
+                SELECT $account, $id, $expires, 0 WHERE $expires > $now
+                ON CONFLICT(account_id, id) DO NOTHING
+                """;
+            claim.Parameters.AddWithValue("$account", accountId);
+            claim.Parameters.AddWithValue("$id", id);
+            claim.Parameters.AddWithValue("$expires", expires);
+            claim.Parameters.AddWithValue("$now", now);
+            return claim.ExecuteNonQuery() == 1;
+        }
+    }
+
+    public void MarkPhoneNoticeTyped(string accountId, string id)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "UPDATE phone_notices_acted SET typed=1 WHERE account_id=$account AND id=$id";
+            command.Parameters.AddWithValue("$account", accountId);
+            command.Parameters.AddWithValue("$id", id);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    private void PrunePhoneNotices(long now)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "DELETE FROM phone_notices_acted WHERE expires_at <= $now";
+        command.Parameters.AddWithValue("$now", now);
+        command.ExecuteNonQuery();
+    }
+
     public void SaveDeviceRecord(string scope, string deviceIdHex, string recordJson)
     {
         lock (_gate)
@@ -911,6 +991,74 @@ public sealed class YankDatabase : IDisposable
             }
 
             return rows;
+        }
+    }
+
+    /// <summary>Stores the item of a record in a collection that keeps its items as JSON, such as notices.</summary>
+    public void SaveJsonRecord(string scope, string collection, string id, string json, bool dirty)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO sync_json_records (scope, collection, id, json, dirty) VALUES ($scope, $collection, $id, $json, $dirty)
+                ON CONFLICT(scope, collection, id) DO UPDATE SET json=$json, dirty=$dirty
+                """;
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$collection", collection);
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$json", json);
+            command.Parameters.AddWithValue("$dirty", dirty ? 1 : 0);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public JsonRecordRow? FindJsonRecord(string scope, string collection, string id)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT id, json, dirty FROM sync_json_records WHERE scope=$scope AND collection=$collection AND id=$id";
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$collection", collection);
+            command.Parameters.AddWithValue("$id", id);
+            using var reader = command.ExecuteReader();
+            return reader.Read() ? new JsonRecordRow(reader.GetString(0), reader.GetString(1), reader.GetInt32(2) != 0) : null;
+        }
+    }
+
+    public IReadOnlyList<JsonRecordRow> ListJsonRecords(string scope, string collection, bool dirtyOnly = false)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT id, json, dirty FROM sync_json_records WHERE scope=$scope AND collection=$collection"
+                + (dirtyOnly ? " AND dirty=1" : "") + " ORDER BY id";
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$collection", collection);
+            using var reader = command.ExecuteReader();
+            var rows = new List<JsonRecordRow>();
+            while (reader.Read())
+            {
+                rows.Add(new JsonRecordRow(reader.GetString(0), reader.GetString(1), reader.GetInt32(2) != 0));
+            }
+
+            return rows;
+        }
+    }
+
+    /// <summary>Marks a record as uploaded, unless it changed since the copy that went up.</summary>
+    public void MarkJsonRecordClean(string scope, string collection, string id, string uploadedJson)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "UPDATE sync_json_records SET dirty=0 WHERE scope=$scope AND collection=$collection AND id=$id AND json=$json";
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$collection", collection);
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$json", uploadedJson);
+            command.ExecuteNonQuery();
         }
     }
 
@@ -1101,6 +1249,7 @@ public sealed class YankDatabase : IDisposable
               ai_title TEXT,
               ai_enriched_at INTEGER,
               device_origin TEXT NOT NULL DEFAULT '',
+              device_name TEXT NOT NULL DEFAULT '',
               source_json TEXT,
               extras_json TEXT,
               from_inbox INTEGER NOT NULL,
@@ -1118,6 +1267,9 @@ public sealed class YankDatabase : IDisposable
               text_changed_at INTEGER NOT NULL DEFAULT 0,
               keyword TEXT NOT NULL,
               keyword_changed_at INTEGER NOT NULL DEFAULT 0,
+              kind INTEGER NOT NULL DEFAULT 0,
+              group_name TEXT NOT NULL DEFAULT '',
+              group_changed_at INTEGER NOT NULL DEFAULT 0,
               deleted INTEGER NOT NULL DEFAULT 0,
               deleted_changed_at INTEGER NOT NULL DEFAULT 0,
               extras_json TEXT,
@@ -1157,11 +1309,26 @@ public sealed class YankDatabase : IDisposable
               expires_at INTEGER NOT NULL,
               PRIMARY KEY (kind, pairing_id)
             );
+            CREATE TABLE IF NOT EXISTS phone_notices_acted (
+              account_id TEXT NOT NULL,
+              id TEXT NOT NULL,
+              expires_at INTEGER NOT NULL,
+              typed INTEGER NOT NULL,
+              PRIMARY KEY (account_id, id)
+            );
             CREATE TABLE IF NOT EXISTS sync_devices (
               scope TEXT NOT NULL,
               device_id TEXT NOT NULL,
               record_json TEXT NOT NULL,
               PRIMARY KEY (scope, device_id)
+            );
+            CREATE TABLE IF NOT EXISTS sync_json_records (
+              scope TEXT NOT NULL,
+              collection TEXT NOT NULL,
+              id TEXT NOT NULL,
+              json TEXT NOT NULL,
+              dirty INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (scope, collection, id)
             );
             CREATE TABLE IF NOT EXISTS settings (
               key TEXT PRIMARY KEY,
@@ -1193,6 +1360,7 @@ public sealed class YankDatabase : IDisposable
             ("ai_title", "TEXT"),
             ("ai_enriched_at", "INTEGER"),
             ("device_origin", "TEXT NOT NULL DEFAULT ''"),
+            ("device_name", "TEXT NOT NULL DEFAULT ''"),
             ("source_json", "TEXT"),
             ("extras_json", "TEXT"),
             ("local_revision", "INTEGER NOT NULL DEFAULT 0"),
@@ -1207,6 +1375,9 @@ public sealed class YankDatabase : IDisposable
             ("name_changed_at", "INTEGER NOT NULL DEFAULT 0"),
             ("text_changed_at", "INTEGER NOT NULL DEFAULT 0"),
             ("keyword_changed_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("kind", "INTEGER NOT NULL DEFAULT 0"),
+            ("group_name", "TEXT NOT NULL DEFAULT ''"),
+            ("group_changed_at", "INTEGER NOT NULL DEFAULT 0"),
             ("deleted", "INTEGER NOT NULL DEFAULT 0"),
             ("deleted_changed_at", "INTEGER NOT NULL DEFAULT 0"),
             ("extras_json", "TEXT"),
@@ -1263,7 +1434,7 @@ public sealed class YankDatabase : IDisposable
               pinned, pinned_at, bookmarked, bookmarked_at, tags_json, tags_at,
               deleted, deleted_at, file_path, image, text_blob,
               has_rich_content, ocr_text, is_truncated, original_size_bytes, search_index,
-              ai_tags_json, ai_title, ai_enriched_at, device_origin, source_json, extras_json,
+              ai_tags_json, ai_title, ai_enriched_at, device_origin, device_name, source_json, extras_json,
               from_inbox, inbox_source, local_revision, dirty, dirty_scope
             )
             VALUES (
@@ -1271,7 +1442,7 @@ public sealed class YankDatabase : IDisposable
               $pinned, $pinnedAt, $bookmarked, $bookmarkedAt, $tagsJson, $tagsAt,
               $deleted, $deletedAt, $path, $image, $textBlob,
               $hasRich, $ocrText, $isTruncated, $originalSize, $searchIndex,
-              $aiTagsJson, $aiTitle, $aiEnrichedAt, $deviceOrigin, $sourceJson, $extrasJson,
+              $aiTagsJson, $aiTitle, $aiEnrichedAt, $deviceOrigin, $deviceName, $sourceJson, $extrasJson,
               $inbox, $inboxSource, $localRevision, $dirty, $dirtyScope
             )
             ON CONFLICT(id) DO UPDATE SET
@@ -1281,7 +1452,7 @@ public sealed class YankDatabase : IDisposable
               file_path=$path, image=$image, text_blob=$textBlob, has_rich_content=$hasRich,
               ocr_text=$ocrText, is_truncated=$isTruncated, original_size_bytes=$originalSize,
               search_index=$searchIndex, ai_tags_json=$aiTagsJson, ai_title=$aiTitle,
-              ai_enriched_at=$aiEnrichedAt, device_origin=$deviceOrigin, source_json=$sourceJson,
+              ai_enriched_at=$aiEnrichedAt, device_origin=$deviceOrigin, device_name=$deviceName, source_json=$sourceJson,
               extras_json=$extrasJson, from_inbox=$inbox, inbox_source=$inboxSource,
               local_revision=$localRevision, dirty=$dirty, dirty_scope=$dirtyScope
             """;
@@ -1303,19 +1474,20 @@ public sealed class YankDatabase : IDisposable
         using var command = _connection.CreateCommand();
         command.CommandText = """
             INSERT INTO snippets (
-              id, created_at, name, name_changed_at, body, text_changed_at,
-              keyword, keyword_changed_at, deleted, deleted_changed_at,
+              id, kind, created_at, name, name_changed_at, body, text_changed_at,
+              keyword, keyword_changed_at, group_name, group_changed_at, deleted, deleted_changed_at,
               extras_json, local_revision, dirty, dirty_scope
             )
             VALUES (
-              $id, $createdAt, $name, $nameChangedAt, $body, $textChangedAt,
-              $keyword, $keywordChangedAt, $deleted, $deletedChangedAt,
+              $id, $kind, $createdAt, $name, $nameChangedAt, $body, $textChangedAt,
+              $keyword, $keywordChangedAt, $group, $groupChangedAt, $deleted, $deletedChangedAt,
               $extrasJson, $localRevision, $dirty, $dirtyScope
             )
             ON CONFLICT(id) DO UPDATE SET
-              created_at=$createdAt, name=$name, name_changed_at=$nameChangedAt,
+              kind=$kind, created_at=$createdAt, name=$name, name_changed_at=$nameChangedAt,
               body=$body, text_changed_at=$textChangedAt,
               keyword=$keyword, keyword_changed_at=$keywordChangedAt,
+              group_name=$group, group_changed_at=$groupChangedAt,
               deleted=$deleted, deleted_changed_at=$deletedChangedAt,
               extras_json=$extrasJson, local_revision=$localRevision,
               dirty=$dirty, dirty_scope=$dirtyScope
@@ -1328,6 +1500,9 @@ public sealed class YankDatabase : IDisposable
         command.Parameters.AddWithValue("$textChangedAt", snippet.TextChangedAt);
         command.Parameters.AddWithValue("$keyword", snippet.Keyword);
         command.Parameters.AddWithValue("$keywordChangedAt", snippet.KeywordChangedAt);
+        command.Parameters.AddWithValue("$kind", (int)snippet.Kind);
+        command.Parameters.AddWithValue("$group", snippet.Group);
+        command.Parameters.AddWithValue("$groupChangedAt", snippet.GroupChangedAt);
         command.Parameters.AddWithValue("$deleted", snippet.Deleted ? 1 : 0);
         command.Parameters.AddWithValue("$deletedChangedAt", snippet.DeletedChangedAt);
         command.Parameters.AddWithValue("$extrasJson", snippet.ExtrasJson ?? (object)DBNull.Value);
@@ -1452,6 +1627,7 @@ public sealed class YankDatabase : IDisposable
         command.Parameters.AddWithValue("$aiTitle", clip.AiTitle ?? (object)DBNull.Value);
         command.Parameters.AddWithValue("$aiEnrichedAt", clip.AiEnrichedAt ?? (object)DBNull.Value);
         command.Parameters.AddWithValue("$deviceOrigin", clip.DeviceOrigin);
+        command.Parameters.AddWithValue("$deviceName", clip.DeviceName);
         command.Parameters.AddWithValue("$sourceJson", clip.SourceJson ?? (object)DBNull.Value);
         command.Parameters.AddWithValue("$extrasJson", clip.ExtrasJson ?? (object)DBNull.Value);
         command.Parameters.AddWithValue("$inbox", clip.FromInbox ? 1 : 0);
@@ -1490,6 +1666,7 @@ public sealed class YankDatabase : IDisposable
         AiTitle = ReadNullableString(reader, "ai_title"),
         AiEnrichedAt = ReadNullableLong(reader, "ai_enriched_at"),
         DeviceOrigin = reader.GetString(reader.GetOrdinal("device_origin")),
+        DeviceName = reader.GetString(reader.GetOrdinal("device_name")),
         SourceJson = ReadNullableString(reader, "source_json"),
         ExtrasJson = ReadNullableString(reader, "extras_json"),
         FromInbox = reader.GetInt64(reader.GetOrdinal("from_inbox")) != 0,
@@ -1502,6 +1679,7 @@ public sealed class YankDatabase : IDisposable
     private static SnippetRecord ReadSnippet(SqliteDataReader reader) => new()
     {
         Id = reader.GetString(reader.GetOrdinal("id")),
+        Kind = (SavedKind)reader.GetInt64(reader.GetOrdinal("kind")),
         CreatedAt = reader.GetInt64(reader.GetOrdinal("created_at")),
         Name = reader.GetString(reader.GetOrdinal("name")),
         NameChangedAt = reader.GetInt64(reader.GetOrdinal("name_changed_at")),
@@ -1509,6 +1687,8 @@ public sealed class YankDatabase : IDisposable
         TextChangedAt = reader.GetInt64(reader.GetOrdinal("text_changed_at")),
         Keyword = reader.GetString(reader.GetOrdinal("keyword")),
         KeywordChangedAt = reader.GetInt64(reader.GetOrdinal("keyword_changed_at")),
+        Group = reader.GetString(reader.GetOrdinal("group_name")),
+        GroupChangedAt = reader.GetInt64(reader.GetOrdinal("group_changed_at")),
         Deleted = reader.GetInt64(reader.GetOrdinal("deleted")) != 0,
         DeletedChangedAt = reader.GetInt64(reader.GetOrdinal("deleted_changed_at")),
         ExtrasJson = ReadNullableString(reader, "extras_json"),

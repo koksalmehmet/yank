@@ -4,117 +4,313 @@
 import AppKit
 import SwiftUI
 
-struct SyncSetupForm: Equatable {
-    var way: SyncWay = .newAccount
-    var address = ""
-    var addressWasEdited = false
-    var webClientAddress = ""
-    var webClientWasEdited = false
-    var webClientIssue: String?
-    var credential = ""
-    var confirmation = ""
-    var readdingMac = false
-    var recoveryOverSetup = false
-    var issue: ServerSyncSetupIssue?
-}
-
 enum SyncSettingsFocus: Hashable {
-    case route, account, address, credential, submit, server, webClient, status, syncNow, waiting, addDevice, removeDevice, web, inboxTokens, sharedLibraries
+    case devices, addDevice, recoveryKey, server, status, syncNow, waiting, inboxTokens, sharedLibraries
 }
 
 extension YankSyncSettings {
     var syncController: ServerSyncController? { state.controller }
     var syncRoute: SyncRoute { state.route }
 
-    var syncSetupIssue: ServerSyncSetupIssue? { state.syncForm.issue ?? syncController?.setupIssue }
-
     @ViewBuilder
     var syncSection: some View {
-        Section {
-            syncRow(.route) {
-                HStack(spacing: Space.lg) {
-                    Text(LauncherSetting.sync.name)
-                        .accessibilityHidden(true)
-                    Spacer(minLength: Space.md)
-                    Picker(LauncherSetting.sync.name, selection: Binding(get: { syncRoute }, set: { chooseSyncRoute($0) })) {
-                        ForEach(SyncRoute.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityLabel(LauncherSetting.sync.name)
-                    .fixedSize()
-                    .focused($syncFocus, equals: .route)
-                    .disabled(state.syncRouteChanging || syncController?.isBusy == true)
-                }
-            }
-        } footer: {
-            if syncRoute == .off { syncNote(SyncCopy.sectionDescription) }
-        }
         switch syncRoute {
-        case .off: EmptyView()
-        case .icloud: iCloudRoute
-        case .yourServer: serverRoute
+        case .off:
+            localDevices(detail: "Clips stay on this Mac")
+        case .icloud:
+            iCloudDevices
+        case .yourServer:
+            serverDevices
         }
     }
 
     func searchTarget(for name: String) -> SyncSettingsFocus {
-        #if DEBUG
-        let fixtureConnected = state.fixtureRoute == nil && DebugSyncSettings.fixture?.isConnected == true
-        let fixtureRemoved = state.fixtureRoute == nil && DebugSyncSettings.fixture == .removed
-        let fixtureWaiting = state.fixtureRoute == nil && DebugSyncSettings.fixture == .icloudWaiting
-        #else
-        let fixtureConnected = false
-        let fixtureRemoved = false
-        let fixtureWaiting = false
-        #endif
-        let accountRemoved = switch syncController?.accountStatus {
-        case .needsPairingAgain: true
-        default: false
-        }
-        let removed = !state.syncForm.readdingMac && (fixtureRemoved || accountRemoved)
-        let connected = syncRoute == .yourServer && (isServerSetUp || fixtureConnected) && state.sheetTitle == nil
-        let canEditSetup = syncRoute == .yourServer && state.sheetTitle == nil && !connected && !removed
-        let canSyncICloud: Bool
-        if case .localOnly = state.store.syncStatus {
-            canSyncICloud = DebugSyncSettings.usesFixture
-        } else {
-            canSyncICloud = true
-        }
-
         switch name.lowercased() {
-        case "account" where canEditSetup: return .account
-        case "server address" where canEditSetup: return .address
-        case "server address" where connected || removed || fixtureConnected: return .server
-        case "web client address" where connected || fixtureConnected: return .webClient
-        case "status" where syncRoute != .off && !canEditSetup: return .status
-        case "sync now", "try again":
-            return (syncRoute == .icloud && canSyncICloud) || (connected || fixtureConnected) ? .syncNow : .route
-        case "waiting clips":
-            return syncRoute == .icloud && (!state.store.visibleWaitingClips.isEmpty || fixtureWaiting) ? .waiting : .route
-        case "add device", "add a device": return connected || fixtureConnected ? .addDevice : .route
-        case "change account key…", "change account key": return connected || fixtureConnected ? .removeDevice : .route
-        case "open yank on the web": return connected || fixtureConnected ? .web : .route
-        case "inbox tokens", "email tokens": return connected || fixtureConnected ? .inboxTokens : .route
-        case "shared snippet libraries", "libraries": return connected || fixtureConnected ? .sharedLibraries : .route
-        default:
-            if canEditSetup, let way = SyncWay.allCases.first(where: {
-                $0.fieldTitle.caseInsensitiveCompare(name) == .orderedSame
-            }) {
-                changeSyncWay(way)
-                return .credential
-            }
-            return .route
+        case "add device", "add a device": .addDevice
+        case "remove", "remove device": .devices
+        case "waiting clips": .waiting
+        case "recovery key": .recoveryKey
+        case "server", "server address": .server
+        case "send to yank by email": .inboxTokens
+        case "shared saved groups", "saved groups": .sharedLibraries
+        default: .devices
         }
     }
 
+    // MARK: Device lists
+
+    private func localDevices(detail: String) -> some View {
+        Section {
+            deviceRow(name: ThisMac.name, detail: detail, isThisMac: true, device: nil, busy: false)
+        }
+    }
+
+    @ViewBuilder
+    private var iCloudDevices: some View {
+        let store = state.store
+        Section {
+            deviceRow(name: ThisMac.name, detail: store.syncStatus.devicesLine, isThisMac: true, device: nil, busy: false)
+            ForEach(otherAppleDevices(besides: [])) { appleDeviceRow($0) }
+            if case .failed(let message) = store.syncStatus {
+                syncStatusRow(SyncCopy.problemHeadline,
+                              reason: [message, SyncCopy.pathHint(for: store.syncFailureKind)].compactMap { $0 }.joined(separator: "\n"),
+                              symbol: "exclamationmark.circle", isProblem: true)
+                iCloudRetry(store.syncFailureKind)
+            }
+        }
+        waitingClipsSection(store)
+    }
+
+    @ViewBuilder
+    private var serverDevices: some View {
+        if let controller = syncController {
+            switch controller.accountStatus {
+            case .needsPairingAgain:
+                removedAccount(onServer: controller.serverAddress)
+            case .active:
+                activeServer(controller)
+            default:
+                localDevices(detail: "Clips stay on this Mac")
+            }
+        } else {
+            localDevices(detail: "Clips stay on this Mac")
+        }
+    }
+
+    @ViewBuilder
+    private func activeServer(_ controller: ServerSyncController) -> some View {
+        let busy = controller.isBusy
+        let recoveryKeyUnconfirmed = switch controller.accountStatus {
+        case .active(_, true): true
+        default: false
+        }
+        Section {
+            if let list = controller.serverDevices {
+                ForEach(list.devices.sorted(by: Self.listOrder)) { device in
+                    deviceRow(name: device.name, detail: serverDetail(device),
+                              isThisMac: device.current, device: device, busy: busy)
+                }
+            } else {
+                deviceRow(name: ThisMac.name, detail: Self.upToDate, isThisMac: true, device: nil, busy: busy)
+            }
+            ForEach(otherAppleDevices(besides: controller.serverDevices?.devices ?? [])) { appleDeviceRow($0) }
+            let sync = YankSyncPresentation.status(controller.status, lastSynced: controller.lastSynced, now: .now)
+            if sync.isProblem {
+                syncStatusRow(sync.headline, reason: controller.statusMessage ?? sync.reason,
+                              symbol: "exclamationmark.circle", isProblem: true)
+                syncRow(.syncNow) {
+                    Button(SyncCopy.tryAgain, action: controller.retry)
+                        .buttonStyle(.bordered)
+                        .focused($syncFocus, equals: .syncNow)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .disabled(busy)
+                }
+            }
+        }
+        .task(id: controller.devices.map(\.id)) { await controller.refreshServerDevices() }
+        Section {
+            syncRow(.recoveryKey) {
+                LabeledContent("Recovery key") {
+                    HStack(spacing: Space.md) {
+                        Text(recoveryKeyStatus(controller, unconfirmed: recoveryKeyUnconfirmed)).foregroundStyle(.secondary)
+                        if recoveryKeyUnconfirmed {
+                            Button("Save it…") { state.deferredRecoveryKeyAccount = nil }
+                                .disabled(controller.recoveryKey == nil || busy)
+                        } else if controller.serverDevices?.recovery == false {
+                            Button("Set up a separate one…") { state.showSeparateRecoveryKey = true }
+                                .disabled(busy || controller.recoveryKey != nil)
+                        } else {
+                            Button("Make a new one…") { state.showMakeNewRecoveryKey = true }
+                                .disabled(busy || controller.recoveryKey != nil)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            syncRow(.inboxTokens) {
+                Toggle("Send to Yank by email", isOn: Binding(
+                    get: { controller.emailSwitchIsOn },
+                    set: { setEmailSwitch(controller, on: $0) }
+                ))
+                .focused($syncFocus, equals: .inboxTokens)
+                .disabled(busy || state.emailSwitching || controller.inboxTokensLoading)
+            }
+            syncRow {
+                Toggle("Save from the browser", isOn: Binding(
+                    get: { controller.browserSaveSwitchIsOn },
+                    set: { setBrowserSaveSwitch(controller, on: $0) }
+                ))
+                .disabled(busy || state.browserSaveSwitching || controller.inboxTokensLoading)
+            }
+            syncRow(.server) {
+                LabeledContent("Server") {
+                    Text(displayAddress(controller.serverAddress))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .help(controller.serverAddress)
+                        .frame(maxWidth: 216, alignment: .trailing)
+                }
+            }
+        }
+        .task(id: controller.accountStatus) {
+            await controller.refreshInboxTokens()
+        }
+        otherTokensSection(controller: controller, busy: busy)
+        sharedLibrariesSection(controller: controller, busy: busy)
+    }
+
+    private static func listOrder(_ first: SyncServerDevice, _ second: SyncServerDevice) -> Bool {
+        if first.current != second.current { return first.current }
+        return first.name.localizedStandardCompare(second.name) == .orderedAscending
+    }
+
+    /// A device row says only whether the device is reachable; the syncing headline belongs to the status row.
+    private static let upToDate = "Up to date"
+
+    private func serverDetail(_ device: SyncServerDevice) -> String {
+        guard !device.current, device.isUnreachable() else { return Self.upToDate }
+        let since = device.lastSeen ?? Date(timeIntervalSince1970: TimeInterval(device.createdAt))
+        return "Can’t reach it since \(since.formatted(.dateTime.day().month(.abbreviated)))"
+    }
+
+    private func deviceRow(name: String, detail: String?, isThisMac: Bool, device: SyncServerDevice?,
+                           busy: Bool) -> some View {
+        syncRow(isThisMac ? SyncSettingsFocus.devices : nil) {
+            HStack(spacing: Space.md) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(name).lineLimit(1).help(name)
+                    if let detail {
+                        Text(detail)
+                            .font(.system(size: TypeScale.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: Space.md)
+                if isThisMac {
+                    Text("This Mac")
+                        .font(.system(size: TypeScale.caption))
+                        .foregroundStyle(.secondary)
+                } else if let device {
+                    Menu {
+                        Button("Remove", role: .destructive) { state.removingDevice = device }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .menuStyle(.borderedButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(busy)
+                    .accessibilityLabel("Actions for \(name)")
+                }
+            }
+        }
+    }
+
+    /// Apple devices that sync through this Apple Account and are not already listed as server devices.
+    private func otherAppleDevices(besides server: [SyncServerDevice]) -> [SyncAppleDevice] {
+        SyncDeviceRow.merged(server: server, apple: state.appStatus.appleDevices).compactMap { row in
+            guard case .apple(let device) = row, !device.isCurrent else { return nil }
+            return device
+        }
+    }
+
+    /// An Apple device cannot be removed from Yank, so its row says how it signed in where Remove would be.
+    private func appleDeviceRow(_ device: SyncAppleDevice) -> some View {
+        syncRow {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(device.name).lineLimit(1).help(device.name)
+                Text(SyncAppleDevice.note)
+                    .font(.system(size: TypeScale.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func removedAccount(onServer address: String) -> some View {
+        Section {
+            syncRow(.server) {
+                LabeledContent("Server") { Text(displayAddress(address)).lineLimit(1).truncationMode(.middle) }
+            }
+            syncStatusRow(YankSyncPresentation.removed, reason: YankSyncPresentation.removedDetail, isProblem: true)
+            syncRow {
+                HStack {
+                    Button("Add this Mac again") { state.showConnect = true }
+                    Button("Turn off sync") { applySyncRoute(.off) }
+                }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+    }
+
+    // MARK: Add device
+
+    func continueAddingDevice(_ choice: YankAddDeviceChoice) {
+        state.showAddDevice = false
+        switch choice {
+        case .icloud:
+            if syncRoute == .icloud {
+                state.showICloudAdd = true
+            } else {
+                state.afterRoute = .icloud
+                chooseSyncRoute(.icloud)
+            }
+        case .server:
+            if syncRoute != .yourServer {
+                state.afterRoute = .server
+                chooseSyncRoute(.yourServer)
+            } else {
+                openServerAdd()
+            }
+        }
+    }
+
+    private func openServerAdd() {
+        guard let controller = syncController else { return }
+        if case .active = controller.accountStatus {
+            Task { await controller.startAddingDevice() }
+        } else {
+            state.showConnect = true
+        }
+    }
+
+    private func finishRouteChange() {
+        guard let next = state.afterRoute else { return }
+        state.afterRoute = nil
+        switch next {
+        case .icloud: state.showICloudAdd = true
+        case .server: openServerAdd()
+        }
+    }
+
+    /// An invite link, a pairing link or a saved recovery key: whichever the person pastes.
+    func connect() {
+        guard let controller = syncController, !controller.isBusy else { return }
+        let text = state.connectText.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.connectProblem = nil
+        Task {
+            if let invite = SyncInviteLink(parsing: text) {
+                await controller.connect(invite: invite)
+            } else if let pairing = SyncPairingLink(parsing: text) {
+                await controller.joinWithCode(address: pairing.address.text, code: pairing.code)
+            } else if let saved = SyncRecoveryKeySheet.savedKey(in: text) {
+                await controller.joinWithRecoveryKey(address: saved.address, key: saved.key)
+            } else {
+                state.connectProblem = "That is not an invite link, a pairing link or a saved recovery key."
+                return
+            }
+            if controller.setupIssue == nil, controller.actionError == nil { state.showConnect = false }
+        }
+    }
+
+    // MARK: Route
+
     func chooseSyncRoute(_ route: SyncRoute) {
-        guard route != syncRoute else { return }
-        #if DEBUG
-        let fixtureConnected = state.fixtureRoute == nil && DebugSyncSettings.fixture?.isConnected == true
-        #else
-        let fixtureConnected = false
-        #endif
-        let leavingServer = syncRoute == .yourServer && (fixtureConnected || isServerSetUp)
+        guard route != syncRoute else { return finishRouteChange() }
+        let leavingServer = syncRoute == .yourServer && isServerSetUp
         if syncRoute == .icloud || leavingServer {
             state.pendingSyncRoute = route
         } else {
@@ -124,25 +320,17 @@ extension YankSyncSettings {
 
     private var isServerSetUp: Bool {
         switch syncController?.accountStatus {
-        case .active, .changingKey, .joining: true
+        case .active, .joining: true
         default: false
         }
     }
 
     func applySyncRoute(_ route: SyncRoute) {
         guard !state.syncRouteChanging else { return }
-        #if DEBUG
-        if DebugSyncSettings.usesFixture {
-            state.fixtureRoute = route
-            dismissFixtureSheet()
-            state.syncForm = SyncSetupForm()
-            state.pendingSyncRoute = nil
-            return
-        }
-        #endif
         guard let change = state.appStatus.changeSyncRoute else {
             if route != .yourServer { state.manager.setSyncEnabled(route == .icloud) }
             state.pendingSyncRoute = nil
+            finishRouteChange()
             return
         }
         state.syncRouteChanging = true
@@ -150,250 +338,62 @@ extension YankSyncSettings {
             let changed = await change(route)
             state.syncRouteChanging = false
             state.pendingSyncRoute = nil
-            if changed {
-                state.syncForm = SyncSetupForm()
-                syncFocus = .route
-            }
+            if changed { finishRouteChange() } else { state.afterRoute = nil }
         }
     }
 
-    @ViewBuilder
-    private var serverRoute: some View {
-        #if DEBUG
-        if state.fixtureRoute == nil, let fixture = DebugSyncSettings.fixture, fixture == .removed, !state.syncForm.readdingMac {
-            removedAccount(onServer: DebugSyncFixture.server)
-        } else if state.fixtureRoute == nil, let fixture = DebugSyncSettings.fixture, fixture.isConnected {
-            fixtureConnectedSection(fixture)
-        } else {
-            liveServerRoute
-        }
-        #else
-        liveServerRoute
-        #endif
+    private func recoveryKeyStatus(_ controller: ServerSyncController, unconfirmed: Bool) -> String {
+        if unconfirmed { return "Not saved yet" }
+        guard let saved = controller.serverDevices?.recoverySetAt else { return "Saved" }
+        let date = Date(timeIntervalSince1970: TimeInterval(saved)).formatted(.dateTime.day().month(.abbreviated))
+        return "Saved \(date)"
     }
 
-    @ViewBuilder
-    private var liveServerRoute: some View {
-        if let controller = syncController {
-            switch controller.accountStatus {
-            case .needsPairingAgain where !state.syncForm.readdingMac:
-                removedAccount(onServer: controller.serverAddress)
-            case .active where state.syncForm.recoveryOverSetup && state.recoveryKeyToShow != nil:
-                setupServerForm
-            case .active, .changingKey:
-                connectedServer(
-                    address: displayAddress(controller.serverAddress),
-                    status: { YankSyncPresentation.status(controller.status, lastSynced: controller.lastSynced, now: $0) },
-                    problemReason: controller.statusMessage,
-                    devices: controller.devices.sorted { first, second in
-                        if first.id == controller.deviceID { return second.id != controller.deviceID }
-                        if second.id == controller.deviceID { return false }
-                        return first.name.value.localizedStandardCompare(second.name.value) == .orderedAscending
-                    }.map {
-                        ($0.id, $0.id == controller.deviceID ? "This Mac" : $0.name.value,
-                         $0.id == controller.deviceID ? nil : $0.platform.value)
-                    },
-                    busy: controller.isBusy || controller.keyChange != nil,
-                    syncing: controller.status == .syncing,
-                    retry: controller.retry,
-                    syncNow: controller.syncNow,
-                    add: { Task { await controller.startAddingDevice() } }
-                )
-            default:
-                setupServerForm
-            }
-        } else {
-            setupServerForm
-        }
-    }
-
-    private var setupServerForm: some View {
-        Section {
-            syncRow(.account) {
-                Picker("Account", selection: Binding(get: { state.syncForm.way }, set: { changeSyncWay($0) })) {
-                    ForEach(SyncWay.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.menu)
-                .focused($syncFocus, equals: .account)
-            }
-            syncRow(.address) {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    LabeledContent("Server address") {
-                        TextField("Server address", text: serverAddress, prompt: Text("https://"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .disableAutocorrection(true)
-                            .frame(width: 216)
-                            .focused($syncFocus, equals: .address)
-                            .onSubmit(submitFilledSyncForm)
-                    }
-                    setupError(for: .address)
-                }
-            }
-            syncRow(.credential) {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    LabeledContent(state.syncForm.way.fieldTitle) {
-                        Group {
-                            if state.syncForm.way == .newAccount || state.syncForm.way == .useRecoveryKey {
-                                SecureField(state.syncForm.way.fieldTitle, text: serverCredential)
-                            } else {
-                                TextField(state.syncForm.way.fieldTitle, text: serverCredential)
-                            }
-                        }
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .disableAutocorrection(true)
-                        .frame(width: 216)
-                        .focused($syncFocus, equals: .credential)
-                        .onSubmit(submitFilledSyncForm)
-                    }
-                    if state.syncForm.way == .useRecoveryKey {
-                        Button("Paste key") {
-                            guard let saved = NSPasteboard.general.string(forType: .string), !saved.isEmpty else {
-                                state.syncForm.issue = .init(field: .recoveryKey, message: "Nothing to paste. Copy your saved key first.")
-                                return
-                            }
-                            serverCredential.wrappedValue = saved
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    syncNote(credentialHint)
-                    setupError(for: state.syncForm.way.field)
-                }
-            }
-            if syncController?.canEditRequestHeaders == true {
-                advancedHeaders(for: state.syncForm.address)
-            }
-            syncRow(.submit) {
-                Button(state.syncForm.way.action, action: submitSyncForm)
-                    .buttonStyle(.borderedProminent)
-                    .focused($syncFocus, equals: .submit)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-        }
-        .disabled(syncController?.isBusy == true)
-    }
-
-    private var serverAddress: Binding<String> {
-        Binding(get: { state.syncForm.address }, set: {
-            state.syncForm.address = $0
-            state.syncForm.addressWasEdited = true
-            clearSyncIssue(.address)
-        })
-    }
-
-    private var credentialHint: String {
-        switch state.syncForm.way {
-        case .newAccount: "Use the enrolment token from your server setup."
-        case .joinWithCode: "On your other device, open Sync and choose Add device."
-        case .useRecoveryKey: "Paste the key you saved when you created the account."
-        }
-    }
-
-    private func advancedHeaders(for rawAddress: String, busy: Bool = false) -> some View {
-        let address = try? ServerSyncSetupIssue.parseAddress(rawAddress)
-        return syncRow {
-            DisclosureGroup("Advanced") {
-                LabeledContent("Optional server headers") {
-                    Button("Edit headers") { state.headersAddress = address }
-                        .disabled(address == nil || syncController?.canEditRequestHeaders != true || busy)
-                }
-            }
-        }
-    }
-
-    private var serverCredential: Binding<String> {
-        Binding(get: { state.syncForm.credential }, set: {
-            if state.syncForm.way == .useRecoveryKey, let saved = SyncRecoveryKeySheet.savedKey(in: $0) {
-                state.syncForm.credential = saved.key
-                if state.syncForm.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    serverAddress.wrappedValue = saved.address
-                }
-            } else {
-                state.syncForm.credential = $0
-            }
-            clearSyncIssue(state.syncForm.way.field)
-        })
-    }
-
-    @ViewBuilder
-    private func setupError(for field: ServerSyncSetupIssue.Field) -> some View {
-        if let issue = syncSetupIssue, issue.field == field {
-            Text(issue.message)
-                .foregroundStyle(Color.yankDanger)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    func changeSyncWay(_ way: SyncWay) {
-        guard way != state.syncForm.way else { return }
-        let apply = {
-            for field in [ServerSyncSetupIssue.Field.address, .token, .pairingCode, .recoveryKey] {
-                clearSyncIssue(field)
-            }
-            state.syncForm.way = way
-            state.syncForm.credential = ""
-        }
-        if let controller = syncController, case .settingUp = controller.accountStatus {
-            Task { if await controller.cancelSetup() { apply() } }
-        } else {
-            apply()
-        }
-    }
-
-    private func clearSyncIssue(_ field: ServerSyncSetupIssue.Field) {
-        if state.syncForm.issue?.field == field { state.syncForm.issue = nil }
-        syncController?.clearSetupIssue(for: field)
-    }
-
-    private func submitFilledSyncForm() {
-        guard !state.syncForm.address.isEmpty, !state.syncForm.credential.isEmpty else { return }
-        submitSyncForm()
-    }
-
-    func submitSyncForm() {
-        #if DEBUG
-        if DebugSyncSettings.usesFixture {
-            validateFixtureForm()
-            if let issue = state.syncForm.issue { focusSetupIssue(issue) }
+    private func setEmailSwitch(_ controller: ServerSyncController, on: Bool) {
+        guard !state.emailSwitching else { return }
+        guard on else {
+            state.showTurnOffEmail = true
             return
         }
-        #endif
-        guard let controller = syncController, !controller.isBusy else { return }
-        state.syncForm.recoveryOverSetup = state.syncForm.way == .newAccount
-        let form = state.syncForm
+        state.emailSwitching = true
         Task {
-            switch form.way {
-            case .newAccount: await controller.createAccount(address: form.address, enrollmentToken: form.credential)
-            case .joinWithCode: await controller.joinWithCode(address: form.address, code: form.credential)
-            case .useRecoveryKey: await controller.joinWithRecoveryKey(address: form.address, key: form.credential)
-            }
-            if let issue = controller.setupIssue { focusSetupIssue(issue) }
+            let address = "\(displayAddress(controller.serverAddress))/v1/inbox/email"
+            state.emailKeys = await controller.turnOnEmailSwitch(address: address)
+            state.emailSwitching = false
         }
     }
 
-    func focusSetupIssue(_ issue: ServerSyncSetupIssue) {
-        syncFocus = issue.field == .address ? .address : .credential
+    func turnOffEmail(_ controller: ServerSyncController) {
+        guard !state.emailSwitching else { return }
+        state.emailSwitching = true
+        Task {
+            _ = await controller.turnOffEmailSwitch()
+            state.emailSwitching = false
+            state.showTurnOffEmail = false
+        }
     }
 
-    func populateSyncForm() {
-        #if DEBUG
-        if let fixture = DebugSyncSettings.fixture, !state.fixtureDidLoad {
-            loadFixtureForm(fixture)
-            state.fixtureDidLoad = true
+    private func setBrowserSaveSwitch(_ controller: ServerSyncController, on: Bool) {
+        guard !state.browserSaveSwitching else { return }
+        guard on else {
+            state.showTurnOffBrowserSave = true
+            return
         }
-        #endif
-        fillKnownServerAddress(syncController?.serverAddress)
-        if !state.syncForm.webClientWasEdited {
-            state.syncForm.webClientAddress = syncController?.webClientAddress ?? ""
+        state.browserSaveSwitching = true
+        Task {
+            state.browserSaveKey = await controller.turnOnBrowserSaveSwitch()
+            state.browserSaveSwitching = false
         }
-        if let issue = syncSetupIssue { focusSetupIssue(issue) }
     }
 
-    func fillKnownServerAddress(_ address: String?) {
-        guard !state.syncForm.addressWasEdited, state.syncForm.address.isEmpty, let address else { return }
-        state.syncForm.address = displayAddress(address)
+    func turnOffBrowserSave(_ controller: ServerSyncController) {
+        guard !state.browserSaveSwitching else { return }
+        state.browserSaveSwitching = true
+        Task {
+            _ = await controller.turnOffBrowserSaveSwitch()
+            state.browserSaveSwitching = false
+            state.showTurnOffBrowserSave = false
+        }
     }
 
     func displayAddress(_ address: String) -> String {
@@ -405,165 +405,31 @@ extension YankSyncSettings {
         return address
     }
 
-    private func removedAccount(onServer address: String) -> some View {
-        Section {
-            serverAddressRow(displayAddress(address))
-            syncStatusRow(YankSyncPresentation.removed, reason: YankSyncPresentation.removedDetail, isProblem: true)
-            syncRow {
-                HStack {
-                    Button("Add this Mac again") { rejoinServer(address: address) }
-                    Button("Turn off sync") { applySyncRoute(.off) }
-                }
-                .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-        }
-    }
+    // MARK: Pieces
 
-    func rejoinServer(address: String) {
-        state.syncForm = SyncSetupForm(way: .joinWithCode, address: displayAddress(address), readdingMac: true)
-        syncFocus = .route
-    }
-
+    /// Tokens made before the email switch stay listed so they can be revoked. Nothing shows when there are none.
     @ViewBuilder
-    func connectedServer(address: String, status: @escaping (Date) -> YankSyncPresentation.Status,
-                         problemReason: String? = nil, devices: [(id: Data, name: String, kind: SyncDevicePlatform?)],
-                         busy: Bool = false, syncing: Bool = false, retry: @escaping () -> Void = {},
-                         syncNow: @escaping () -> Void = {}, add: @escaping () -> Void = {}) -> some View {
-        Section {
-            serverAddressRow(address)
-            webClientAddressRow
-            syncRow(.web) {
-                Button("Open Yank on the web") {
-                    guard let clientOrigin = syncController?.webClientOriginForLinks,
-                          var components = URLComponents(string: clientOrigin) else { return }
-                    let server = displayAddress(syncController?.serverAddress ?? address)
-                    if !server.isEmpty {
-                        components.queryItems = [URLQueryItem(name: "server", value: server)]
-                    }
-                    guard let url = components.url else { return }
-                    NSWorkspace.shared.open(url)
-                }
-                .buttonStyle(.bordered)
-                .focused($syncFocus, equals: .web)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .disabled(syncController?.webClientOriginForLinks == nil)
-            }
-        }
-        Section {
-            ForEach(devices, id: \.id) { device in
-                syncRow {
-                    LabeledContent {
-                        if let kind = device.kind {
-                            Text(kind.label).foregroundStyle(.secondary)
-                        }
-                    } label: {
-                        Text(device.name)
-                            .lineLimit(1)
-                            .help(device.name)
-                    }
-                }
-            }
-            syncRow(.addDevice) {
-                Button("Add device…", action: add)
-                    .buttonStyle(.bordered)
-                    .focused($syncFocus, equals: .addDevice)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .disabled(busy)
-            }
-        } header: {
-            Text("Devices").font(.system(size: TypeScale.caption, weight: .semibold))
-        }
-        Section {
-            syncRow(.status) {
-                TimelineView(.periodic(from: .now, by: 30)) { context in
-                    let sync = status(context.date)
-                    let inboxNotice = problemReason == SyncCopy.inboxNeedsAnotherDevice ? problemReason : nil
-                    syncStatusContent(sync.headline,
-                                      reason: sync.isProblem ? problemReason ?? sync.reason : inboxNotice,
-                                      symbol: sync.isProblem ? "exclamationmark.circle" : nil,
-                                      isProblem: sync.isProblem)
-                }
-            }
-            syncRow(.syncNow) {
-                let problem = status(.now).isProblem
-                Button(problem ? SyncCopy.tryAgain : SyncCopy.syncNow, action: problem ? retry : syncNow)
-                    .buttonStyle(.bordered)
-                    .focused($syncFocus, equals: .syncNow)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .disabled(busy || syncing)
-            }
-            if let key = syncController?.recoveryKey, key.accountID == state.deferredRecoveryKeyAccount {
-                syncRow {
-                    Button("Save recovery key") { state.deferredRecoveryKeyAccount = nil }
-                        .buttonStyle(.bordered)
-                }
-            }
-            if syncController?.canEditRequestHeaders == true {
-                advancedHeaders(for: address, busy: busy)
-            }
-            syncRow(.removeDevice) {
-                let recoveryKeyUnconfirmed = switch syncController?.accountStatus {
-                case .active(_, true): true
-                default: false
-                }
-                VStack(alignment: .trailing, spacing: Space.xs) {
-                    Button(LauncherSetting.removeDevice.name) { state.showChangeAccountKey = true }
-                        .buttonStyle(.bordered)
-                        .focused($syncFocus, equals: .removeDevice)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .disabled(busy || recoveryKeyUnconfirmed)
-                    if recoveryKeyUnconfirmed {
-                        Text("Save recovery key before changing the account key.")
-                            .font(.system(size: TypeScale.caption))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        }
-        if let controller = syncController, case .active = controller.accountStatus {
-            inboxTokensSection(controller: controller, busy: busy)
-            sharedLibrariesSection(controller: controller, busy: busy)
-        }
-    }
-
-    @ViewBuilder
-    private func inboxTokensSection(controller: ServerSyncController, busy: Bool) -> some View {
-        Section {
-            ForEach(controller.inboxTokens) { token in
-                syncRow {
-                    HStack(spacing: Space.md) {
-                        VStack(alignment: .leading, spacing: Space.xxs) {
+    private func otherTokensSection(controller: ServerSyncController, busy: Bool) -> some View {
+        let tokens = controller.inboxTokens.filter { !EmailSwitch.owns($0) && !BrowserSaveSwitch.owns($0) }
+        if !tokens.isEmpty {
+            Section {
+                ForEach(tokens) { token in
+                    syncRow {
+                        HStack(spacing: Space.md) {
                             Text(token.name)
                                 .lineLimit(1)
-                            Text(inboxTokenMeta(token))
-                                .font(.system(size: TypeScale.caption))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            Spacer(minLength: Space.sm)
+                            Button("Revoke", role: .destructive) {
+                                Task { _ = await controller.deleteInboxToken(id: token.id, failure: SyncCopy.revokeFailure(token.name)) }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(busy)
                         }
-                        Spacer(minLength: Space.sm)
-                        Button("Revoke", role: .destructive) {
-                            Task { _ = await controller.deleteInboxToken(id: token.id) }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(busy)
                     }
                 }
+            } header: {
+                Text("Other tokens").font(.system(size: TypeScale.caption, weight: .semibold))
             }
-            syncRow(.inboxTokens) {
-                Button("New token…") { state.showNewToken = true }
-                    .buttonStyle(.bordered)
-                    .focused($syncFocus, equals: .inboxTokens)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .disabled(busy)
-            }
-        } header: {
-            Text("Inbox tokens").font(.system(size: TypeScale.caption, weight: .semibold))
-        }
-        .task(id: controller.accountStatus) {
-            await controller.refreshInboxTokens()
         }
     }
 
@@ -578,7 +444,7 @@ extension YankSyncSettings {
                 let isOwner = library.owner == controller.accountIDHex
                 let otherMembers = library.members.filter { $0.accountId != controller.accountIDHex }
                 let issue = controller.librarySyncIssues[library.idHex]
-                let canChangeMembership = library.syncsWithAccount && !library.closed
+                let canChangeMembership = library.syncsWithAccount
                 syncRow {
                     HStack(spacing: Space.sm) {
                         VStack(alignment: .leading, spacing: Space.xxs) {
@@ -588,13 +454,6 @@ extension YankSyncSettings {
                                 .font(.system(size: TypeScale.caption))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            if library.closed {
-                                Text(library.closesAt.map { SyncCopy.closedLibraryNotice(closesAt: $0, locale: locale) }
-                                    ?? SyncCopy.libraryClosed)
-                                    .font(.system(size: TypeScale.caption))
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
                             if let issue {
                                 Text(issue)
                                     .font(.system(size: TypeScale.caption))
@@ -621,7 +480,7 @@ extension YankSyncSettings {
                             .buttonStyle(.bordered)
                             .disabled(busy)
                         }
-                        if library.isLocalCopy || (library.syncsWithAccount && (!library.closed || !isOwner)) {
+                        if library.isLocalCopy || library.syncsWithAccount {
                             Button(library.isLocalCopy ? "Delete" : "Leave", role: .destructive) {
                                 state.pendingLeaveLibrary = library
                             }
@@ -655,7 +514,7 @@ extension YankSyncSettings {
                 syncRow {
                     HStack(spacing: Space.sm) {
                         VStack(alignment: .leading, spacing: Space.xxs) {
-                            Text("Shared library \(String(libraryID.prefix(8)))")
+                            Text("Shared group \(String(libraryID.prefix(8)))")
                                 .lineLimit(1)
                             Text(message)
                                 .font(.system(size: TypeScale.caption))
@@ -674,17 +533,17 @@ extension YankSyncSettings {
             syncRow(.sharedLibraries) {
                 HStack(spacing: Space.sm) {
                     Spacer()
-                    Button("Join library…") { state.showJoinLibrary = true }
+                    Button("Join group…") { state.showJoinLibrary = true }
                         .buttonStyle(.bordered)
                         .disabled(busy)
-                    Button("New library…") { state.showNewLibrary = true }
+                    Button("New group…") { state.showNewLibrary = true }
                         .buttonStyle(.bordered)
                         .focused($syncFocus, equals: .sharedLibraries)
                         .disabled(busy)
                 }
             }
         } header: {
-            Text("Shared snippet libraries").font(.system(size: TypeScale.caption, weight: .semibold))
+            Text("Shared Saved groups").font(.system(size: TypeScale.caption, weight: .semibold))
         }
         .task(id: controller.accountStatus) {
             if case .active = controller.accountStatus, state.pendingJoinLibraryLink != nil {
@@ -694,172 +553,29 @@ extension YankSyncSettings {
         }
     }
 
-    private func inboxTokenMeta(_ token: SyncInboxToken) -> String {
-        let used: String
-        if let lastUsed = token.lastUsed {
-            let date = Date(timeIntervalSince1970: Double(lastUsed))
-            used = "Last used \(date.formatted(date: .abbreviated, time: .shortened))"
-        } else {
-            used = "Never used"
-        }
-        return "\(token.kind.label) · \(used)"
-    }
-
     private func librarySummaryText(_ library: SharedSnippetLibrary, isOwner: Bool) -> String {
         let snippets = library.liveSnippets.count
         let members = max(1, library.members.count)
-        let snippetWord = snippets == 1 ? "1 snippet" : "\(snippets) snippets"
+        let snippetWord = snippets == 1 ? "1 item" : "\(snippets) items"
         if library.isLocalCopy { return snippetWord }
         let memberWord = members == 1 ? "1 member" : "\(members) members"
         return isOwner ? "\(snippetWord) · \(memberWord) · Creator" : "\(snippetWord) · \(memberWord)"
     }
 
     @ViewBuilder
-    private var iCloudRoute: some View {
-        #if DEBUG
-        if DebugSyncSettings.usesFixture {
-            Section {
-                syncStatusRow("Synced 2 minutes ago", symbol: "checkmark.circle")
-                syncRow(.syncNow) {
-                    Button(SyncCopy.syncNow) {}
-                        .buttonStyle(.bordered)
-                        .focused($syncFocus, equals: .syncNow)
+    private func iCloudRetry(_ failureKind: SyncFailureKind?) -> some View {
+        syncRow(.syncNow) {
+            HStack {
+                if SyncCopy.actions(for: failureKind).contains(.openSettings) {
+                    Button(SyncCopy.title(for: .openSettings)) { SyncSystemSettings.openAppleIDPane() }
                 }
-            } footer: {
-                syncNote(SyncCopy.encryption(.complete))
-            }
-            if DebugSyncSettings.fixture == .icloudWaiting, state.fixtureRoute == nil {
-                fixtureWaitingClips
-            }
-        } else {
-            liveICloudRoute
-        }
-        #else
-        liveICloudRoute
-        #endif
-    }
-
-    @ViewBuilder
-    private var liveICloudRoute: some View {
-        let store = state.store
-        Section {
-            switch store.syncStatus {
-            case .localOnly(let reason):
-                let text = switch reason {
-                case .disabled: SyncCopy.disabled
-                case .notProvisioned: SyncCopy.notProvisioned
-                case .notAuthenticated: SyncCopy.signedOut
+                Button(SyncCopy.tryAgain) {
+                    NotificationCenter.default.post(name: .yankSyncNowRequested, object: nil)
                 }
-                syncStatusRow(text)
-            case .syncing:
-                syncStatusRow(store.syncClipsReceived.map(SyncCopy.syncingWithCount) ?? SyncCopy.syncingHeadline,
-                              symbol: SyncCopy.Symbol.syncing)
-            case .healthy(let lastSynced):
-                syncRow(.status) {
-                    TimelineView(.periodic(from: .now, by: 30)) { context in
-                        syncStatusContent(SyncCopy.syncedText(lastSynced: lastSynced, now: context.date),
-                                          symbol: "checkmark.circle")
-                    }
-                }
-            case .failed(let message):
-                syncStatusRow(SyncCopy.problemHeadline,
-                              reason: [message, SyncCopy.pathHint(for: store.syncFailureKind)].compactMap { $0 }.joined(separator: "\n"),
-                              symbol: "exclamationmark.circle", isProblem: true)
+                .focused($syncFocus, equals: .syncNow)
             }
-            iCloudActions(store.syncStatus, failureKind: store.syncFailureKind)
-        } footer: {
-            if case .localOnly = store.syncStatus {} else if let encryption = store.encryptionStatus {
-                syncNote(SyncCopy.encryption(encryption))
-            }
-        }
-        waitingClipsSection(store)
-    }
-
-    @ViewBuilder
-    private func iCloudActions(_ status: SyncStatus, failureKind: SyncFailureKind?) -> some View {
-        if case .localOnly = status {} else {
-            let failed = status.isFailure
-            syncRow(.syncNow) {
-                HStack {
-                    if failed, SyncCopy.actions(for: failureKind).contains(.openSettings) {
-                        Button(SyncCopy.title(for: .openSettings)) { SyncSystemSettings.openAppleIDPane() }
-                    }
-                    Button(failed ? SyncCopy.tryAgain : SyncCopy.syncNow) {
-                        NotificationCenter.default.post(name: .yankSyncNowRequested, object: nil)
-                    }
-                    .focused($syncFocus, equals: .syncNow)
-                    .disabled(status == .syncing)
-                }
-                .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-        }
-    }
-
-    private func syncNote(_ text: String) -> some View {
-        Text(text)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func serverAddressRow(_ address: String) -> some View {
-        syncRow(.server) {
-            LabeledContent("Server address") {
-                Text(address)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .help(address)
-                    .frame(maxWidth: 216, alignment: .trailing)
-            }
-        }
-    }
-
-    private var webClientAddressRow: some View {
-        syncRow(.webClient) {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                LabeledContent("Web client address") {
-                    TextField("Web client address", text: webClientAddressBinding, prompt: Text("https://"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .disableAutocorrection(true)
-                        .frame(width: 216)
-                        .focused($syncFocus, equals: .webClient)
-                        .onSubmit(saveWebClientAddress)
-                }
-                if let issue = state.syncForm.webClientIssue {
-                    Text(issue)
-                        .foregroundStyle(Color.yankDanger)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .onChange(of: syncFocus) { oldFocus, newFocus in
-                if oldFocus == .webClient, newFocus != .webClient {
-                    saveWebClientAddress()
-                }
-            }
-        }
-    }
-
-    private var webClientAddressBinding: Binding<String> {
-        Binding(get: { state.syncForm.webClientAddress }, set: { newValue in
-            state.syncForm.webClientAddress = newValue
-            state.syncForm.webClientWasEdited = true
-            state.syncForm.webClientIssue = nil
-            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                _ = syncController?.setWebClientAddress("")
-            } else if syncController?.setWebClientAddress(trimmed) == nil {
-                state.syncForm.webClientIssue = nil
-            }
-        })
-    }
-
-    private func saveWebClientAddress() {
-        let error = syncController?.setWebClientAddress(state.syncForm.webClientAddress)
-        state.syncForm.webClientIssue = error
-        if error == nil, let saved = syncController?.webClientAddress {
-            state.syncForm.webClientAddress = saved
+            .buttonStyle(.bordered)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -887,22 +603,17 @@ extension YankSyncSettings {
 }
 
 private extension SyncStatus {
-    var isFailure: Bool {
-        if case .failed = self { return true }
-        return false
-    }
-}
-
-private extension SyncDevicePlatform {
-    var label: String {
+    var devicesLine: String {
         switch self {
-        case .macOS: "Mac"
-        case .iOS: "iPhone"
-        case .windows: "Windows"
-        case .android: "Android"
-        case .linux: "Linux"
-        case .web: "Browser"
-        case .other(let raw): raw.isEmpty ? "Device" : raw
+        case .localOnly(let reason):
+            switch reason {
+            case .disabled: SyncCopy.disabled
+            case .notProvisioned: SyncCopy.notProvisioned
+            case .notAuthenticated: SyncCopy.signedOut
+            }
+        case .syncing: SyncCopy.syncingHeadline
+        case .healthy: "Up to date"
+        case .failed: SyncCopy.problemHeadline
         }
     }
 }

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="yank_icon_background">#F6F2EC</color>
+    <color name="yank_sand">#F2EEE6</color>
+    <color name="yank_dark_canvas">#1B1815</color>
+    <color name="yank_window_background">@color/yank_sand</color>
 </resources>

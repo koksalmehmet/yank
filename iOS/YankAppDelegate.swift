@@ -86,12 +86,7 @@ final class IOSHistoryBackgroundFlushCoordinator {
 final class YankAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private static let cloudContainerID = "iCloud.com.thepatientzero.yank"
     private static let serverWakeDeadline: Duration = .seconds(20)
-    static var usesFixture: Bool {
-        #if DEBUG
-        if IOSLibraryFixture.current != nil { return true }
-        #endif
-        return DebugSyncSettings.usesFixture
-    }
+    static var usesFixture: Bool { DebugSyncSettings.usesFixture }
     private let syncEnabledProvider: @MainActor () -> Bool
     private let historyFlushCoordinator = IOSHistoryBackgroundFlushCoordinator()
     private let privacyCover = IOSPrivacyCover()
@@ -228,8 +223,8 @@ final class YankAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let content = notification.request.content
-        let isFallbackBody = content.body == PushKeychain.fallback
-        guard content.userInfo[PushKeychain.openKey] != nil || isFallbackBody else { return [] }
+        let isFallbackBody = PushKeychain.isFallbackBody(content.body)
+        guard PushKeychain.carriesMessage(content.userInfo) || isFallbackBody else { return [] }
         return await MainActor.run {
             guard !Self.usesFixture else { return [] }
             let runtime = IOSAppRuntime.shared

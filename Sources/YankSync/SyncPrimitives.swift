@@ -75,6 +75,25 @@ public struct YankSync: Sendable {
     static let keySize = 32
     static let idSize = 16
     static let seedSize = 20
+    /// A key chain holds the account's original seed and the newest 15 others: at most 16 keys. Past that, a
+    /// rotation drops the key after the original one.
+    static let maxChainLength = 16
+
+    static func isKeyChainSize(_ count: Int) -> Bool {
+        count >= seedSize && count % seedSize == 0 && count <= seedSize * maxChainLength
+    }
+
+    /// How many keys the chain of an account that has rotated `epoch` times holds.
+    static func chainLength(epoch: Int) -> Int {
+        epoch >= maxChainLength - 1 ? maxChainLength : epoch + 1
+    }
+
+    /// The keys of a chain, oldest first. The chain must have a valid size.
+    static func chainKeys(_ chain: Data) -> [Data] {
+        stride(from: 0, to: chain.count, by: seedSize).map {
+            Data(chain[chain.startIndex + $0..<chain.startIndex + $0 + seedSize])
+        }
+    }
 
     @_spi(SelfTest) public static func integer<T: FixedWidthInteger>(_ value: T) -> Data {
         withUnsafeBytes(of: value.bigEndian) { Data($0) }
@@ -131,7 +150,7 @@ public struct YankSync: Sendable {
     }
 
     @_spi(SelfTest) public static func readBase64URL(_ text: String) -> Data? {
-        readBase64URL(text, count: text.utf8.count * 3 / 4)
+        readBase64URL(text, count: text.prefix { $0 != "=" }.utf8.count * 3 / 4)
     }
 
     static func base64URLLength(byteCount: Int) -> Int {
@@ -139,12 +158,16 @@ public struct YankSync: Sendable {
     }
 
     @_spi(SelfTest) public static func readBase64URL(_ text: String, count: Int) -> Data? {
-        guard text.utf8.count == base64URLLength(byteCount: count) else { return nil }
-        let base64 = text.replacingOccurrences(of: "-", with: "+")
+        let unpadded = String(text.prefix { $0 != "=" })
+        let length = unpadded.utf8.count
+        guard length == base64URLLength(byteCount: count) else { return nil }
+        let padding = (4 - length % 4) % 4
+        let suffix = String(repeating: "=", count: padding)
+        guard text == unpadded || text == unpadded + suffix else { return nil }
+        let base64 = unpadded.replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
-        let padded = base64 + String(repeating: "=", count: (4 - base64.utf8.count % 4) % 4)
-        guard let bytes = Data(base64Encoded: padded),
-              bytes.count == count, base64URL(bytes) == text else { return nil }
+        guard let bytes = Data(base64Encoded: base64 + suffix),
+              bytes.count == count, base64URL(bytes) == unpadded else { return nil }
         return bytes
     }
 }

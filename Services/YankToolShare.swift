@@ -240,17 +240,14 @@ struct YankToolShareBody: Equatable, Sendable {
 @MainActor
 enum YankToolShare {
     static func share(
-        _ tool: YankLoadedTool, choice: ClipShareChoice, account: ServerSyncController?
+        _ tool: YankLoadedTool, account: ServerSyncController?
     ) async -> (copied: Bool, message: String) {
-        guard let account, case .active = account.accountStatus, account.keyChange == nil,
+        guard let account, case .active = account.accountStatus,
               !account.serverAddress.isEmpty else {
             return (false, "Sign in to Yank sync before sharing a tool.")
         }
         guard let clientOrigin = account.webClientOriginForLinks else {
-            let reason = account.webClientAddress.isEmpty
-                ? ClipShareLink.missingWebClientMessage
-                : ClipShareLink.separateHostMessage
-            return (false, reason)
+            return (false, ClipShareLink.separateHostMessage)
         }
         guard let manifest = String(data: tool.manifestData, encoding: .utf8) else {
             return (false, "Could not read \(tool.manifest.name).")
@@ -258,7 +255,7 @@ enum YankToolShare {
         let payload = YankToolShareBody(
             name: tool.manifest.name, touches: tool.manifest.touches, manifest: manifest, entry: tool.source
         )
-        guard let expiresAt = choice.expires(at: Date()) else {
+        guard let expiresAt = ClipShareLink.expires(at: Date()) else {
             return (false, "Yank couldn’t share this tool. Try again.")
         }
         let json: Data
@@ -279,7 +276,7 @@ enum YankToolShare {
                 Log.app.error("Could not seal a tool share: \(error.localizedDescription, privacy: .public)")
                 return (false, "Yank couldn’t share this tool. Try again.")
             }
-            switch await account.postShare(id: id, ciphertext: ciphertext, expiresAt: expiresAt, oneView: choice.oneView) {
+            switch await account.postShare(id: id, ciphertext: ciphertext, expiresAt: expiresAt, oneView: true) {
             case .created(let created):
                 guard created == id else { return (false, "Yank couldn’t share this tool. Try again.") }
                 let link = ClipShareLink.build(
@@ -288,7 +285,10 @@ enum YankToolShare {
                     id: id,
                     key: key
                 )
-                guard PasteController.copyTextToClipboard(link) != nil else { return (false, "Could not copy the link") }
+                guard PasteController.copyTextToClipboard(link) != nil else {
+                    await account.deleteShare(id: created)
+                    return (false, "Could not copy the link")
+                }
                 return (true, "Link copied")
             case .exists:
                 continue

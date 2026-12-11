@@ -4,10 +4,10 @@
 import Foundation
 
 public enum RecordCollection: String, Sendable {
-    case clips, snippets, quicklinks, memory, settings, devices, libraries, account
+    case clips, snippets, quicklinks, saved, notices, memory, settings, devices, libraries, account
 }
 
-public struct SealedSyncRecord: Sendable {
+public struct SealedSyncRecord: Codable, Equatable, Sendable {
     public let writeSalt: Data
     public let ciphertext: Data
 
@@ -36,6 +36,18 @@ public extension YankSync {
         let padded = try crypto.gcmOpen(key: material.key, nonce: material.nonce,
                                         ciphertext: Data(record.ciphertext.dropFirst()), aad: aad)
         return try Self.unpadRecord(padded)
+    }
+
+    /// Opens a record sealed under any epoch's data key, newest first. A chain of one key behaves as `dataKey`.
+    func openRecord(_ record: SealedSyncRecord, accountID: Data, dataKeys: [Data], collection: RecordCollection,
+                    recordID: Data) throws(SyncError) -> Data {
+        for dataKey in dataKeys {
+            do {
+                return try openRecord(record, accountID: accountID, dataKey: dataKey, collection: collection,
+                                      recordID: recordID)
+            } catch SyncError.authenticationFailed { continue } catch { throw error }
+        }
+        throw .authenticationFailed
     }
 
     static func padRecord(_ json: Data) throws(SyncError) -> Data {

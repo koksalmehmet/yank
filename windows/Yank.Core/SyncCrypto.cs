@@ -23,6 +23,8 @@ public static class SyncCrypto
     public const int KeySize = 32;
     public const int RecordOkmSize = 44;
     public const int FileChunkSize = 1 << 20;
+
+    public const int SealedChunkSize = FileChunkSize + GcmTagSize;
     public const int PairingWindowSeconds = 600;
     public const int PairingCommitmentBytes = 13;
     public const byte HpkeModeBase = 0x00;
@@ -306,7 +308,7 @@ public static class SyncCrypto
         }
     }
 
-    public static byte[] HpkeSeal(byte mode, ReadOnlySpan<byte> recipientPublic, ReadOnlySpan<byte> senderPrivate, ReadOnlySpan<byte> ephemeralPrivate, ReadOnlySpan<byte> info, ReadOnlySpan<byte> plaintext)
+    public static byte[] HpkeSeal(byte mode, ReadOnlySpan<byte> recipientPublic, ReadOnlySpan<byte> senderPrivate, ReadOnlySpan<byte> ephemeralPrivate, ReadOnlySpan<byte> info, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> aad)
     {
         var enc = X25519Public(ephemeralPrivate);
         byte[]? dhE = null;
@@ -338,7 +340,7 @@ public static class SyncCrypto
             shared = extracted.SharedSecret;
             schedule = Schedule(mode, shared, info);
             haveSchedule = true;
-            return Concat(enc, GcmSeal(schedule.Key, schedule.BaseNonce, plaintext, ReadOnlySpan<byte>.Empty));
+            return Concat(enc, GcmSeal(schedule.Key, schedule.BaseNonce, plaintext, aad));
         }
         finally
         {
@@ -356,7 +358,7 @@ public static class SyncCrypto
         }
     }
 
-    public static byte[] HpkeOpen(byte mode, ReadOnlySpan<byte> recipientPrivate, ReadOnlySpan<byte> recipientPublic, ReadOnlySpan<byte> senderPublic, ReadOnlySpan<byte> encapsulated, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> info)
+    public static byte[] HpkeOpen(byte mode, ReadOnlySpan<byte> recipientPrivate, ReadOnlySpan<byte> recipientPublic, ReadOnlySpan<byte> senderPublic, ReadOnlySpan<byte> encapsulated, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> info, ReadOnlySpan<byte> aad)
     {
         if (encapsulated.Length != X25519Size)
         {
@@ -391,7 +393,7 @@ public static class SyncCrypto
             shared = extracted.SharedSecret;
             schedule = Schedule(mode, shared, info);
             haveSchedule = true;
-            return GcmOpen(schedule.Key, schedule.BaseNonce, ciphertext, ReadOnlySpan<byte>.Empty);
+            return GcmOpen(schedule.Key, schedule.BaseNonce, ciphertext, aad);
         }
         finally
         {

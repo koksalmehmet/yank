@@ -8,15 +8,26 @@ import YankSync
 #endif
 
 struct InboxClipMaker: SyncInboxClipMaking {
-    func makeClip(_ item: SyncInboxText) throws(SyncError) -> SyncInboxClip {
-        let clips = try makeClips(item)
+    private static let pageTextName = "page.txt"
+    private static let maxTitleCharacters = 256
+
+    /// Where the Saved items this device holds are read, so a page or note that is already saved is not saved twice.
+    private let saved: SavedCollectionAdapter?
+
+    init(saved: SavedCollectionAdapter? = nil) {
+        self.saved = saved
+    }
+
+    func makeClip(_ item: SyncInboxText) async throws(SyncError) -> SyncInboxClip {
+        let clips = try await makeClips(item)
         guard let first = clips.first else { throw .invalidPayload }
         return first
     }
 
-    func makeClips(_ item: SyncInboxText) throws(SyncError) -> [SyncInboxClip] {
+    func makeClips(_ item: SyncInboxText) async throws(SyncError) -> [SyncInboxClip] {
         let when = item.receivedAt
         let source = sourceLabel(for: item)
+        if let save = item.save { return try await makeSaved(item, as: save).map { [$0] } ?? [] }
         if item.kind != "email" {
             return [try makeTextClip(id: item.id, text: item.text, source: source, when: when)]
         }
@@ -71,6 +82,32 @@ struct InboxClipMaker: SyncInboxClipMaking {
             throw .invalidPayload
         }
         return clips
+    }
+
+    /// A page or a note the browser extension saved, or nil when this device already has it: a page whose address
+    /// is saved, or a note with the same text as a live note. A page carries its readable text as one `page.txt`
+    /// attachment, kept only when it fits what a Saved page holds. A note's text is cut by UTF-8 bytes and a title by Unicode scalar values.
+    private func makeSaved(_ item: SyncInboxText, as save: String) async throws(SyncError) -> SyncInboxClip? {
+        let uuid = try UUID(syncBytes: item.id)
+        let existing = await saved?.liveRecords() ?? []
+        let record: SavedRecord
+        var textFile: Data?
+        if save == "page" {
+            let address = item.text.lowercased()
+            guard address.hasPrefix("https://") || address.hasPrefix("http://") else { throw .invalidPayload }
+            if existing.contains(where: { $0.kind == .page && $0.address == item.text }) { return nil }
+            let attachment = item.attachments.first { $0.name == Self.pageTextName }
+            if let data = attachment?.data, data.count <= SavedRecord.maxPageTextBytes { textFile = data }
+            record = SavedRecord.page(id: uuid, address: item.text,
+                                      title: (item.title ?? "").prefix(scalars: Self.maxTitleCharacters),
+                                      hasText: textFile != nil, now: item.receivedAt)
+        } else {
+            let text = item.text.prefix(utf8Bytes: SavedRecord.maxNoteBytes)
+            if existing.contains(where: { $0.kind == .note && $0.text == text }) { return nil }
+            record = SavedRecord.note(id: uuid, text: text, now: item.receivedAt)
+        }
+        let json = try encodeItem(SavedCollectionAdapter.object(record))
+        return SyncInboxClip(id: item.id, item: json, textFile: textFile, collection: .saved)
     }
 
     private func sourceLabel(for item: SyncInboxText) -> String {

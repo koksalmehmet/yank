@@ -14,12 +14,10 @@ extension SyncAccountCoordinator {
             let id = try Self.markerID()
             let record = try await client.getRecord(keys, id)
             try openMarker(record, keys: keys, id: id)
-        } catch SyncHTTPError.moved(let successor) where resumedJoin {
-            throw .needsPairingAgain(.moved(successor: successor))
         } catch SyncHTTPError.accountUnknown where resumedJoin {
             throw .needsPairingAgain(.unknown)
         } catch SyncHTTPError.accountUnknown, SyncHTTPError.invalidGrant, SyncHTTPError.notFound,
-                SyncHTTPError.moved, SyncHTTPError.invalidResponse {
+                SyncHTTPError.invalidResponse {
             throw .noAccountForRecoveryKey
         } catch is SyncError {
             throw .noAccountForRecoveryKey
@@ -28,7 +26,7 @@ extension SyncAccountCoordinator {
 
     func openMarker(_ record: SyncRemoteRecord, keys: AccountKeys, id: SyncRecordID) throws(SyncError) {
         guard try record.entry.recordID() == id, record.entry.position > 0 else { throw .invalidRecord }
-        let bytes = try sync.openRecord(record.sealedRecord(), accountID: keys.accountID, dataKey: keys.dataKey,
+        let bytes = try sync.openRecord(record.sealedRecord(), accountID: keys.accountID, dataKeys: keys.dataKeys,
                                         collection: id.collection, recordID: id.id)
         do {
             let marker = try JSONDecoder().decode(AccountMarker.self, from: bytes)
@@ -99,7 +97,7 @@ extension SyncAccountCoordinator {
                 try ensureComplete(try await engine.syncOnce())
             }
             try await registerInboxKey(access)
-            try await install(access, recoveryUnconfirmed: false, pairingCompleted: pending.requestHash != nil)
+            try await install(access, pairingCompleted: pending.requestHash != nil)
             return access.keys.accountID
         } catch {
             let typed = SyncAccountError.wrap(error)
@@ -112,7 +110,7 @@ extension SyncAccountCoordinator {
                 try await state.markRetired(retirement)
                 if committing.stage == .registered {
                     let access = try await access(to: committing.account)
-                    try await install(access, recoveryUnconfirmed: false)
+                    try await install(access)
                     throw SyncAccountError.needsPairingAgain(retirement)
                 }
                 try save { $0.joining?.stage = .abandoned }
@@ -138,15 +136,14 @@ extension SyncAccountCoordinator {
     static func retirementReported(by error: SyncAccountError) -> SyncAccountRetirement? {
         switch error {
         case .needsPairingAgain(let retirement): retirement
-        case .http(.moved(let successor)), .engine(.http(.moved(let successor))): .moved(successor: successor)
-        case .http(.accountUnknown), .engine(.http(.accountUnknown)): .unknown
+        case .http(.accountUnknown), .engine(.http(.accountUnknown)),
+             .http(.deviceNotApproved), .engine(.http(.deviceNotApproved)): .unknown
         default: nil
         }
     }
 
     func ensureComplete(_ result: SyncPassResult) throws(SyncAccountError) {
         if let retirement = result.retirement { throw .needsPairingAgain(retirement) }
-        if result.frozen { throw .http(.frozen) }
         if !result.issues.isEmpty { throw .incompleteSync(result.issues) }
     }
 }

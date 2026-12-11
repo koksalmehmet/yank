@@ -3,7 +3,6 @@
 
 import SwiftUI
 import CloudKit
-import CoreSpotlight
 import UIKit
 import UniformTypeIdentifiers
 
@@ -377,16 +376,13 @@ struct IOSForegroundCaptureDisclosureSession: Equatable {
 
     mutating func beginAutomatically(
         mode: IOSForegroundCaptureMode,
-        captureSetupCompleted: Bool,
-        syncEnabled: Bool,
-        syncAvailable: Bool
+        captureSetupCompleted: Bool
     ) {
         guard presentation(for: mode) == .prompt else { return }
         var sections: FirstRunSections = .clipboard
         if !captureSetupCompleted {
             sections.insert(.methods)
         }
-        _ = (syncEnabled, syncAvailable)
         activeSections = sections
     }
 
@@ -485,6 +481,8 @@ final class IOSCloudSyncController {
     }
 
     static let containerID = "iCloud.com.thepatientzero.yank"
+    /// How this install names its platform in the Apple Account's device records.
+    static let applePlatform = "iOS"
     private static let transientRetryDelayNanoseconds: UInt64 = 10_000_000_000
     private static let accountIdentityDefaultsKey = "cloudkit.accountIdentity.\(containerID)"
 
@@ -506,6 +504,8 @@ final class IOSCloudSyncController {
 
     @ObservationIgnored private var container: ContainerHandle?
     @ObservationIgnored private var sync: CloudKitSyncService?
+    /// The devices on this Apple Account, as of the last sync pass. Read it again after the status changes.
+    var appleDevices: [SyncAppleDevice] { sync?.appleDevices ?? [] }
     /// Assign the service before starting it so retries reuse the instance. Pull and push require a successful start.
     @ObservationIgnored private var syncStarted = false
     @ObservationIgnored private var operation: (id: UUID, task: Task<IOSSyncRunOutcome, Never>)?
@@ -540,7 +540,11 @@ final class IOSCloudSyncController {
                 database: database,
                 settingsStore: settingsStore
             )
-            service.enableEncryptionRollout(deviceID: DeviceIdentity.current, statusReporter: store)
+            service.enableEncryptionRollout(
+                deviceID: DeviceIdentity.current,
+                device: SyncAppleDeviceDescription(name: UIDevice.current.name, platform: IOSCloudSyncController.applePlatform),
+                statusReporter: store
+            )
             return service
         },
         makeRecoveryTriggers: @escaping @MainActor (
@@ -1001,17 +1005,7 @@ struct YankApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            if let fixture = IOSLibraryFixture.current {
-                fixture.view()
-            } else if let fixture = DebugSyncSettings.fixture {
-                IOSSyncFixtureView(fixture: fixture)
-            } else {
-                YankMainView(appDelegate: appDelegate, scenePhase: scenePhase)
-            }
-            #else
             YankMainView(appDelegate: appDelegate, scenePhase: scenePhase)
-            #endif
         }
     }
 }
@@ -1031,6 +1025,8 @@ private struct YankMainView: View {
     @State private var libraryRequest = 0
     @State private var libraryMakesSnippet = false
     @State private var queuedSnippetWhileLocked = false
+    @State private var queuedDictationWhileLocked = false
+    @State private var showDictationReady = false
     @State private var queuedClipIDWhileLocked: UUID?
     /// Remember the background visit because SwiftUI passes through `.inactive` before `.active`.
     @State private var wasInBackground = false
@@ -1044,10 +1040,6 @@ private struct YankMainView: View {
         _store = State(initialValue: runtime.store)
         _settings = State(initialValue: runtime.settings)
         _syncController = State(initialValue: runtime.syncController)
-    }
-
-    private var spotlightEnabled: Bool {
-        settings.spotlightIndexing && !settings.appLockEnabled
     }
 
     var body: some View {
@@ -1080,10 +1072,6 @@ private struct YankMainView: View {
                 .iosAppLockReveal(sequence: appLock.unlockSequence)
             }
         }
-            .onContinueUserActivity(CSSearchableItemActionType) { activity in
-                guard let clipID = SpotlightActivity.clipID(from: activity) else { return }
-                routeRequestedClip(clipID)
-            }
             .onOpenURL { url in
                 handleIncomingURL(url)
             }
@@ -1106,6 +1094,15 @@ private struct YankMainView: View {
                     }
                 )
             }
+            .sheet(isPresented: $showDictationReady) {
+                IOSDictationReadyView(session: runtime.dictation)
+                    .onChange(of: runtime.isForeground && settings.syncRoute == .yourServer
+                              && !(runtime.serverSync?.computers.isEmpty ?? true), initial: true) { _, active in
+                        runtime.updateTypingDiscovery(visible: active)
+                    }
+                    .onDisappear { runtime.updateTypingDiscovery(visible: false) }
+            }
+            .font(.yank(.body))
             .tint(settings.theme.foreground)
             .task {
                 pasteAccess.beginVisit()
@@ -1120,14 +1117,20 @@ private struct YankMainView: View {
                 if !DebugSyncSettings.openAtLaunch && settings.syncRoute != .yourServer {
                     foregroundCaptureDisclosureSession.beginAutomatically(
                         mode: settings.foregroundCaptureMode,
-                        captureSetupCompleted: settings.captureSetupCompleted,
-                        syncEnabled: settings.syncEnabled,
-                        syncAvailable: CloudContainerProvisioning.isProvisioned(for: IOSCloudSyncController.containerID)
+                        captureSetupCompleted: settings.captureSetupCompleted
                     )
+                    // The keyboard guide has nothing to add once set-up is complete: clips are saved unless Pause is on.
+                    if foregroundCaptureDisclosureSession.activeSections?.contains(.methods) == false {
+                        if !settings.storageUnavailable { settings.setForegroundCaptureMode(.automatic) }
+                        closeFirstRunScreen()
+                    }
+                } else if !DebugSyncSettings.openAtLaunch, !settings.storageUnavailable,
+                          settings.foregroundCaptureMode == .undecided {
+                    // A phone on a server never shows the first-run screen: it saves clips unless Pause is on.
+                    settings.setForegroundCaptureMode(.automatic)
                 }
                 if runtime.isForeground {
                     await refreshForeground()
-                    await refreshSpotlightIndex()
                 }
             }
             .onChange(of: scenePhase, initial: true) { oldPhase, newPhase in
@@ -1158,7 +1161,6 @@ private struct YankMainView: View {
                         }
                         guard !appLock.isLocked else { return }
                         await refreshForeground()
-                        await refreshSpotlightIndex()
                     }
                 }
             }
@@ -1179,17 +1181,12 @@ private struct YankMainView: View {
                         libraryMakesSnippet = true
                         libraryRequest &+= 1
                     }
-                    Task {
-                        await refreshForeground()
-                        await refreshSpotlightIndex()
+                    if queuedDictationWhileLocked {
+                        queuedDictationWhileLocked = false
+                        readyDictation()
                     }
+                    Task { await refreshForeground() }
                 }
-            }
-            .onChange(of: settings.appLockEnabled) { _, enabled in
-                if enabled && settings.spotlightIndexing {
-                    settings.spotlightIndexing = false
-                }
-                SpotlightIndexer.setAppLockEnabled(enabled)
             }
             .onChange(of: settings.syncEnabled) { _, enabled in
                 if enabled {
@@ -1222,7 +1219,6 @@ private struct YankMainView: View {
                 if !store.items.isEmpty && !settings.captureSetupCompleted {
                     settings.completeCaptureSetup()
                 }
-                if spotlightEnabled { SpotlightIndexer.schedule(store.items) }
             }
     }
 
@@ -1251,6 +1247,12 @@ private struct YankMainView: View {
             if let clipID = UUID(uuidString: rawID) {
                 routeRequestedClip(clipID)
             }
+        case "dictate":
+            if appLock.isLocked {
+                queuedDictationWhileLocked = true
+            } else {
+                readyDictation()
+            }
         case "snippet":
             guard url.pathComponents.dropFirst().first?.lowercased() == "new" else { return }
             libraryMakesSnippet = true
@@ -1262,6 +1264,15 @@ private struct YankMainView: View {
             }
         default:
             break
+        }
+    }
+
+    /// Shows the dictation sheet and turns the microphone on, so the keyboard can start listening.
+    private func readyDictation() {
+        showDictationReady = true
+        Task {
+            await runtime.publishDictationDestinations()
+            await runtime.dictation.warmUp()
         }
     }
 
@@ -1333,19 +1344,6 @@ private struct YankMainView: View {
                 await store.retryPendingForegroundCapture(pasteboardGeneration: generation)
             }
         )
-    }
-
-    /// Waits for the saved history: reconciling against an unloaded store would clear the whole
-    /// Yank Spotlight domain.
-    private func refreshSpotlightIndex() async {
-        SpotlightIndexer.setAppLockEnabled(settings.appLockEnabled)
-        await store.hydrate()
-        if spotlightEnabled {
-            SpotlightIndexer.index(store.items)
-        } else {
-            // Clear only Yank's Spotlight domain so a retry cannot affect other apps' results.
-            SpotlightIndexer.clear()
-        }
     }
 
 }

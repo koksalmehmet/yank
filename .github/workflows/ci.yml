@@ -11,11 +11,23 @@ permissions:
 
 jobs:
   test-and-build:
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Select Xcode 27.2
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
+
+      - name: Cache transcribe.cpp
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/transcribe.cpp
+          key: transcribe-cpp-xcode-27.2-${{ hashFiles('scripts/fetch_transcribe.sh') }}
+
+      - name: Fetch and build transcribe.cpp
+        run: scripts/fetch_transcribe.sh
 
       - name: Run package and public repository tests
         run: swift test
@@ -29,11 +41,11 @@ jobs:
       - name: Test macOS app (unsigned)
         run: >
           xcodebuild -project Yank.xcodeproj -scheme Yank -configuration Debug
-          -destination 'platform=macOS'
-          CODE_SIGNING_ALLOWED=NO test
+          -destination 'platform=macOS,arch=arm64'
+          CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES test
 
       - name: Test iOS app (simulator, unsigned)
         run: >
           xcodebuild -project Yank.xcodeproj -scheme YankiOS -configuration Debug
           -destination 'platform=iOS Simulator,name=iPhone 17'
-          CODE_SIGNING_ALLOWED=NO test
+          CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES test

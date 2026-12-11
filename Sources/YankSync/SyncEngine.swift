@@ -5,21 +5,20 @@ import Foundation
 
 public enum SyncEngineError: Error, Equatable, Sendable {
     case http(SyncHTTPError)
-    case invalidConfiguration, incompatibleServer, alreadyRunning, cancelled, accountOperationPending
+    case invalidConfiguration, incompatibleServer, alreadyRunning, cancelled
     case state(SyncError), adapter(SyncError), record(SyncError), file(SyncError)
     case fileDownload(SyncHTTPError)
     case recordTooLarge, fileTooLarge, conflictsExhausted
 }
 
 public enum SyncEngineStatus: Equatable, Sendable {
-    case idle, syncing, waiting, frozen, waitingForNetwork
+    case idle, syncing, waiting, waitingForNetwork
     case failed(SyncEngineError)
     case needsPairingAgain(SyncAccountRetirement)
 
     public static func failure(_ error: SyncEngineError) -> Self {
         switch error {
         case .http(.network), .fileDownload(.network): .waitingForNetwork
-        case .http(.frozen): .frozen
         default: .failed(error)
         }
     }
@@ -38,7 +37,6 @@ public enum SyncEngineEvent: Sendable {
 
 public struct SyncPassResult: Sendable {
     public fileprivate(set) var issues: [SyncRecordIssue] = []
-    public fileprivate(set) var frozen = false
     public fileprivate(set) var retirement: SyncAccountRetirement?
     public fileprivate(set) var shouldWakePhones = false
     public fileprivate(set) var inboxArrivals = 0
@@ -68,11 +66,9 @@ public actor SyncEngine {
     var pendingInboxDeletions: [String: PendingInboxDeletion] = [:]
     var reportedUnopenableInboxIDs: Set<String> = []
     private var retirement: SyncAccountRetirement?
-    private static let freezeRetry: Duration = .seconds(30)
     static let inboxDeleteBaseDelay: TimeInterval = 5
     static let inboxDeleteMaxDelay: TimeInterval = 300
     static let inboxDeleteMaxExponent = 6
-    static let inboxDeleteFreezeDelay: TimeInterval = 30
     private static let inventoryInterval: TimeInterval = 7 * 24 * 60 * 60
     public private(set) var status: SyncEngineStatus = .idle
 
@@ -121,7 +117,7 @@ public actor SyncEngine {
         try await syncOnce(mode: .wake)
     }
 
-    enum PassMode { case normal, rotation, wake }
+    enum PassMode { case normal, wake }
 
     private func syncOnce(mode: PassMode) async throws(SyncEngineError) -> SyncPassResult {
         guard await state.acquireEngine() else { throw .alreadyRunning }
@@ -146,7 +142,7 @@ public actor SyncEngine {
         }
     }
 
-    func performOnce(mode: PassMode, freeze: SyncFreezeLease? = nil) async throws(SyncEngineError)
+    func performOnce(mode: PassMode) async throws(SyncEngineError)
         -> SyncPassResult {
         inboxWatermark = nil
         librariesWatermark = nil
@@ -155,12 +151,7 @@ public actor SyncEngine {
         var result = SyncPassResult()
         do throws(SyncEngineError) {
             if let retired = try await retiredAccount() { return retiredResult(retired, result) }
-            if mode != .rotation, await state.pendingKeyChange != nil { throw SyncEngineError.accountOperationPending }
-            try await pass(info: limits(), firstPage: nil, result: &result, mode: mode, freeze: freeze)
-            complete(&result, healthy: .idle)
-            return result
-        } catch .http(.frozen) {
-            result.frozen = true
+            try await pass(info: limits(), firstPage: nil, result: &result, mode: mode)
             complete(&result, healthy: .idle)
             return result
         } catch {
@@ -186,7 +177,6 @@ public actor SyncEngine {
                     _ = retiredResult(retired, result)
                     return
                 }
-                guard await state.pendingKeyChange == nil else { throw SyncEngineError.accountOperationPending }
                 let current: SyncServerInfo
                 if let info, let queriedAt, now().timeIntervalSince(queriedAt) < Self.inventoryInterval {
                     current = info
@@ -199,20 +189,11 @@ public actor SyncEngine {
                 firstPage = nil
                 failures = 0
                 complete(&result, healthy: .waiting)
-                if result.frozen {
-                    try await pause(Self.freezeRetry)
-                } else if !result.issues.isEmpty {
+                if !result.issues.isEmpty {
                     try await pause(.seconds(5))
                 } else {
                     firstPage = try await waitForChanges(info: current, generation: generation)
                 }
-            } catch .http(.frozen) {
-                firstPage = nil
-                failures = 0
-                result.frozen = true
-                complete(&result, healthy: .waiting)
-                do { try await pause(Self.freezeRetry) }
-                catch { if !Task.isCancelled { throw error } }
             } catch {
                 firstPage = nil
                 if let retired = try await handleFailure(error) {
@@ -220,7 +201,7 @@ public actor SyncEngine {
                     return
                 }
                 if error == .cancelled || error == .http(.cancelled) || Task.isCancelled { break }
-                if error == .incompatibleServer || error == .accountOperationPending { throw error }
+                if error == .incompatibleServer { throw error }
                 info = nil
                 failures = min(failures + 1, 6)
                 let backoff = Double(1 << (failures - 1)) * Double.random(in: 0.75...1.25)
@@ -324,9 +305,8 @@ public actor SyncEngine {
     private func handleFailure(_ error: SyncEngineError) async throws(SyncEngineError) -> SyncAccountRetirement? {
         let retired: SyncAccountRetirement
         switch error {
-        case .http(.moved(let successor)): retired = .moved(successor: successor)
         case .http(.accountUnknown): retired = .unknown
-        case .cancelled, .http(.cancelled), .accountOperationPending:
+        case .cancelled, .http(.cancelled):
             publish(.idle)
             return nil
         default:
@@ -354,9 +334,7 @@ public actor SyncEngine {
     }
 
     private func complete(_ result: inout SyncPassResult, healthy: SyncEngineStatus) {
-        if result.frozen {
-            publish(.frozen)
-        } else if let issue = result.issues.first {
+        if let issue = result.issues.first {
             publish(.failure(issue.error))
         } else {
             publish(healthy)
@@ -376,11 +354,7 @@ public actor SyncEngine {
 
     func checkWritable() async throws(SyncEngineError) {
         try checkCancellation()
-        switch try await retiredAccount() {
-        case .moved(let successor): throw .http(.moved(successor: successor))
-        case .unknown: throw .http(.unauthorized)
-        case nil: break
-        }
+        if try await retiredAccount() != nil { throw .http(.unauthorized) }
     }
 
     func save(_ change: @Sendable (inout SyncState.Contents) -> Void) async throws(SyncEngineError) {
@@ -403,7 +377,7 @@ public actor SyncEngine {
     }
 
     private func pass(info: SyncServerInfo, firstPage: SyncChangePage?,
-                      result: inout SyncPassResult, mode: PassMode = .normal, freeze: SyncFreezeLease? = nil)
+                      result: inout SyncPassResult, mode: PassMode = .normal)
         async throws(SyncEngineError) {
         publish(.syncing)
         let snapshot = await state.snapshot()
@@ -413,62 +387,51 @@ public actor SyncEngine {
         var imported = false
         var discardPage = false
         if mode == .normal {
-            do {
-                try await registerInboxKeyIfNeeded()
-                let decision = inboxImportDecision(firstPage)
-                discardPage = decision.discardPage
-                if decision.shouldImport {
-                    try await importWaitingInbox(info: info, arrivals: &inboxArrivals, result: &result)
-                    imported = inboxArrivals > 0
-                    discardPage = discardPage || imported
-                }
-                try await retryPendingInboxDeletions()
-            } catch .http(.frozen) {
-                result.frozen = true
-            } catch { throw error }
+            try await registerInboxKeyIfNeeded()
+            let decision = inboxImportDecision(firstPage)
+            discardPage = decision.discardPage
+            if decision.shouldImport {
+                try await importWaitingInbox(info: info, arrivals: &inboxArrivals, result: &result)
+                imported = inboxArrivals > 0
+                discardPage = discardPage || imported
+            }
+            try await retryPendingInboxDeletions()
         }
         var unavailable: Set<SyncRecordID> = []
         try await pullSettingsBeforeClips(info: info)
         if mode != .wake, snapshot.needsInventory {
-            try await inventory(info: info, unavailable: &unavailable, result: &result, freeze: freeze)
+            try await inventory(info: info, unavailable: &unavailable, result: &result)
         }
         let prePull = inboxWatermark
         let preLibraries = librariesWatermark
         try await pull(info: info, firstPage: discardPage ? nil : firstPage, unavailable: &unavailable,
-                       result: &result, freeze: freeze, singlePage: mode == .wake)
+                       result: &result, singlePage: mode == .wake)
         if preLibraries == nil || preLibraries != librariesWatermark {
             result.librariesChanged = true
         }
-        if mode == .normal, !result.frozen, inboxClips != nil,
+        if mode == .normal, inboxClips != nil,
            prePull != inboxWatermark || (imported && (inboxWatermark ?? 0) > 0) {
             let beforePostPull = inboxArrivals
-            do {
-                try await importWaitingInbox(info: info, arrivals: &inboxArrivals, result: &result)
-            } catch .http(.frozen) {
-                result.frozen = true
-            } catch { throw error }
+            try await importWaitingInbox(info: info, arrivals: &inboxArrivals, result: &result)
             if inboxArrivals > beforePostPull {
                 try await pull(info: info, firstPage: nil, unavailable: &unavailable, result: &result,
-                               freeze: freeze, singlePage: false)
+                               singlePage: false)
             }
         }
         if mode == .wake { return }
         let inventoryNeeded = inventoryDue(await state.snapshot())
-        if !snapshot.needsInventory, mode == .rotation || inventoryNeeded {
-            try await inventory(info: info, unavailable: &unavailable, result: &result, freeze: freeze)
+        if !snapshot.needsInventory, inventoryNeeded {
+            try await inventory(info: info, unavailable: &unavailable, result: &result)
         }
-        if mode == .normal, !result.frozen {
-            do {
-                try await push(info: info, unavailable: unavailable, result: &result)
-                var pushAvailable = info.push
-                #if DEBUG && os(macOS)
-                pushAvailable = pushAvailable || SyncPushOutbox.directory != nil
-                #endif
-                result.shouldWakePhones = pushAvailable && previousUploads != uploadedChanges
-                try await deleteRemovedFiles()
-            } catch .http(.frozen) {
-                result.frozen = true
-            } catch { throw error }
+        if mode == .normal {
+            try await deleteAbandonedUploads(info: info)
+            try await push(info: info, unavailable: unavailable, result: &result)
+            var pushAvailable = info.push
+            #if DEBUG && os(macOS)
+            pushAvailable = pushAvailable || SyncPushOutbox.directory != nil
+            #endif
+            result.shouldWakePhones = pushAvailable && previousUploads != uploadedChanges
+            try await deleteRemovedFiles()
         }
         result.inboxArrivals = inboxArrivals
     }
@@ -495,14 +458,13 @@ public actor SyncEngine {
     }
 
     private func pull(info: SyncServerInfo, firstPage: SyncChangePage?, unavailable: inout Set<SyncRecordID>,
-                      result: inout SyncPassResult, freeze: SyncFreezeLease?, singlePage: Bool)
+                      result: inout SyncPassResult, singlePage: Bool)
         async throws(SyncEngineError) {
         var buffered = firstPage
         var after = await state.bookmark
         var canAdvance = true
         while true {
             try checkCancellation()
-            try await freeze?.renewIfDue()
             let page: SyncChangePage
             if let bufferedPage = buffered {
                 page = bufferedPage
@@ -522,7 +484,7 @@ public actor SyncEngine {
             inboxWatermark = page.inbox
             librariesWatermark = page.libraries
             let agreements = try await applyPage(records, info: info, unavailable: &unavailable,
-                                                 result: &result, freeze: freeze)
+                                                 result: &result)
             try checkCancellation()
             canAdvance = canAdvance && unavailable.isEmpty
             let bookmark = canAdvance && page.next != after ? page.next : nil
@@ -533,11 +495,10 @@ public actor SyncEngine {
     }
 
     private func inventory(info: SyncServerInfo, unavailable: inout Set<SyncRecordID>,
-                           result: inout SyncPassResult, freeze: SyncFreezeLease?) async throws(SyncEngineError) {
+                           result: inout SyncPassResult) async throws(SyncEngineError) {
         var cursor: String?
         while true {
             try checkCancellation()
-            try await freeze?.renewIfDue()
             let page: SyncRecordPage
             do { page = try await client.listRecords(keys, after: cursor) }
             catch { throw .http(error) }
@@ -548,12 +509,8 @@ public actor SyncEngine {
                 guard current > previous, entry.position > 0 else { throw .http(.invalidResponse) }
                 previous = current
                 guard let id = try collectionRecordID(entry) else { continue }
-                if freeze != nil, id.collection != .account, id.collection != .libraries, adapters[id.collection] == nil {
-                    throw .invalidConfiguration
-                }
                 guard adapters[id.collection] != nil,
                       await state.agreement(for: id)?.position ?? 0 < entry.position else { continue }
-                try await freeze?.renewIfDue()
                 let record: SyncRemoteRecord
                 do { record = try await client.getRecord(keys, id) }
                 catch { throw .http(error) }
@@ -564,7 +521,7 @@ public actor SyncEngine {
                 throw .http(.invalidResponse)
             }
             let agreements = try await applyPage(records, info: info, unavailable: &unavailable,
-                                                 result: &result, freeze: freeze)
+                                                 result: &result)
             let checkedAt = page.more ? nil : now()
             try await storeAgreements(agreements, inventoryAt: checkedAt, complete: unavailable.isEmpty)
             if !page.more { return }
@@ -595,7 +552,7 @@ public actor SyncEngine {
 
     private func applyPage(_ records: [(SyncRemoteRecord, SyncRecordID)], info: SyncServerInfo,
                            unavailable: inout Set<SyncRecordID>,
-                           result: inout SyncPassResult, freeze: SyncFreezeLease?)
+                           result: inout SyncPassResult)
         async throws(SyncEngineError) -> [SyncRecordID: SyncAgreement] {
         var batches: [RecordCollection: [OpenedItem]] = [:]
         var collections: [RecordCollection] = []
@@ -603,7 +560,6 @@ public actor SyncEngine {
             if id.collection == .libraries { result.librariesChanged = true }
             guard let adapter = adapters[id.collection],
                   await state.agreement(for: id)?.position ?? 0 < record.entry.position else { continue }
-            try await freeze?.renewIfDue()
             do {
                 let opened = try await readItem(record, id: id, adapter: adapter, info: info)
                 if batches[id.collection] == nil { collections.append(id.collection) }
@@ -670,12 +626,34 @@ public actor SyncEngine {
         try checkCancellation()
         let envelope: SyncRecordEnvelope
         let digest: Data
+        let noticeOpeningKeyID: Data?
         do {
             guard try record.entry.recordID() == id else { throw SyncError.invalidRecord }
             let sealed = try record.sealedRecord()
             if UInt64(sealed.ciphertext.count) > info.maxRecordBytes { throw SyncEngineError.recordTooLarge }
-            envelope = try SyncRecordEnvelope(bytes: sync.openRecord(sealed, accountID: keys.accountID,
-                dataKey: keys.dataKey, collection: id.collection, recordID: id.id))
+            let plain: Data
+            #if os(macOS)
+            if id.collection == .notices {
+                do {
+                    plain = try sync.openRecord(sealed, accountID: keys.accountID, dataKey: keys.dataKey,
+                                                collection: id.collection, recordID: id.id)
+                    noticeOpeningKeyID = TypedTextLANAccount(keys: keys, sync: sync).openingKeyID
+                } catch SyncError.authenticationFailed {
+                    plain = try sync.openRecord(sealed, accountID: keys.accountID, dataKeys: keys.retiredDataKeys,
+                                                collection: id.collection, recordID: id.id)
+                    noticeOpeningKeyID = nil
+                }
+            } else {
+                plain = try sync.openRecord(sealed, accountID: keys.accountID, dataKeys: keys.dataKeys,
+                                            collection: id.collection, recordID: id.id)
+                noticeOpeningKeyID = nil
+            }
+            #else
+            plain = try sync.openRecord(sealed, accountID: keys.accountID, dataKeys: keys.dataKeys,
+                                        collection: id.collection, recordID: id.id)
+            noticeOpeningKeyID = nil
+            #endif
+            envelope = try SyncRecordEnvelope(bytes: plain)
             digest = try sync.crypto.sha256(envelope.encoded())
         } catch let error as SyncError { throw .record(error) }
         catch let error as SyncEngineError { throw error }
@@ -703,7 +681,8 @@ public actor SyncEngine {
         }
         let agreement = SyncAgreement(position: record.entry.position, envelopeDigest: digest,
                                       newestChange: newestChange, files: envelope.files)
-        let resolved = SyncIncomingItem(id: id, envelope: envelope, unavailableFiles: unavailable)
+        let resolved = SyncIncomingItem(id: id, envelope: envelope, unavailableFiles: unavailable,
+                                        noticeOpeningKeyID: noticeOpeningKeyID)
         return OpenedItem(id: id, item: resolved, agreement: agreement, fileErrors: fileErrors)
     }
 
@@ -711,7 +690,7 @@ public actor SyncEngine {
                 result: inout SyncPassResult) async throws(SyncEngineError) {
         switch error {
         case .record, .file, .adapter, .fileDownload, .recordTooLarge, .fileTooLarge, .conflictsExhausted,
-             .http(.notFound), .http(.tooLarge):
+             .http(.notFound), .http(.tooLarge), .http(.quotaExceeded):
             let issue = SyncRecordIssue(id: id, error: error)
             if !result.issues.contains(issue) {
                 result.issues.append(issue)
@@ -741,11 +720,6 @@ public actor SyncEngine {
                 guard visited.insert(id).inserted else { throw .adapter(.invalidRecord) }
                 if unavailable.contains(id) { continue }
                 do { try await pushItem(item, id: id, adapter: adapter, info: info) }
-                catch .http(.libraryClosed) where collection == .libraries {
-                    do { try await adapter.relinquishWrites(for: id.id) }
-                    catch { throw .adapter(error) }
-                    result.librariesChanged = true
-                }
                 catch { try await report(error, for: id, result: &result) }
             }
             let pending = await state.snapshot().pending
@@ -758,11 +732,6 @@ public actor SyncEngine {
                     } else {
                         try await discardPending(write, id: id)
                     }
-                }
-                catch .http(.libraryClosed) where collection == .libraries {
-                    do { try await adapter.relinquishWrites(for: id.id) }
-                    catch { throw .adapter(error) }
-                    result.librariesChanged = true
                 }
                 catch { try await report(error, for: id, result: &result) }
             }

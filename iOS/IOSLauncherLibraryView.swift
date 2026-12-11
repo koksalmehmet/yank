@@ -2,347 +2,335 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import SwiftUI
+import UIKit
 
-enum IOSLibraryScope: String, CaseIterable, Identifiable {
-    case snippets = "Snippets"
-    case quicklinks = "Quicklinks"
+/// The Saved tab: text and links, notes, saved pages, meetings and files, in the groups the person made. Tap
+/// copies the text, opens the link, or opens the note, page, meeting or file.
+struct SavedListView: View {
+    let library: IOSLauncherLibraryStore
+    let saved: IOSSavedStore
+    let notices: IOSNoticeStore
+    let settings: IOSSettings
+    let history: ClipStore
+    let query: String
+    /// Files stay on this phone when the account does not sync them to a server.
+    let filesStayLocal: Bool
+    let announce: (_ message: String, _ isError: Bool) -> Void
+    @Binding var editor: SavedDraft?
 
-    var id: Self { self }
-    var itemName: String { self == .snippets ? "Snippet" : "Quicklink" }
-    var draftKind: LauncherLibraryDraft.Kind { self == .snippets ? .snippet : .quicklink }
-    var searchPrompt: String { "Search \(rawValue.lowercased())" }
-}
-
-struct IOSLauncherLibraryView: View {
-    let theme: AppTheme
-    let history: ClipStore?
-    let fixtureClipboard: String?
-
-    @State private var store: IOSLauncherLibraryStore
-    @State private var scope: IOSLibraryScope
-    @State private var editor: LauncherLibraryDraft?
     @State private var quicklinkQuery: IOSQuicklinkQuery?
-    @State private var search = ""
-    @State private var selectedID: UUID?
+    @State private var presented: Presented?
+    @State private var grouping: SavedEntry?
+    @State private var renaming: SavedEntry?
+    @State private var newName = ""
     @State private var deletion: Deletion?
     @State private var loadFailed = false
-    @State private var errorMessage: String?
-    @State private var copied = false
+    @State private var digest: IOSDailyDigest?
+    @State private var timeChange = 0
+    @State private var showsVoiceMemo = false
+    @State private var voiceMemoNotice: (text: String, isError: Bool)?
+    @State private var asksSaved = false
+    @AppStorage("yank.digestHiddenDay") private var digestHiddenDay = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
-    init(
-        store: IOSLauncherLibraryStore, theme: AppTheme, history: ClipStore? = nil,
-        scope: IOSLibraryScope = .snippets, editor: LauncherLibraryDraft? = nil,
-        quicklinkQuery: IOSQuicklinkQuery? = nil, fixtureClipboard: String? = nil
-    ) {
-        self.theme = theme
-        self.history = history
-        self.fixtureClipboard = fixtureClipboard
-        _store = State(initialValue: store)
-        _scope = State(initialValue: scope)
-        _editor = State(initialValue: editor)
-        _quicklinkQuery = State(initialValue: quicklinkQuery)
+    private struct DigestSchedule: Equatable {
+        let setting: DigestSetting
+        let phase: ScenePhase
+        let timeChange: Int
     }
 
-    private struct Deletion {
-        let entry: Entry
-        let date: Date
-    }
-
-    private enum Entry: Identifiable {
-        case snippet(LauncherSnippet)
-        case quicklink(LauncherQuicklink)
+    private enum Presented: Identifiable {
+        case note(UUID)
+        case page(UUID)
+        case file(UUID)
+        case meeting(UUID)
 
         var id: UUID {
             switch self {
-            case .snippet(let snippet): snippet.id
-            case .quicklink(let link): link.id
-            }
-        }
-
-        var name: String {
-            switch self {
-            case .snippet(let snippet): snippet.name
-            case .quicklink(let link): link.name
-            }
-        }
-
-        var scope: IOSLibraryScope {
-            switch self {
-            case .snippet: .snippets
-            case .quicklink: .quicklinks
+            case .note(let id), .page(let id), .file(let id), .meeting(let id): id
             }
         }
     }
 
-    private var entries: [Entry] {
-        switch scope {
-        case .snippets: store.libraryForSync.snippets.map(Entry.snippet)
-        case .quicklinks: store.libraryForSync.quicklinks.map(Entry.quicklink)
+    private enum Removal {
+        case item(SavedRemoval)
+        case record(SavedRecord)
+    }
+
+    private struct Deletion {
+        let id = UUID()
+        let name: String
+        let removal: Removal
+    }
+
+    private var sections: [SavedSection] {
+        let records = saved.isReady ? saved.records : []
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = trimmed.isEmpty ? [] : records.compactMap { record -> UUID? in
+            guard record.kind == .meeting, record.hasTranscript,
+                  let data = saved.readFile(id: record.id, name: .transcript) else { return nil }
+            do {
+                let text = try SavedQuestionContext.transcript(data, record: record)
+                return text.localizedCaseInsensitiveContains(trimmed) ? record.id : nil
+            } catch {
+                clipStoreLog.error("Could not search a meeting transcript.")
+                return nil
+            }
         }
+        return SavedSection.sections(
+            items: library.isReady ? library.libraryForSync.savedItems : [],
+            records: records, query: query, transcriptMatches: Set(matches)
+        )
     }
 
-    private var latestTextClip: ClipboardItem? {
-        guard let history else { return nil }
-        return PendingDeletePolicy.visibleItems(history.items, pending: history.pendingDeletion)
-            .filter { $0.type == .text }.max { $0.timestamp < $1.timestamp }
+    private var groups: [String] {
+        Set(sections.compactMap(\.group)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
-
-    private var clipboardPreview: String? { fixtureClipboard ?? latestTextClip?.excerpt }
 
     var body: some View {
-        let all = entries
-        let visible = matching(all)
-        let selected = visible.first { $0.id == selectedID } ?? visible.first
-        VStack(spacing: 0) {
-            scopeChips
-            if store.isReady {
-                if all.isEmpty {
-                    emptyLibrary
-                } else if visible.isEmpty {
-                    ContentUnavailableView.search(text: search)
-                } else {
-                    rows(visible, selected: selected?.id)
-                }
-            } else if loadFailed {
+        let shown = sections
+        Group {
+            if loadFailed {
                 ContentUnavailableView {
-                    Label("Library unavailable", systemImage: "exclamationmark.triangle")
+                    Text("Saved isn’t available")
                 } actions: {
-                    Button("Try Again", action: load)
+                    Button("Try again", action: load)
+                }
+            } else if shown.isEmpty && (digest?.isEmpty != false || !query.isEmpty || digestHiddenDay == Self.today) {
+                if query.isEmpty {
+                    ContentUnavailableView { Text("Save a clip. It shows up here.") }
+                } else {
+                    ContentUnavailableView { Text("No saved items match “\(query)”.") }
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .background(Color.yankSurface)
-        .navigationTitle(scope.rawValue)
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(
-            text: $search,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: Text(scope.searchPrompt).foregroundColor(.yankTextTertiary)
-        )
-        .toolbar {
-            if store.isReady && (!all.isEmpty || (scope == .snippets && clipboardPreview != nil)) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { newEntry() } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("New \(scope.itemName)")
+                List {
+                    if query.isEmpty, let digest, !digest.isEmpty, digestHiddenDay != Self.today {
+                        IOSDigestCard(digest: digest, hide: { digestHiddenDay = Self.today },
+                                      open: { open(.record($0)) }, dismiss: dismissReminder)
+                            .listRowInsets(EdgeInsets(top: Space.lg, leading: Space.xl, bottom: Space.lg, trailing: Space.xl))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+                    ForEach(shown) { section in
+                        Section {
+                            ForEach(section.entries) { entry in
+                                Button { open(entry) } label: { SavedRow(entry: entry, detail: detail(for: entry)) }
+                                    .buttonStyle(.plain)
+                                    .listRowInsets(EdgeInsets())
+                                    .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                                    .listRowBackground(Color.yankRaised)
+                                    .listRowSeparatorTint(.yankHairline)
+                                    .contextMenu { menu(for: entry) }
+                            }
+                        } header: {
+                            if let group = section.group { Text(group).yankSectionLabel() }
+                        }
+                    }
                 }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let selected { actionBar(selected) }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let deletion {
-                UndoDeleteBanner(message: "\(deletion.entry.scope.itemName) deleted", onUndo: undo)
+                UndoDeleteBanner(message: "Deleted “\(deletion.name)”", onUndo: undo, onDismiss: { self.deletion = nil })
             }
         }
-        .sheet(item: $editor) { draft in
+        .sheet(item: $quicklinkQuery) { pending in
+            NavigationStack { IOSQuicklinkQueryView(query: pending, open: openLink) }
+                .presentationDetents([.medium])
+        }
+        .sheet(item: $presented) { destination in
+            NavigationStack { destinationView(destination) }
+        }
+        .sheet(isPresented: $showsVoiceMemo, onDismiss: announceVoiceMemoTranscription) {
+            SavedVoiceMemo(deviceName: IOSDeviceWords.name, transcribe: transcribeVoice, save: { file, record in
+                try saved.receiveSavedFile(at: file, id: record.id, name: .content)
+                try saved.save(record)
+            })
+        }
+        .sheet(isPresented: $asksSaved) {
+            NavigationStack { IOSAskSavedView(store: saved, meetingsOnly: false) }
+        }
+        .safeAreaInset(edge: .bottom, alignment: .trailing) {
+            HStack(spacing: Space.md) {
+                if IOSLibraryAI.isAvailable {
+                    Button("Ask Saved") { asksSaved = true }
+                }
+                Button { showsVoiceMemo = true } label: { Label("Record voice memo", systemImage: "mic") }
+            }
+            .buttonStyle(.bordered)
+            .padding(.horizontal, Space.xl)
+            .padding(.bottom, Space.md)
+            .disabled(loadFailed)
+        }
+        .sheet(item: $grouping) { entry in
             NavigationStack {
-                IOSLauncherLibraryEditor(draft: draft, store: store)
+                SavedGroupPicker(groups: groups, current: entry.group) { setGroup($0, for: entry) }
             }
-            .tint(theme.foreground)
+            .presentationDetents([.medium, .large])
         }
-        .sheet(item: $quicklinkQuery) { query in
-            NavigationStack {
-                IOSQuicklinkQueryView(query: query, open: open)
-            }
-            .tint(theme.foreground)
-        }
-        .alert("Library", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(errorMessage ?? "")
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Save") { if let renaming { rename(renaming) } }
+            Button("Cancel", role: .cancel) {}
         }
         .task { load() }
-        .task(id: deletion?.date) {
-            guard deletion != nil else { return }
-            do { try await Task.sleep(for: .seconds(PendingDeletePolicy.undoWindowSeconds)) }
+        .task(id: saved.savedForSync) { refreshDigest() }
+        .onChange(of: notices.noticesForSync) { refreshDigest() }
+        .onChange(of: history.items.first?.id) { refreshDigest() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            timeChange &+= 1
+        }
+        .task(id: DigestSchedule(setting: settings.syncedFields.digest, phase: scenePhase, timeChange: timeChange)) {
+            await refreshDigestOnSchedule()
+        }
+        .task(id: deletion?.id) {
+            guard let deleted = deletion?.id else { return }
+            do {
+                try await Task.sleep(for: .seconds(PendingDeletePolicy.undoWindowSeconds))
+            } catch {
+                return
+            }
+            if deletion?.id == deleted {
+                withAnimation(IOSMotion.state(reduceMotion)) { deletion = nil }
+                saved.pruneDeletedFiles()
+            }
+        }
+    }
+
+    private func transcribeVoice(_ file: URL) async throws(SpeechError) -> String? {
+        let engine = SpeechEngine(store: IOSSpeechModels.store)
+        let transcriber = IOSSpeechTranscriber(engine: engine, fields: settings.syncedFields)
+        do throws(SpeechError) {
+            return try await transcriber.transcribeMemo(at: file) {
+                voiceMemoNotice = (IOSSpeechTranscriber.fallbackNotice, false)
+            }
+        } catch {
+            voiceMemoNotice = ("Couldn’t transcribe the memo", true)
+            throw error
+        }
+    }
+
+    private func announceVoiceMemoTranscription() {
+        guard let notice = voiceMemoNotice else { return }
+        voiceMemoNotice = nil
+        UIAccessibility.post(notification: .announcement, argument: notice.text)
+        announce(notice.text, notice.isError)
+    }
+
+    private static var today: Int {
+        Int(Calendar.current.startOfDay(for: .now).timeIntervalSince1970)
+    }
+
+    private static func digestTime(_ setting: DigestSetting, on date: Date, calendar: Calendar) -> Date? {
+        let minutesPerHour = 60
+        return calendar.date(bySettingHour: setting.minutes / minutesPerHour, minute: setting.minutes % minutesPerHour,
+                             second: 0, of: date)
+    }
+
+    private func refreshDigestOnSchedule() async {
+        while !Task.isCancelled {
+            let now = Date()
+            refreshDigest(now: now)
+            let setting = settings.syncedFields.digest
+            guard setting.enabled, scenePhase == .active else { return }
+            let calendar = Calendar.current
+            guard let day = calendar.dateInterval(of: .day, for: now) else { return }
+            let due = Self.digestTime(setting, on: day.start, calendar: calendar) ?? day.end
+            let boundary = due > now ? min(due, day.end) : day.end
+            do { try await Task.sleep(for: .seconds(boundary.timeIntervalSince(now))) }
             catch { return }
-            withAnimation(IOSMotion.state(reduceMotion)) { deletion = nil }
         }
-        .onChange(of: search) {
-            selectedID = nil
-            copied = false
-        }
-        .onChange(of: selected?.id) { copied = false }
     }
 
-    private var scopeChips: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: Space.sm) {
-                ForEach(IOSLibraryScope.allCases) { item in
-                    let isSelected = scope == item
-                    Button {
-                        scope = item
-                        selectedID = nil
-                        search = ""
-                    } label: {
-                        Text(item.rawValue)
-                            .font(.yank(.caption, weight: .medium))
-                            .foregroundStyle(isSelected ? Color.primary : Color.yankTextTertiarySelected)
-                            .padding(.horizontal, Space.lg)
-                            .padding(.vertical, Space.xs)
-                            .background(isSelected ? theme.color.opacity(0.22) : Color.yankSubtleFill, in: Capsule())
-                            .overlay {
-                                if isSelected { Capsule().strokeBorder(theme.foreground, lineWidth: Stroke.focusRing) }
-                            }
-                            .frame(minHeight: ControlTarget.touch)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
+    /// The morning card, built from what is saved now. It shows here as well as in the notification.
+    private func refreshDigest(now: Date = .now) {
+        let setting = settings.syncedFields.digest
+        let calendar = Calendar.current
+        guard setting.enabled, let due = Self.digestTime(setting, on: calendar.startOfDay(for: now), calendar: calendar),
+              due <= now else {
+            digest = nil
+            return
+        }
+        do {
+            try notices.loadIfNeeded()
+        } catch {
+            clipStoreLog.error("Could not read what the daily card is built from.")
+            digest = nil
+            return
+        }
+        digest = IOSDailyDigest.build(records: saved.savedForSync, notices: notices.noticesForSync,
+                                      clips: history.items, now: now)
+    }
+
+    private func dismissReminder(_ record: SavedRecord) {
+        do {
+            try saved.update(id: record.id) { item, now in item.markDismissed(now: now) }
+        } catch {
+            announce("Yank couldn’t dismiss this reminder.", true)
+        }
+    }
+
+    @ViewBuilder private func destinationView(_ destination: Presented) -> some View {
+        switch destination {
+        case .note(let id):
+            IOSSavedNoteEditor(store: saved, noteID: id)
+        case .page(let id):
+            IOSSavedReader(recordID: id, store: saved, groups: groups)
+        case .file(let id):
+            if let record = saved.record(id: id) {
+                IOSSavedFilePreview(record: record, store: saved)
             }
-            .padding(.horizontal, Space.xxl)
-        }
-        .scrollIndicators(.hidden)
-    }
-
-    private var emptyLibrary: some View {
-        let preview = scope == .snippets ? clipboardPreview : nil
-        return ScrollView {
-            Button {
-                if preview != nil {
-                    Task {
-                        guard let text = await clipboardText() else {
-                            errorMessage = "Yank couldn’t read the latest text clip."
-                            return
-                        }
-                        editor = LauncherLibraryDraft(kind: .snippet, content: text)
-                    }
-                } else {
-                    newEntry()
-                }
-            } label: {
-                IOSLibraryRow(
-                    title: preview == nil ? "New \(scope.itemName)" : "Keep Clipboard as Snippet",
-                    detail: preview.map { AttributedString($0) },
-                    glyph: preview == nil ? "plus" : ClipKind.note.glyph,
-                    keyword: nil, selected: true, theme: theme
-                )
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, Space.md)
-            .padding(.top, Space.sm)
+        case .meeting(let id):
+            IOSMeetingView(recordID: id, store: saved)
         }
     }
 
-    private func matching(_ all: [Entry]) -> [Entry] {
-        guard !search.allSatisfy(\.isWhitespace) else { return all }
-        let commands = scope == .snippets ? store.libraryForSync.snippetCommands : store.libraryForSync.quicklinkCommands
-        let entriesByID = Dictionary(uniqueKeysWithValues: all.map { ($0.id.uuidString, $0) })
-        var registry = LauncherCommandRegistry()
-        let provider = scope == .snippets ? LauncherLibrary.snippetProvider : LauncherLibrary.quicklinkProvider
-        registry.replaceCommands(of: provider, with: commands)
-        return LauncherSearch.commands(
-            matching: search, in: registry, usage: LauncherUsage(), now: .now, limit: all.count
-        ).compactMap { entriesByID[$0.id.name] }
-    }
-
-    private func rows(_ entries: [Entry], selected: UUID?) -> some View {
-        List(entries) { entry in
-            Button { selectedID = entry.id } label: {
-                row(entry, selected: entry.id == selected)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(entry.id == selected ? .isSelected : [])
-            .swipeActions {
-                Button(role: .destructive) { delete(entry) } label: { Label("Delete", systemImage: "trash") }
-                Button { edit(entry) } label: { Label("Edit", systemImage: "pencil") }
-                    .tint(theme.foreground)
-            }
-            .listRowInsets(EdgeInsets(top: Space.xxs, leading: Space.md, bottom: 0, trailing: Space.md))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-    }
-
-    private func row(_ entry: Entry, selected: Bool) -> IOSLibraryRow {
+    @ViewBuilder private func menu(for entry: SavedEntry) -> some View {
         switch entry {
-        case .snippet(let snippet):
-            let kind = ClipKind.classify(text: snippet.text)
-            return IOSLibraryRow(
-                title: snippet.name, detail: AttributedString(snippet.previewLine),
-                glyph: kind == .note ? nil : kind.glyph, keyword: snippet.keyword,
-                selected: selected, theme: theme
-            )
-        case .quicklink(let link):
-            return IOSLibraryRow(title: link.name, detail: addressPreview(link.address), glyph: nil, keyword: nil,
-                                 selected: selected, theme: theme)
-        }
-    }
-
-    private func addressPreview(_ address: String) -> AttributedString {
-        let parts = address.components(separatedBy: LauncherQuicklink.queryPlaceholder)
-        var slot = AttributedString("Search term")
-        slot.backgroundColor = Color.yankSubtleFill
-        var preview = AttributedString(parts[0])
-        for part in parts.dropFirst() {
-            preview += slot
-            preview += AttributedString(part)
-        }
-        return preview
-    }
-
-    private func actionBar(_ entry: Entry) -> some View {
-        HStack {
-            Menu {
-                Button { edit(entry) } label: { Label("Edit", systemImage: "pencil") }
-                Button(role: .destructive) { delete(entry) } label: { Label("Delete", systemImage: "trash") }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .frame(width: ControlTarget.touch, height: ControlTarget.touch)
+        case .item(let item):
+            Button { open(entry) } label: {
+                Label(item.kind == .link ? "Open" : "Copy", systemImage: item.kind == .link ? "arrow.up.right" : "doc.on.doc")
             }
-            .accessibilityLabel("\(entry.scope.itemName) actions")
-            Text(entry.name)
-                .font(.yank(.footnote))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: Space.sm)
+            Button { editor = SavedDraft(item) } label: { Label("Edit…", systemImage: "pencil") }
+        case .record(let record):
+            Button { open(entry) } label: { Label("Open", systemImage: "arrow.up.right") }
+            if record.kind == .page, let address = record.address, let url = URL(string: address) {
+                Button { openURL(url) } label: { Label("Open original", systemImage: "safari") }
+            }
             Button {
-                switch entry {
-                case .snippet(let snippet):
-                    Task { await copy(snippet) }
-                case .quicklink(let link):
-                    if link.takesQuery {
-                        quicklinkQuery = IOSQuicklinkQuery(link: link)
-                    } else if let url = link.url(query: nil) {
-                        open(url)
-                    } else {
-                        errorMessage = "Enter a full address, such as https://example.com."
-                    }
-                }
-            } label: {
-                Text(entry.scope == .snippets ? (copied ? "Copied" : "Copy") : "Open")
-                    .font(.yank(.subheadline, weight: .semibold))
-                    .foregroundStyle(theme.onAccent)
-                    .padding(.horizontal, Space.xl)
-                    .frame(minHeight: ControlTarget.touch)
-                    .background(theme.color, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(entry.scope == .snippets ? "Copy \(entry.name)" : "Open \(entry.name)")
+                newName = record.name
+                renaming = entry
+            } label: { Label("Rename…", systemImage: "pencil") }
         }
-        .padding(.horizontal, Space.lg)
-        .padding(.vertical, Space.sm)
-        .background(Color.yankSurface)
-        .overlay(alignment: .top) {
-            Rectangle().fill(Color.yankHairline).frame(height: Hairline.width)
+        Button { grouping = entry } label: { Label("Group…", systemImage: "folder") }
+        Divider()
+        Button(role: .destructive) { delete(entry) } label: { Label("Delete", systemImage: "trash") }
+    }
+
+    private func detail(for entry: SavedEntry) -> String? {
+        switch entry {
+        case .item(let item):
+            return item.keyword
+        case .record(let record):
+            // The disk is asked only for the one row that shows whether its file is here.
+            let asksDisk = (record.kind == .file || record.kind == .voice) && !filesStayLocal
+            return SavedRowWords.detail(
+                for: record, filesStayLocal: filesStayLocal,
+                fileIsHere: !asksDisk || saved.hasFile(id: record.id, name: .content)
+            )
         }
     }
+
+    // MARK: - Actions
 
     private func load() {
         do {
-            try store.loadIfNeeded()
+            try library.loadIfNeeded()
+            try saved.loadIfNeeded()
             loadFailed = false
         } catch {
             loadFailed = true
@@ -350,182 +338,182 @@ struct IOSLauncherLibraryView: View {
         }
     }
 
-    private func newEntry() {
-        editor = LauncherLibraryDraft(kind: scope.draftKind)
-    }
-
-    private func edit(_ entry: Entry) {
+    private func open(_ entry: SavedEntry) {
         switch entry {
-        case .snippet(let snippet):
-            let keyword = snippet.keyword.flatMap {
-                store.libraryForSync.snippet(withKeyword: $0)?.id == snippet.id ? $0 : nil
+        case .item(let item):
+            open(item)
+        case .record(let record):
+            if (record.kind == .file || record.kind == .voice), !saved.hasFile(id: record.id, name: .content) {
+                announce("This file isn’t on this phone yet.", true)
+                return
             }
-            editor = LauncherLibraryDraft(snippet, keyword: keyword)
-        case .quicklink(let link):
-            editor = LauncherLibraryDraft(link)
+            if record.opened == nil {
+                do {
+                    try saved.update(id: record.id) { item, now in item.markOpened(now: now) }
+                } catch {
+                    clipStoreLog.error("Could not mark a Saved item as opened.")
+                }
+            }
+            switch record.kind {
+            case .note: presented = .note(record.id)
+            case .page: presented = .page(record.id)
+            case .file, .voice: presented = .file(record.id)
+            case .meeting: presented = .meeting(record.id)
+            case nil: break
+            }
         }
     }
 
-    private func clipboardText() async -> String? {
-        if let fixtureClipboard { return fixtureClipboard }
-        guard let history, let latestTextClip else { return nil }
-        return await history.fullText(for: latestTextClip)
+    private func open(_ item: SavedItem) {
+        switch item.kind {
+        case .text:
+            copy(item.content)
+        case .link:
+            guard let link = library.libraryForSync.quicklinks.first(where: { $0.id == item.id }) else { return }
+            if link.takesQuery {
+                quicklinkQuery = IOSQuicklinkQuery(link: link)
+            } else if let url = link.url(query: nil) {
+                openLink(url)
+            } else {
+                announce("Yank couldn’t open the link.", true)
+            }
+        }
     }
 
-    private func copy(_ snippet: LauncherSnippet) async {
-        let template = LauncherSnippetTemplate(snippet.text)
-        let clipboard: String
+    private func copy(_ source: String) {
+        let template = LauncherSnippetTemplate(source)
+        var clipboard = ""
         if template.usesClipboard {
-            let items = history.map {
-                PendingDeletePolicy.visibleItems($0.items, pending: $0.pendingDeletion)
-            } ?? []
-            guard let text = fixtureClipboard ?? ClipboardItem.newest(in: items)?.snippetClipboardText else {
-                errorMessage = "The latest clip isn’t available as text."
+            let visibleClips = PendingDeletePolicy.visibleItems(history.items, pending: history.pendingDeletion)
+            guard let text = ClipboardItem.newest(in: visibleClips)?.snippetClipboardText else {
+                announce("The latest clip isn’t available as text.", true)
                 return
             }
             clipboard = text
-        } else {
-            clipboard = ""
         }
         let text = template.expand(clipboard: clipboard, now: .now, locale: .current, timeZone: .current).text
-        guard history?.copySnippetToPasteboard(text) ?? true else {
-            errorMessage = "Yank couldn’t copy the snippet."
-            return
+        if history.copySnippetToPasteboard(text) {
+            announce("Copied", false)
+        } else {
+            announce("Yank couldn’t copy this.", true)
         }
-        if selectedID == nil || selectedID == snippet.id { copied = true }
-        UIAccessibility.post(notification: .announcement, argument: "Copied")
     }
 
-    private func open(_ url: URL) {
-        guard history != nil else { return }
+    private func openLink(_ url: URL) {
         openURL(url) { accepted in
-            if !accepted { errorMessage = "Yank couldn’t open the link." }
+            if !accepted { announce("Yank couldn’t open the link.", true) }
         }
     }
 
-    private func delete(_ entry: Entry) {
+    private func setGroup(_ group: String?, for entry: SavedEntry) {
         do {
-            var library = store.libraryForSync
-            let date = try ItemTime(.now).date
-            let removed: (entry: Entry, deletedAt: Date)?
             switch entry {
-            case .snippet:
-                removed = library.deleteSnippet(entry.id, now: date).map { (.snippet($0.item), $0.deletedAt) }
-            case .quicklink:
-                removed = library.deleteQuicklink(entry.id, now: date).map { (.quicklink($0.item), $0.deletedAt) }
+            case .item(let item):
+                var current = library.libraryForSync
+                try current.saveItem(id: item.id, name: item.name, keyword: item.keyword, content: item.content,
+                                     group: group, now: try ItemTime(.now).date)
+                try library.replaceLibraryForSync(current)
+            case .record(let record):
+                try saved.update(id: record.id) { $0.setGroup(group, now: $1) }
             }
-            guard let removed else { throw LauncherLibraryError.itemDeleted }
-            try store.replaceLibraryForSync(library)
-            withAnimation(IOSMotion.state(reduceMotion)) {
-                deletion = Deletion(entry: removed.entry, date: removed.deletedAt)
-            }
-            UIAccessibility.post(notification: .announcement, argument: "\(entry.scope.itemName) deleted. Double tap Undo to restore.")
         } catch {
-            errorMessage = "Yank couldn’t delete the \(entry.scope.itemName.lowercased())."
+            announce("Yank couldn’t change the group.", true)
+        }
+    }
+
+    private func rename(_ entry: SavedEntry) {
+        guard case .record(let record) = entry else { return }
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        do {
+            try saved.update(id: record.id) { $0.setName(name, now: $1) }
+        } catch {
+            announce("Yank couldn’t rename this.", true)
+        }
+    }
+
+    private func delete(_ entry: SavedEntry) {
+        do {
+            let removal: Removal
+            switch entry {
+            case .item(let item):
+                var current = library.libraryForSync
+                guard let removed = current.deleteSavedItem(item.id, now: try ItemTime(.now).date) else {
+                    throw LauncherLibraryError.itemDeleted
+                }
+                try library.replaceLibraryForSync(current)
+                removal = .item(removed)
+            case .record(let record):
+                guard let original = try saved.delete(id: record.id) else { throw LauncherLibraryError.itemDeleted }
+                removal = .record(original)
+            }
+            withAnimation(IOSMotion.state(reduceMotion)) { deletion = Deletion(name: entry.name, removal: removal) }
+            UIAccessibility.post(notification: .announcement, argument: "Deleted “\(entry.name)”. Double tap Undo to restore.")
+        } catch {
+            announce("Yank couldn’t delete this.", true)
         }
     }
 
     private func undo() {
         guard let deletion else { return }
         do {
-            let date = try ItemTime(.now).date
-            var library = store.libraryForSync
-            let restored: Bool
-            switch deletion.entry {
-            case .snippet(let snippet):
-                restored = library.undoDelete(snippet, deletedAt: deletion.date, now: date)
-            case .quicklink(let link):
-                restored = library.undoDelete(link, deletedAt: deletion.date, now: date)
+            switch deletion.removal {
+            case .item(let removal):
+                var current = library.libraryForSync
+                guard current.undoDelete(removal, now: try ItemTime(.now).date) else {
+                    self.deletion = nil
+                    announce("This item has changed.", true)
+                    return
+                }
+                try library.replaceLibraryForSync(current)
+            case .record(let original):
+                try saved.restore(original)
             }
-            guard restored else {
-                self.deletion = nil
-                errorMessage = "This \(deletion.entry.scope.itemName.lowercased()) has changed."
-                return
-            }
-            try store.replaceLibraryForSync(library)
             withAnimation(IOSMotion.state(reduceMotion)) { self.deletion = nil }
         } catch {
-            errorMessage = "Yank couldn’t undo the deletion."
+            announce("Yank couldn’t undo the deletion.", true)
         }
     }
 }
 
-private struct IOSLibraryRow: View {
-    let title: String
-    let detail: AttributedString?
-    let glyph: String?
-    let keyword: String?
-    let selected: Bool
-    let theme: AppTheme
+private struct SavedRow: View {
+    let entry: SavedEntry
+    let detail: String?
 
-    @ScaledMetric(relativeTo: .subheadline) private var titleSize = TypeScale.input
-    @ScaledMetric(relativeTo: .caption) private var detailSize = TypeScale.caption
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var symbol: String {
+        switch entry {
+        case .item(let item): item.kind == .link ? "globe" : "text.alignleft"
+        case .record(let record): SavedRowWords.symbol(for: record)
+        }
+    }
 
     var body: some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    rowText
-                    if let keyword {
-                        badge(keyword).frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                }
-            } else {
-                HStack(spacing: Space.lg) {
-                    rowText
-                    if let keyword { badge(keyword) }
-                }
-            }
-        }
-        .padding(.leading, Space.xxl)
-        .padding(.trailing, Space.lg)
-        .padding(.vertical, Space.sm)
-        .frame(minHeight: ControlTarget.touch + Space.xs)
-        .overlay(alignment: .leading) {
-            if let glyph {
-                Image(systemName: glyph)
-                    .font(.system(size: TypeScale.control))
-                    .foregroundStyle(secondaryInk)
-                    .frame(width: Space.xxl)
-                    .accessibilityHidden(true)
-            }
-        }
-        .background(selected ? theme.color.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: Radius.lg))
-        .overlay {
-            if selected {
-                RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(theme.foreground, lineWidth: Stroke.focusRing)
-            }
-        }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-
-    private var secondaryInk: Color { selected ? .yankTextTertiarySelected : .yankTextTertiary }
-
-    private var rowText: some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(title)
-                .font(.system(size: titleSize, weight: .medium))
-                .foregroundStyle(Color.primary)
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-            if let detail {
+        HStack(spacing: Space.lg) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: IOSMetric.listIconSize, height: IOSMetric.listIconSize)
+                .accessibilityHidden(true)
+            Text(entry.name)
+                .font(.yank(.body))
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let detail, !detail.isEmpty {
                 Text(detail)
-                    .font(.system(size: detailSize))
-                    .foregroundStyle(secondaryInk)
+                    .font(entryIsKeyword ? .system(.footnote, design: .monospaced) : .yank(.footnote))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, IOSMetric.rowHorizontalPadding)
+        .frame(minHeight: IOSMetric.listRowHeight)
+        .contentShape(Rectangle())
     }
 
-    private func badge(_ keyword: String) -> some View {
-        Text(keyword)
-            .lineLimit(1)
-            .font(.system(size: detailSize, weight: .medium))
-            .padding(.horizontal, Space.sm)
-            .padding(.vertical, Space.hair)
-            .foregroundStyle(Color.yankTextTertiarySelected)
-            .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.sm))
+    private var entryIsKeyword: Bool {
+        if case .item = entry { true } else { false }
     }
 }

@@ -6,53 +6,16 @@ import Foundation
 enum SyncCopy {
     static let secureStorageUnavailable = "Secure sync storage is unavailable."
     static let recoveryKeyCopiedDuration: TimeInterval = 2
-    static let keyChangeLibraries = "Shared libraries stay with the old account. Libraries you owned are closed; members can still save them for 30 days. Ask each library's owner to invite you again. Passkeys were removed, so add one again."
-    static let libraryClosed = "This library is closed."
-
-    static func closedLibraryNotice(closesAt: Date, locale: Locale) -> String {
-        let date = closesAt.formatted(Date.FormatStyle(date: .long, time: .shortened).locale(locale))
-        return "This library is closed. Save anything you need before \(date)."
-    }
-    static let sectionDescription = "Your clips can follow you across devices through your own iCloud — free, no separate Yank account needed."
-    static let optInDescription = "Off by default. When on, clips sync through your private iCloud database."
-    static let localOnlySectionDescription = "This build keeps clips on this device. iCloud sync is available in the official signed app."
-
-    static let protectedClips = "Pinned, bookmarked, and tagged clips are always kept."
-
-    static let welcomeSyncDescription = "When on, your clips sync through your private iCloud database and merge with your other devices. Removing a clip, the auto-delete window and the history limit apply on every device you sync."
-
-    /// A synced limit can trim history on every device.
-    static func historyLimitScope(syncEnabled: Bool, serverSync: Bool = false) -> String {
-        if serverSync { return "This limit applies to every device in your server sync account." }
-        return syncEnabled
-            ? "This limit applies to every device signed in to your iCloud — changing it here changes it everywhere."
-            : "This limit applies to this device."
-    }
-
-    static func backupFooter(syncEnabled: Bool) -> String {
-        let restore = syncEnabled
-            ? "When off, a restored iPhone starts without history and gets recent clips back from iCloud sync, up to your history limit."
-            : "Sync is off, so a restored iPhone would start without history."
-        return "Off by default. \(restore) iOS treats this as a request and may still include the files."
-    }
-
-    /// Only the device making the reduction asks for confirmation.
-    static func historyLimitReduction(syncEnabled: Bool, serverSync: Bool = false) -> String {
-        let scope = if serverSync { "on every device in your server sync account" }
-        else if syncEnabled { "on this device and on every device signed in to your iCloud" }
-        else { "on this device" }
-        return "This permanently deletes your oldest unprotected clips to fit the new size, \(scope). \(protectedClips) This cannot be undone."
-    }
+    static let protectedClips = "Saved items are always kept."
 
     static func clearHistoryTitle(syncEnabled: Bool, serverSync: Bool = false) -> String {
         if serverSync { return "Clear history across devices?" }
         return syncEnabled ? "Clear all clips on every device?" : "Clear all clips on this device?"
     }
 
-    /// Clearing history also removes protected clips.
     static func clearHistoryMessage(syncEnabled: Bool, serverSync: Bool = false) -> String {
         if serverSync {
-            return "This permanently deletes every clip on this Mac. Clips this Mac knows about will also be deleted from other devices as they sync."
+            return "This permanently deletes every clip on this Mac. Clips this Mac knows about will also be deleted from other devices as they sync. Saved items stay."
         }
         let scope = syncEnabled
             ? "from this device and from every device signed in to your iCloud"
@@ -60,7 +23,7 @@ enum SyncCopy {
         let timing = syncEnabled
             ? " History clears on this device now. iCloud and your other devices finish clearing when they next sync; clips another device has not synced yet may remain."
             : ""
-        return "This permanently deletes every clip, including pinned, bookmarked, and tagged clips, \(scope). This cannot be undone.\(timing)"
+        return "This permanently deletes every clip \(scope). Saved items stay. This cannot be undone.\(timing)"
     }
 
     private static func duration(minutes: Int) -> String {
@@ -70,11 +33,6 @@ enum SyncCopy {
             else if minutes % minutesPerHour == 0 { (minutes / minutesPerHour, "hour") }
             else { (minutes, "minute") }
         return count == 1 ? "1 \(unit)" : "\(count) \(unit)s"
-    }
-
-    /// Zero disables auto-delete.
-    static func retentionLabel(minutes: Int) -> String {
-        minutes == 0 ? "Never" : duration(minutes: minutes)
     }
 
     static func retentionScope(syncEnabled: Bool) -> String? {
@@ -138,7 +96,6 @@ enum SyncCopy {
         date.formatted(date: .abbreviated, time: .shortened)
     }
 
-    static let routeOff = "Sync is off."
     static let disabled = "iCloud sync is off."
     static let signedOut = "Sign in to iCloud to sync your clips across devices."
     static let notProvisioned = "iCloud sync is not available in this build."
@@ -146,11 +103,11 @@ enum SyncCopy {
     // MARK: - Status vocabulary shared by both apps
 
     static let syncingHeadline = "Syncing…"
-    static let syncedHeadline = "Synced"
     static let problemHeadline = "Sync problem"
     static let inboxNeedsAnotherDevice = "Another device can import some inbox items. Yank left them waiting."
-    static let syncNow = "Sync Now"
-    static let tryAgain = "Try Again"
+    static let tryAgain = "Try again"
+
+    static func revokeFailure(_ tokenName: String) -> String { "Could not revoke \(tokenName). Try again." }
 
     /// The count tracks records received from iCloud during this pull.
     static func receivedCount(_ count: Int) -> String {
@@ -165,22 +122,6 @@ enum SyncCopy {
 
     static func receivedSoFar(_ count: Int) -> String {
         count == 1 ? "1 clip received so far" : "\(count.formatted()) clips received so far"
-    }
-
-    enum Symbol {
-        static let syncing = "arrow.triangle.2.circlepath"
-        static let synced = "checkmark.icloud"
-        static let problem = "exclamationmark.icloud"
-        static let off = "xmark.icloud"
-    }
-
-    private static let justNowSeconds: TimeInterval = 60
-
-    static func syncedText(lastSynced: Date, now: Date = Date()) -> String {
-        if now.timeIntervalSince(lastSynced) < justNowSeconds {
-            return "\(syncedHeadline) just now"
-        }
-        return "\(syncedHeadline) \(lastSynced.formatted(.relative(presentation: .named)))"
     }
 
     enum FailureAction: Equatable {
@@ -204,7 +145,7 @@ enum SyncCopy {
     static let openSettingsTitle = "Open System Settings"
     private static let storageFullPathHint = "On this Mac: System Settings, then Apple ID, then iCloud."
     #else
-    static let openSettingsTitle = "Open Settings"
+    static let openSettingsTitle = "Open settings"
     private static let storageFullPathHint = "On this iPhone: Settings, then your name, then iCloud."
     #endif
 
@@ -221,8 +162,8 @@ enum SyncCopy {
 
     // MARK: - Clips that cannot upload
 
-    static let keepOnDevice = "Keep on This Device"
-    static let keepAllOnDevice = "Keep All on This Device"
+    static let keepOnDevice = "Keep on this device"
+    static let keepAllOnDevice = "Keep all on this device"
     static let deleteWaitingClip = "Delete"
 
     static func waitingCount(_ count: Int) -> String {

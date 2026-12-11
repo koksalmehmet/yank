@@ -7,14 +7,11 @@ import Observation
 import SwiftUI
 import UIKit
 import UserNotifications
-import WidgetKit
 
 @MainActor
 @Observable
 final class IOSAppLock {
     static let shared = IOSAppLock()
-
-    private static let widgetKind = "com.thepatientzero.yank.pinned-clips"
 
     private(set) var isEnabled = false
     private(set) var timeout: AppLockTimeout = .defaultChoice
@@ -65,7 +62,6 @@ final class IOSAppLock {
         self.timeout = timeout
         self.errorMessage = nil
         configured = true
-        SpotlightIndexer.setAppLockEnabled(enabled)
 
         guard enabled else {
             invalidatePendingAuthentication()
@@ -103,7 +99,6 @@ final class IOSAppLock {
         self.isEnabled = enabled
         self.timeout = timeout
         self.errorMessage = nil
-        SpotlightIndexer.setAppLockEnabled(enabled)
 
         guard enabled else {
             invalidatePendingAuthentication()
@@ -285,8 +280,8 @@ final class IOSAppLock {
             let notifications = await center.deliveredNotifications()
             let identifiers = notifications.compactMap { notification -> String? in
                 let content = notification.request.content
-                guard content.userInfo[PushKeychain.openKey] != nil,
-                      content.body != PushKeychain.fallback else {
+                guard PushKeychain.carriesMessage(content.userInfo),
+                      !PushKeychain.isFallbackBody(content.body) else {
                     return nil
                 }
                 return notification.request.identifier
@@ -330,13 +325,6 @@ final class IOSAppLock {
             } catch {
                 Log.app.error("Could not persist iOS app lock state: \(error.localizedDescription, privacy: .public)")
             }
-            if isEnabled {
-                do {
-                    try PinnedWidgetProjection.clear(at: container.pinnedWidgetProjectionURL)
-                } catch {
-                    Log.app.error("Could not clear pinned widget projection while locked: \(error.localizedDescription, privacy: .public)")
-                }
-            }
         }
         do {
             try PushKeychain.shared().setAppLockEnabled(isEnabled)
@@ -345,7 +333,6 @@ final class IOSAppLock {
         }
         let notificationName = CFNotificationName(AppLockSharedState.didChangeDarwinNotification as CFString)
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), notificationName, nil, nil, true)
-        WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
     }
 
     private enum VerificationOutcome: Sendable {

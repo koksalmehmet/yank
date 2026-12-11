@@ -31,14 +31,14 @@ struct CaretLauncherTarget {
             let reset = AXUIElementSetMessagingTimeout(system, 0)
             if reset != .success { Log.hotkey.error("Could not reset accessibility timeout: \(reset.rawValue)") }
         }
-        return FocusedInputFrameProvider.elementAttribute(system, kAXFocusedUIElementAttribute as CFString)
+        return AccessibilityAttributes.elementAttribute(system, kAXFocusedUIElementAttribute as CFString)
     }
 
     init?(pid: pid_t, field: AXUIElement) {
         var fieldPID: pid_t = 0
         guard AXUIElementGetPid(field, &fieldPID) == .success, fieldPID == pid,
               Self.setMessagingTimeout(for: field),
-              let role = FocusedInputFrameProvider.stringAttribute(field, kAXRoleAttribute as CFString),
+              let role = AccessibilityAttributes.stringAttribute(field, kAXRoleAttribute as CFString),
               Self.textRoles.contains(role) else { return nil }
         var canSelect: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(field, kAXSelectedTextRangeAttribute as CFString, &canSelect) == .success,
@@ -100,12 +100,6 @@ struct CaretLauncherTarget {
         return CaretLauncherInput.allowsTrigger(after: previous)
     }
 
-    func anchor(for range: NSRange) -> NSRect? {
-        let end = NSRange(location: NSMaxRange(range), length: 0)
-        guard let caret = bounds(of: end) else { return nil }
-        return FocusedInputFrameProvider.appKitRect(fromTopLeftScreenRect: caret, mainScreenFrame: NSScreen.screens.first?.frame)
-    }
-
     func select(_ range: NSRange) -> Bool {
         guard let value = Self.rangeValue(range) else { return false }
         return AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value) == .success
@@ -119,19 +113,12 @@ struct CaretLauncherTarget {
     }
 
     private var selection: NSRange? {
-        guard let value = FocusedInputFrameProvider.axValueAttribute(
+        guard let value = AccessibilityAttributes.axValueAttribute(
             field, kAXSelectedTextRangeAttribute as CFString, type: .cfRange
         ) else { return nil }
         var range = CFRange()
         guard AXValueGetValue(value, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
         return NSRange(location: range.location, length: range.length)
-    }
-
-    private func bounds(of range: NSRange) -> CGRect? {
-        guard let value = Self.rangeValue(range),
-              let bounds = FocusedInputFrameProvider.textBounds(value, in: field),
-              bounds.height > 0, !bounds.isInfinite else { return nil }
-        return bounds
     }
 
     private func text(in range: NSRange) -> String? {

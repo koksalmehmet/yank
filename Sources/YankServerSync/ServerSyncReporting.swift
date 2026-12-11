@@ -42,8 +42,8 @@ public final class ServerSyncSession {
             "The server is busy. Yank will try again."
         case .cancelled, .http(.cancelled):
             "Sync with your server was interrupted."
-        case .http(.frozen):
-            "Paused while another device changes the key"
+        case .http(.deviceNotApproved):
+            YankSyncPresentation.deviceNotApproved
         default:
             "Sync with your server failed. Try again."
         }
@@ -74,8 +74,6 @@ final class ServerSyncReporting {
         clips.reportWaiting(waiting)
         if result.retirement != nil {
             failed("Pair this device again to reconnect to your sync server.")
-        } else if result.frozen {
-            failed("Paused while another device changes the key")
         } else if !result.issues.isEmpty {
             let hasSizeLimit = result.issues.contains {
                 switch $0.error {
@@ -83,7 +81,10 @@ final class ServerSyncReporting {
                 default: false
                 }
             }
-            if hasSizeLimit {
+            let outOfSpace = result.issues.contains { $0.error == .http(.quotaExceeded) }
+            if outOfSpace {
+                failed("Your server is out of space. Free some up or raise its limit to keep syncing.")
+            } else if hasSizeLimit {
                 failed("An item couldn’t sync because it exceeds your server’s size limit.")
             } else {
                 failed("Some records could not sync. Yank will try again.")
@@ -107,7 +108,7 @@ final class ServerSyncReporting {
 
     private func waitingReason(_ error: SyncEngineError) -> SyncWaitingReason {
         switch error {
-        case .fileTooLarge, .recordTooLarge, .http(.tooLarge): .serverLimit
+        case .fileTooLarge, .recordTooLarge, .http(.tooLarge), .http(.quotaExceeded): .serverLimit
         case .fileDownload, .http(.notFound): .serverFileUnavailable
         case .adapter(.inputOutput): .contentFileMissing
         default: .contentInvalid

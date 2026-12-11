@@ -68,6 +68,13 @@ public struct SyncDeviceField<Value: Codable & Equatable & Sendable>: Codable, E
     public let changedAt: UInt64
     private var extraFields: [String: ItemJSON]
 
+    /// A value below this is a time in seconds; every date in the format is milliseconds.
+    private static var secondsLimit: UInt64 { 100_000_000_000 }
+
+    private static func milliseconds(_ stored: UInt64) -> UInt64 {
+        stored < secondsLimit ? stored * 1000 : stored
+    }
+
     init(value: Value, changedAt: UInt64) {
         self.value = value
         self.changedAt = changedAt
@@ -77,7 +84,7 @@ public struct SyncDeviceField<Value: Codable & Equatable & Sendable>: Codable, E
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: DeviceFieldKey.self)
         value = try fields.decode(Value.self, forKey: .value)
-        changedAt = try fields.decode(UInt64.self, forKey: .changedAt)
+        changedAt = Self.milliseconds(try fields.decode(UInt64.self, forKey: .changedAt))
         extraFields = try fields.extras(excluding: [.value, .changedAt])
     }
 
@@ -168,16 +175,16 @@ public struct SyncDeviceRecord: Codable, Equatable, Sendable {
         try fields.encodeIfPresent(receivesClips, forKey: .receivesClips)
     }
 
-    private var newestChangeSeconds: UInt64 {
+    private var newestChangeMilliseconds: UInt64 {
         max(name.changedAt, platform.changedAt, pushHandle.changedAt, requestHash.changedAt,
             receivesClips?.changedAt ?? 0)
     }
 
-    var newestChange: Date { Date(timeIntervalSince1970: Double(newestChangeSeconds)) }
+    var newestChange: Date { Date(timeIntervalSince1970: Double(newestChangeMilliseconds) / 1000) }
     var hasPushRegistration: Bool { pushHandle.value != nil || receivesClips?.value == true }
 
     func merged(with other: Self) -> Self {
-        let keepOtherExtras = other.newestChangeSeconds >= newestChangeSeconds
+        let keepOtherExtras = other.newestChangeMilliseconds >= newestChangeMilliseconds
         return Self(v: v, id: id, name: name.merged(with: other.name) { Data($0.utf8) },
              platform: platform.merged(with: other.platform) { Data($0.rawValue.utf8) },
              pushHandle: pushHandle.merged(with: other.pushHandle) { $0 ?? Data() },
@@ -210,10 +217,10 @@ public struct SyncDeviceRecord: Codable, Equatable, Sendable {
     func clearingPushRegistration(keepPreference: Bool = false) -> Self {
         guard hasPushRegistration else { return self }
         return Self(v: v, id: id, name: name, platform: platform,
-                    pushHandle: pushHandle.updating(to: nil, at: newestChangeSeconds),
+                    pushHandle: pushHandle.updating(to: nil, at: newestChangeMilliseconds),
                     requestHash: requestHash,
                     receivesClips: keepPreference
-                        ? receivesClips : receivesClips?.updating(to: false, at: newestChangeSeconds),
+                        ? receivesClips : receivesClips?.updating(to: false, at: newestChangeMilliseconds),
                     extraFields: extraFields)
     }
 
@@ -379,6 +386,8 @@ struct SyncAuthoredDeviceFields: Codable, Sendable {
 }
 
 extension SyncState {
+    private static let millisecondsPerSecond: UInt64 = 1000
+
     func deviceRecords() -> [SyncDeviceRecord] {
         (snapshot().devices ?? [:]).values.sorted { $0.id.lexicographicallyPrecedes($1.id) }
     }
@@ -386,8 +395,9 @@ extension SyncState {
     func updateOwnDevice(id: Data, profile: SyncDeviceProfile, requestHash: Data?, now: UInt64) throws(SyncError)
         -> SyncDeviceRecord {
         let prior = snapshot().devices?[id]
-        let record = prior?.updating(profile: profile, requestHash: requestHash, time: now)
-            ?? SyncDeviceRecord(id: id, profile: profile, requestHash: requestHash, time: now)
+        let time = now * Self.millisecondsPerSecond
+        let record = prior?.updating(profile: profile, requestHash: requestHash, time: time)
+            ?? SyncDeviceRecord(id: id, profile: profile, requestHash: requestHash, time: time)
         try update {
             $0.devices = ($0.devices ?? [:]).merging([id: record]) { _, new in new }
             var authored = $0.authoredDeviceFields ?? SyncAuthoredDeviceFields()

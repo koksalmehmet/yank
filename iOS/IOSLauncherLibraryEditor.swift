@@ -3,10 +3,64 @@
 
 import SwiftUI
 
-extension LauncherLibraryDraft: Identifiable {}
+/// The form behind Save and Edit: a name and an optional keyword. The text comes from the clip or the item; only
+/// an item made from nothing asks for it.
+struct SavedDraft: Identifiable {
+    let id: UUID
+    let isNew: Bool
+    var name = ""
+    var keyword = ""
+    var content: String
+    private let group: String?
+    private let initialKeyword: String
+    /// True when the text comes from the clip being saved, so the form does not ask for it.
+    let fromClip: Bool
+
+    init(content: String = "") {
+        id = UUID()
+        isNew = true
+        self.content = content
+        fromClip = !content.isEmpty
+        group = nil
+        initialKeyword = ""
+    }
+
+    init(_ item: SavedItem) {
+        id = item.id
+        isNew = false
+        name = item.name
+        keyword = item.keyword ?? ""
+        initialKeyword = keyword
+        content = item.content
+        fromClip = false
+        group = item.group
+    }
+
+    /// The keyword as stored: without the ";" people type in front of it, as on every other platform.
+    var storedKeyword: String {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix(";") ? String(trimmed.dropFirst()) : trimmed
+    }
+
+    var hasRequiredFields: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !content.allSatisfy(\.isWhitespace)
+    }
+
+    /// Only a keyword the person changed is checked, so an item that lost a keyword clash can still be edited.
+    func validate(in library: LauncherLibrary) throws(LauncherLibraryError) {
+        guard storedKeyword != initialKeyword else { return }
+        _ = try library.validatedKeyword(storedKeyword, for: id)
+    }
+
+    func save(in library: inout LauncherLibrary, now: Date) throws(LauncherLibraryError) {
+        try library.saveItem(
+            id: isNew ? nil : id, name: name, keyword: storedKeyword, content: content, group: group, now: now
+        )
+    }
+}
 
 struct IOSLauncherLibraryEditor: View {
-    @State var draft: LauncherLibraryDraft
+    @State var draft: SavedDraft
     let store: IOSLauncherLibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var saveError: String?
@@ -23,11 +77,9 @@ struct IOSLauncherLibraryEditor: View {
     private var validationMessage: String? {
         switch validationError {
         case .keywordInUse(let name):
-            "\(name) already uses \(draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines))."
+            "\(name) already uses \(draft.storedKeyword)."
         case .keywordHasSpace:
             "A keyword cannot contain a space."
-        case .invalidAddress:
-            "Enter a full address, such as https://example.com."
         default:
             nil
         }
@@ -40,25 +92,18 @@ struct IOSLauncherLibraryEditor: View {
             } header: {
                 sectionLabel("Name")
             }
-            if draft.kind == .snippet {
-                validatedField("Optional shortcut keyword") {
-                    TextField("Optional shortcut keyword", text: $draft.keyword)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
+            validatedField("Keyword") {
+                TextField(";addr", text: $draft.keyword)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            if !draft.fromClip {
                 Section {
-                    TextField("Text", text: $draft.content, axis: .vertical)
-                        .lineLimit(5...12)
-                } header: {
-                    sectionLabel("Text")
-                }
-            } else {
-                validatedField("Link", help: "Add {query} where the search term should go.") {
-                    TextField("Link", text: $draft.content, axis: .vertical)
-                        .keyboardType(.URL)
+                    TextField("Text or link", text: $draft.content, axis: .vertical)
                         .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .lineLimit(1...4)
+                        .lineLimit(1...12)
+                } header: {
+                    sectionLabel("Content")
                 }
             }
             if let saveError {
@@ -69,17 +114,17 @@ struct IOSLauncherLibraryEditor: View {
         .background(Color.yankSurface)
         .iosAppLockReveal(sequence: IOSAppLock.shared.unlockSequence)
         .overlay {
-            if draft.kind == .snippet && IOSAppLock.shared.isLocked {
+            if IOSAppLock.shared.isLocked {
                 IOSAppLockOverlay(
                     theme: AppTheme.amber,
                     isAuthenticating: IOSAppLock.shared.isAuthenticating,
                     errorMessage: IOSAppLock.shared.errorMessage
                 ) {
-                    Task { await IOSAppLock.shared.unlock(reason: "Unlock Yank to edit snippets") }
+                    Task { await IOSAppLock.shared.unlock(reason: "Unlock Yank to edit saved items") }
                 }
             }
         }
-        .navigationTitle(draft.title)
+        .navigationTitle(draft.isNew ? "Save clip" : "Edit")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -90,9 +135,7 @@ struct IOSLauncherLibraryEditor: View {
         }
     }
 
-    private func validatedField<Field: View>(
-        _ title: String, help: String? = nil, @ViewBuilder field: () -> Field
-    ) -> some View {
+    private func validatedField<Field: View>(_ title: String, @ViewBuilder field: () -> Field) -> some View {
         let errorBackground = validationMessage.map { _ in
             RoundedRectangle(cornerRadius: Radius.md)
                 .strokeBorder(Color.yankDanger, lineWidth: Stroke.focusRing)
@@ -105,8 +148,6 @@ struct IOSLauncherLibraryEditor: View {
         } footer: {
             if let validationMessage {
                 Text(validationMessage).foregroundStyle(Color.yankDanger)
-            } else if let help {
-                Text(help)
             }
         }
     }
@@ -122,7 +163,7 @@ struct IOSLauncherLibraryEditor: View {
             try store.replaceLibraryForSync(library)
             dismiss()
         } catch LauncherLibraryError.itemDeleted {
-            saveError = "This \(draft.kind == .snippet ? "snippet" : "quicklink") was deleted."
+            saveError = "This item was deleted."
         } catch {
             saveError = "Yank couldn’t save your changes."
         }

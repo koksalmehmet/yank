@@ -381,10 +381,6 @@ func (s *Server) readShare(a *account, id string, open bool) (int64, bool, []byt
 	defer a.mu.Unlock()
 	now := s.now()
 	if err := a.check(now, false); err != nil {
-		var moved movedError
-		if errors.As(err, &moved) {
-			return 0, false, nil, fs.ErrNotExist
-		}
 		return 0, false, nil, err
 	}
 	entry, found := a.shareByID(id)

@@ -4,9 +4,6 @@
 import Foundation
 import Observation
 import os
-#if canImport(WidgetKit)
-import WidgetKit
-#endif
 
 let clipStoreLog = Logger(subsystem: "com.thepatientzero.yank", category: "store")
 
@@ -234,10 +231,13 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
 
     private var blobStore: IOSClipBlobStore
 
-    /// Zero means unlimited history or no age expiry.
+    /// Zero means no age expiry.
     private var prefs: UserDefaults? { appGroupContext?.defaults }
-    private var historyLimit: Int { prefs?.integer(forKey: SettingsKeys.historyLimit) ?? 0 }
-    private var retentionMinutes: Int { prefs.map(SettingsDefaults.storedRetentionMinutes(in:)) ?? 0 }
+    /// The most unsaved clips the history holds. Tests lower it to reach the cap.
+    var clipCeiling = KeepFor.clipCeiling
+    private var retentionMinutes: Int {
+        prefs.map { KeepFor.migrated(fromMinutes: SettingsDefaults.storedRetentionMinutes(in: $0)).minutes } ?? 0
+    }
     private var syncRoute: SyncRoute { IOSSettings.storedSyncRoute(in: prefs) }
 
     /// Wait for synced settings before expiring clips because a stale local window could delete them on every device.
@@ -332,7 +332,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         if !historyWritesDisabled {
             sweepOrphanBlobs()
             publishKeyboardProjection()
-            publishPinnedWidgetProjection()
         }
         hasLoaded = true
         if retentionPassOwed {
@@ -619,6 +618,23 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             clipStoreLog.error("Failed to import shared capture: \(error.localizedDescription)")
         }
         return successfulSources
+    }
+
+    /// Keeps text a feature of the app produced, such as a scanned code or a dictation, as a clip with a
+    /// source label. Returns false when the clip could not be kept.
+    func addClip(text: String, source: String) async -> Bool {
+        await hydrate()
+        guard !storageUnavailable, !historyWritesDisabled, let inbox = appGroupContext?.shareInbox else { return false }
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try inbox.enqueue(text: text, sourceApp: source)
+            }.value
+        } catch {
+            clipStoreLog.error("Could not queue a clip from the app.")
+            return false
+        }
+        _ = await drainShareInbox()
+        return true
     }
 
     private func isUnrecoverableSharePayloadError(_ error: any Error) -> Bool {
@@ -1068,7 +1084,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         let result = ClipboardRetention.enforce(
             items: items,
             tombstones: tombstones,
-            historyLimit: historyLimit,
+            historyLimit: clipCeiling,
             retentionMinutes: effectiveRetentionMinutes,
             now: Date(),
             agesOutUnpushedTombstones: isSyncOff
@@ -1202,7 +1218,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         let result = SyncReconcile.apply(
             canonical: canonical,
             replacing: items,
-            historyLimit: historyLimit,
+            historyLimit: clipCeiling,
             retentionMinutes: effectiveRetentionMinutes,
             now: Date()
         )
@@ -1210,7 +1226,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         guard changed else { return ReconcileOutcome(changed: false, expiredVisibleCount: 0) }
         if result.cappedVisibleCount > 0 {
             clipStoreLog.info(
-                "Reconcile cap dropped \(result.cappedVisibleCount) clip(s); local limit is \(self.historyLimit)."
+                "Reconcile cap dropped \(result.cappedVisibleCount) clip(s); local limit is \(self.clipCeiling)."
             )
         }
         if result.expiredVisibleCount > 0 {
@@ -1320,8 +1336,8 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
     }
 
     private func historyLimitCapResult() -> ClipboardRetention.CapResult? {
-        guard historyLimit > 0, items.count > historyLimit else { return nil }
-        let result = ClipboardRetention.cap(items, limit: historyLimit)
+        guard clipCeiling > 0, items.count > clipCeiling else { return nil }
+        let result = ClipboardRetention.cap(items, limit: clipCeiling)
         return result.items == items ? nil : result
     }
 
@@ -1423,23 +1439,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         if kept != heldElements { heldElements = kept }
     }
 
-    private var afterSuccessfulHistoryWrite: @Sendable () -> Void {
-        let reconcile = reconcileBackupExclusionAfterWrite
-        let shouldReloadWidget = !IOSAppLock.shared.isEnabled
-        return {
-            reconcile?()
-            if shouldReloadWidget {
-                Self.reloadPinnedWidgetTimeline()
-            }
-        }
-    }
-
-    private nonisolated static func reloadPinnedWidgetTimeline() {
-        #if canImport(WidgetKit)
-        WidgetCenter.shared.reloadTimelines(ofKind: "com.thepatientzero.yank.pinned-clips")
-        #endif
-    }
-
     /// Snapshot on the calling (main) actor, then build and encode both the canonical snapshot
     /// and bounded keyboard projection on the writer's utility queue. The local-change
     /// notification (which schedules a sync push) is thread-agnostic on the receiver.
@@ -1457,7 +1456,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             }
         }
         let projectionURL = appGroupContext?.keyboardProjectionURL
-        let pinnedWidgetURL = IOSAppLock.shared.isEnabled ? nil : appGroupContext?.pinnedWidgetProjectionURL
         if projectionURL != nil { projectedRetentionMinutes = retentionMinutes }
         let receipt = historyWriter.scheduleSave(
             items: items,
@@ -1465,13 +1463,9 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             tombstones: tombstones,
             keyboardProjectionURL: projectionURL,
             keyboardRetentionMinutes: projectedRetentionMinutes,
-            pinnedWidgetProjectionURL: pinnedWidgetURL,
-            afterSuccessfulWrite: afterSuccessfulHistoryWrite,
+            afterSuccessfulWrite: reconcileBackupExclusionAfterWrite,
             onKeyboardProjectionError: { error in
                 clipStoreLog.error("Failed to publish keyboard history: \(error.localizedDescription)")
-            },
-            onPinnedWidgetProjectionError: { error in
-                clipStoreLog.error("Failed to publish pinned widget history: \(error.localizedDescription)")
             }
         )
         latestHistoryWriteReceipt = receipt
@@ -1535,28 +1529,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
                 }
             },
             afterWrite: reconcileBackupExclusionAfterWrite
-        )
-    }
-
-    func publishPinnedWidgetProjection() {
-        guard let appGroupContext, let historyWriter else { return }
-        if IOSAppLock.shared.isEnabled {
-            historyWriter.schedulePinnedWidgetProjectionClear(
-                at: appGroupContext.pinnedWidgetProjectionURL,
-                onError: { error in
-                    clipStoreLog.error("Failed to publish pinned widget history: \(error.localizedDescription)")
-                },
-                afterWrite: afterSuccessfulHistoryWrite
-            )
-            return
-        }
-        historyWriter.schedulePinnedWidgetProjection(
-            items: items,
-            to: appGroupContext.pinnedWidgetProjectionURL,
-            onError: { error in
-                clipStoreLog.error("Failed to publish pinned widget history: \(error.localizedDescription)")
-            },
-            afterWrite: afterSuccessfulHistoryWrite
         )
     }
 }

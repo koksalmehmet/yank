@@ -2,6 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Yank uses the local network to receive text you send from your paired phone.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_yank._tcp</string>
+	</array>
+	<key>ATSApplicationFontsPath</key>
+	<string>Fonts</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
@@ -27,17 +35,19 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Yank uses Automation to list and run your shortcuts, list and switch browser tabs, empty the Trash, restart, shut down, or log out.</string>
+	<string>Yank uses Automation to list and run your shortcuts, list and switch browser tabs, read the files selected in Finder, empty the Trash, restart, shut down, or log out.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Yank shows your upcoming meetings when you ask for them.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 koksalmehmet. Licensed under AGPL-3.0.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Yank uses the microphone for dictation, meetings and voice memos. If you turn on provider transcription, Yank sends the audio to the provider you configured.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Yank adds the reminders you type.</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Yank uses Screen Recording to recognize text in a screen area you select and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.</string>
+	<string>Yank uses Screen Recording to recognize text in a screen area you select, to record the sound of a call you choose to record, and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

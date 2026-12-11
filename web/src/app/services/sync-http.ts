@@ -45,6 +45,23 @@ export class ApiError extends Error {
   }
 }
 
+const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([404, 408, 429]);
+const SERVER_ERROR_FROM = 500;
+
+export function isTransientFailure(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return TRANSIENT_STATUSES.has(err.status) || err.status >= SERVER_ERROR_FROM;
+  }
+  return err instanceof TypeError;
+}
+
+export const OUT_OF_SPACE_MESSAGE = 'Your server is out of space.';
+
+/** The words for a failed write: a full account says so, anything else uses the caller's own line. */
+export function writeFailureMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError && err.status === 413 && err.code === 'quota-exceeded' ? OUT_OF_SPACE_MESSAGE : fallback;
+}
+
 export function formBody(fields: readonly (readonly [string, string])[]): string {
   return fields.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`).join('&');
 }

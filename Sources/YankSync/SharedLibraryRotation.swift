@@ -29,7 +29,7 @@ extension SyncAccountCoordinator {
         defer { end() }
         let access = try await activeAccess()
         try await requireWritable(access)
-        let summary = try await requireOpenLibrary(libraryID: libraryID, access: access)
+        let summary = try await currentLibrarySummary(libraryID: libraryID, access: access)
         let opened = try await openSharedLibrary(summary, libraryID: libraryID, access: access, recover: false)
         guard summary.owner == access.keys.accountHeader else { throw .http(.forbidden) }
         guard expectedEpoch == opened.epoch, expectedPosition == opened.position,
@@ -182,7 +182,7 @@ extension SyncAccountCoordinator {
                                                      access: access)
         }
 
-        let current = try await requireOpenLibrary(libraryID: libraryID, access: access)
+        let current = try await currentLibrarySummary(libraryID: libraryID, access: access)
         guard current.id == Wire.hex(libraryID), current.format == YankSync.libraryFormat,
               current.owner == loaded.membership.owner else { throw .libraryUnverified }
         let expected = Set(pending.pins.keys).union(pending.removed ?? []).union([loaded.membership.owner])
@@ -267,7 +267,6 @@ extension SyncAccountCoordinator {
     private func decideLibraryActivation(libraryID: Data, outcome: SyncLibrarySummary, loaded: LoadedLibraryRecord,
                                          access: SyncAccountAccess, notice: String? = nil)
         async throws(SyncAccountError) -> CompletedLibraryRotation {
-        guard !outcome.isClosed else { throw .http(.libraryClosed) }
         var next = loaded
         guard let pending = loaded.membership.pending, !(loaded.membership.abandoned ?? []).contains(pending.r) else {
             throw .libraryConflict
@@ -294,7 +293,6 @@ extension SyncAccountCoordinator {
     private func completeLibraryActivation(libraryID: Data, summary: SyncLibrarySummary, loaded: LoadedLibraryRecord,
                                            access: SyncAccountAccess, notice: String? = nil)
         async throws(SyncAccountError) -> CompletedLibraryRotation {
-        guard !summary.isClosed else { throw .http(.libraryClosed) }
         var next = loaded
         let record = loaded.membership
         guard let pending = record.pending, pending.activate, !(record.abandoned ?? []).contains(pending.r),
@@ -313,11 +311,7 @@ extension SyncAccountCoordinator {
         }
         try validateLibraryCommit(outcome, pending: pending, record: record, libraryID: libraryID, access: access)
         next.membership.finalize(pending.checkpoint, key: key, pins: pending.pins)
-        if outcome.isClosed {
-            try saveLocalLibrary(next.membership, libraryID: libraryID, access: access)
-        } else {
-            try await writeLibraryRecord(next, libraryID: libraryID, access: access)
-        }
+        try await writeLibraryRecord(next, libraryID: libraryID, access: access)
         return CompletedLibraryRotation(summary: outcome, record: next.membership, notice: notice)
     }
 
@@ -344,7 +338,6 @@ extension SyncAccountCoordinator {
               original.epoch == record.epoch, original.r == record.r, original.owner == record.owner else {
             throw .libraryUnverified
         }
-        guard !original.isClosed else { throw .http(.libraryClosed) }
         let members = try libraryMemberMap(original.members, owner: record.owner)
         let originalPins = (record.pins ?? [:]).filter { members[$0.key] != nil }
         let recipients = try libraryRecipients(members: members, pins: originalPins, record: record,

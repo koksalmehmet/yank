@@ -25,32 +25,34 @@ const (
 )
 
 type Config struct {
-	Addr              string        `json:"addr"`
-	DataDir           string        `json:"dataDir"`
-	EnrolToken        string        `json:"enrolToken"`
-	TLSCertFile       string        `json:"tlsCertFile"`
-	TLSKeyFile        string        `json:"tlsKeyFile"`
-	RelayURL          string        `json:"relayURL"`
-	MaxRecordBytes    int64         `json:"maxRecordBytes"`
-	MaxFileBytes      int64         `json:"maxFileBytes"`
-	AccountQuotaBytes int64         `json:"accountQuotaBytes"`
-	MaxJSONBytes      int64         `json:"maxJSONBytes"`
-	PairingBytes      int64         `json:"pairingBytes"`
-	MaxWaitSeconds    int           `json:"maxWaitSeconds"`
-	MaxPageSize       int           `json:"maxPageSize"`
-	PairingIDs        int           `json:"pairingIDs"`
-	IPRate            float64       `json:"ipRate"`
-	AccountRate       float64       `json:"accountRate"`
-	IPBurst           int           `json:"ipBurst"`
-	AccountBurst      int           `json:"accountBurst"`
-	TrustedProxies    []string      `json:"trustedProxies"`
-	WebOrigins        []string      `json:"webOrigins"`
-	PublicAddress     string        `json:"publicAddress"`
-	OIDCIssuer        string        `json:"oidcIssuer"`
-	OIDCClientID      string        `json:"oidcClientID"`
-	OIDCAllowed       []string      `json:"oidcAllowed"`
-	OIDCGateApps      bool          `json:"oidcGateApps"`
-	RelayTimeout      time.Duration `json:"-"`
+	Addr              string            `json:"addr"`
+	DataDir           string            `json:"dataDir"`
+	EnrolToken        string            `json:"enrolToken"`
+	TLSCertFile       string            `json:"tlsCertFile"`
+	TLSKeyFile        string            `json:"tlsKeyFile"`
+	RelayURL          string            `json:"relayURL"`
+	MaxRecordBytes    int64             `json:"maxRecordBytes"`
+	MaxFileBytes      int64             `json:"maxFileBytes"`
+	AccountQuotaBytes int64             `json:"accountQuotaBytes"`
+	MaxJSONBytes      int64             `json:"maxJSONBytes"`
+	PairingBytes      int64             `json:"pairingBytes"`
+	MaxWaitSeconds    int               `json:"maxWaitSeconds"`
+	MaxPageSize       int               `json:"maxPageSize"`
+	PairingIDs        int               `json:"pairingIDs"`
+	IPRate            float64           `json:"ipRate"`
+	AccountRate       float64           `json:"accountRate"`
+	IPBurst           int               `json:"ipBurst"`
+	AccountBurst      int               `json:"accountBurst"`
+	TrustedProxies    []string          `json:"trustedProxies"`
+	WebOrigins        []string          `json:"webOrigins"`
+	PublicAddress     string            `json:"publicAddress"`
+	WebClientAddress  string            `json:"webClientAddress"`
+	InviteHeaders     map[string]string `json:"inviteHeaders"`
+	OIDCIssuer        string            `json:"oidcIssuer"`
+	OIDCClientID      string            `json:"oidcClientID"`
+	OIDCAllowed       []string          `json:"oidcAllowed"`
+	OIDCGateApps      bool              `json:"oidcGateApps"`
+	RelayTimeout      time.Duration     `json:"-"`
 }
 
 func DefaultConfig() Config {
@@ -59,7 +61,7 @@ func DefaultConfig() Config {
 		DataDir:           "./data",
 		MaxRecordBytes:    1 << 20,
 		MaxFileBytes:      256 << 20,
-		AccountQuotaBytes: 2 << 30,
+		AccountQuotaBytes: 10 << 30,
 		MaxJSONBytes:      64 << 10,
 		PairingBytes:      8 << 20,
 		MaxWaitSeconds:    30,
@@ -90,15 +92,16 @@ func loadConfig(lookupEnv func(string) (string, bool)) (Config, error) {
 	}
 
 	for name, target := range map[string]*string{
-		"ADDR":           &cfg.Addr,
-		"DATA_DIR":       &cfg.DataDir,
-		"ENROL_TOKEN":    &cfg.EnrolToken,
-		"TLS_CERT_FILE":  &cfg.TLSCertFile,
-		"TLS_KEY_FILE":   &cfg.TLSKeyFile,
-		"RELAY_URL":      &cfg.RelayURL,
-		"OIDC_ISSUER":    &cfg.OIDCIssuer,
-		"OIDC_CLIENT_ID": &cfg.OIDCClientID,
-		"PUBLIC_ADDRESS": &cfg.PublicAddress,
+		"ADDR":               &cfg.Addr,
+		"DATA_DIR":           &cfg.DataDir,
+		"ENROL_TOKEN":        &cfg.EnrolToken,
+		"TLS_CERT_FILE":      &cfg.TLSCertFile,
+		"TLS_KEY_FILE":       &cfg.TLSKeyFile,
+		"RELAY_URL":          &cfg.RelayURL,
+		"OIDC_ISSUER":        &cfg.OIDCIssuer,
+		"OIDC_CLIENT_ID":     &cfg.OIDCClientID,
+		"PUBLIC_ADDRESS":     &cfg.PublicAddress,
+		"WEB_CLIENT_ADDRESS": &cfg.WebClientAddress,
 	} {
 		if value, ok := lookupEnv("YANK_SYNC_" + name); ok {
 			*target = value
@@ -323,7 +326,22 @@ func (cfg Config) Validate() error {
 	if _, err := configuredPublicAddress(cfg); err != nil {
 		return err
 	}
-	return nil
+	if _, err := cfg.webClientOrigin(); err != nil {
+		return err
+	}
+	return validateInviteHeaders(cfg.InviteHeaders)
+}
+
+// webClientOrigin is the canonical origin of the configured web client, or "" when none is set.
+func (cfg Config) webClientOrigin() (string, error) {
+	if strings.TrimSpace(cfg.WebClientAddress) == "" {
+		return "", nil
+	}
+	policy, err := parseWebOrigin(cfg.WebClientAddress)
+	if err != nil {
+		return "", errors.New("webClientAddress must be an HTTPS or loopback HTTP origin without path, credentials, query or fragment")
+	}
+	return policy.origin, nil
 }
 
 func parseConfigBool(value string) (bool, error) {

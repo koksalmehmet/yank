@@ -16,9 +16,10 @@ internal static class Paths
     }
 
     public static string Database => Path.Combine(DataDirectory, "yank.db");
+    /// <summary>Copies of saved files made so another app can open them. Emptied at start.</summary>
+    public static string OpenedDirectory => Path.Combine(DataDirectory, "opened");
     public static string LogFile => Path.Combine(DataDirectory, "yank.log");
     public static string ActivateFile => Path.Combine(DataDirectory, "activate.txt");
-    public static string IconFile => Path.Combine(AppContext.BaseDirectory, "Assets", "icon.png");
     public static string WindowIconFile => Path.Combine(AppContext.BaseDirectory, "Assets", "Yank.ico");
 }
 

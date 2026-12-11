@@ -532,17 +532,18 @@ final class MCPServerController {
         } else {
             query = ""
         }
-        let snippets = launcherModel.library.snippets.filter { snippet in
+        let snippets = launcherModel.library.savedItems.filter { saved in
+            guard saved.kind == .text else { return false }
             guard !query.isEmpty else { return true }
-            return snippet.name.localizedCaseInsensitiveContains(query)
-                || snippet.text.localizedCaseInsensitiveContains(query)
-                || (snippet.keyword?.localizedCaseInsensitiveContains(query) == true)
+            return saved.name.localizedCaseInsensitiveContains(query)
+                || saved.content.localizedCaseInsensitiveContains(query)
+                || (saved.keyword?.localizedCaseInsensitiveContains(query) == true)
         }
         let entries: [MCPJSONValue] = snippets.map { snippet in
             var fields: [String: MCPJSONValue] = [
                 "id": .string(snippet.id.uuidString),
                 "name": .string(snippet.name),
-                "text": .string(snippet.text)
+                "text": .string(snippet.content)
             ]
             if let keyword = snippet.keyword, !keyword.isEmpty {
                 fields["keyword"] = .string(keyword)

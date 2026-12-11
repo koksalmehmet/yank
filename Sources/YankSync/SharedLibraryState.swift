@@ -53,7 +53,7 @@ struct LoadedLibraryRecord {
 }
 
 extension SyncAccountCoordinator {
-    func loadLibraryRecord(libraryID: Data, access: SyncAccountAccess, readOnly: Bool = false)
+    func loadLibraryRecord(libraryID: Data, access: SyncAccountAccess)
         async throws(SyncAccountError) -> LoadedLibraryRecord {
         let local = try localLibraryRecord(libraryID: libraryID, access: access)
         let paused = journal.libraryRecords?[access.libraryAccount]?[libraryID]?.paused == true
@@ -81,8 +81,7 @@ extension SyncAccountCoordinator {
         guard !paused else { throw .libraryHistoryConflict }
         let differentInvite = synced.join != nil && local.join != nil && synced.join?.inviteId != local.join?.inviteId
         if synced.epoch < local.epoch || differentInvite {
-            guard readOnly else { throw .libraryRollback }
-            return LoadedLibraryRecord(membership: local, synced: synced, position: position)
+            throw .libraryRollback
         }
         do throws(SyncAccountError) {
             guard local.owner == synced.owner, local.o == synced.o else { throw .libraryHistoryConflict }
@@ -241,7 +240,7 @@ extension SyncAccountCoordinator {
 
     private func decodeLibraryRecord(_ record: SealedSyncRecord, libraryID: Data,
                                      access: SyncAccountAccess) throws(SyncError) -> LibraryMembership {
-        let json = try sync.openRecord(record, accountID: access.keys.accountID, dataKey: access.keys.dataKey,
+        let json = try sync.openRecord(record, accountID: access.keys.accountID, dataKeys: access.keys.dataKeys,
                                        collection: .libraries, recordID: libraryID)
         let membership: LibraryMembership
         do { membership = try JSONDecoder().decode(LibraryMembership.self, from: json) }

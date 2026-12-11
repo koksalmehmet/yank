@@ -3,6 +3,7 @@
 
 package com.thepatientzero.yank.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -45,6 +46,24 @@ data class ClipEntity(
     val remoteClipJson: String? = null,
 )
 
+/** What a text item and a link share in Saved. */
+interface SavedFields {
+    val name: String
+    val nameChangedAtMs: Long
+    val keyword: String?
+    val keywordChangedAtMs: Long
+    val group: String?
+    val groupChangedAtMs: Long
+    val deleted: Boolean
+    val deletedChangedAtMs: Long
+
+    /** The position of the item on the server when it was last synced; 0 before then. */
+    val syncPosition: Long
+
+    /** True while the item holds a change the server has not seen. */
+    val dirty: Boolean
+}
+
 @Entity(
     tableName = "snippets",
     indices = [Index(value = ["syncAccountId", "deleted", "name"])],
@@ -52,17 +71,43 @@ data class ClipEntity(
 data class SnippetEntity(
     @PrimaryKey val id: String,
     val syncAccountId: String,
-    val name: String,
-    val nameChangedAtMs: Long,
-    val keyword: String?,
-    val keywordChangedAtMs: Long,
+    override val name: String,
+    override val nameChangedAtMs: Long,
+    override val keyword: String?,
+    override val keywordChangedAtMs: Long,
+    @ColumnInfo(name = "groupName") override val group: String?,
+    override val groupChangedAtMs: Long,
     val text: String,
     val textChangedAtMs: Long,
     val createdAtMs: Long,
-    val deleted: Boolean,
-    val deletedChangedAtMs: Long,
-    val syncPosition: Long,
+    override val deleted: Boolean,
+    override val deletedChangedAtMs: Long,
+    override val syncPosition: Long,
+    override val dirty: Boolean = false,
+) : SavedFields
+
+/** A link in Saved. Its address may hold a {query} blank. */
+@Entity(
+    tableName = "quicklinks",
+    indices = [Index(value = ["syncAccountId", "deleted", "name"])],
 )
+data class QuicklinkEntity(
+    @PrimaryKey val id: String,
+    val syncAccountId: String,
+    override val name: String,
+    override val nameChangedAtMs: Long,
+    override val keyword: String?,
+    override val keywordChangedAtMs: Long,
+    @ColumnInfo(name = "groupName") override val group: String?,
+    override val groupChangedAtMs: Long,
+    val address: String,
+    val addressChangedAtMs: Long,
+    val createdAtMs: Long,
+    override val deleted: Boolean,
+    override val deletedChangedAtMs: Long,
+    override val syncPosition: Long,
+    override val dirty: Boolean = false,
+) : SavedFields
 
 @Entity(
     tableName = "sync_devices",

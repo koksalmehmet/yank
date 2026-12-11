@@ -3,43 +3,28 @@
 
 import Accessibility
 import SwiftUI
-import UniformTypeIdentifiers
 
 enum IOSSyncFlow: Equatable {
-    case switchRoute(from: SyncRoute, to: SyncRoute)
     case addDevice(address: String, code: String, expires: Date, now: Date?, approved: Bool)
     case join(code: String, expires: Date, now: Date?)
-    case removeDevice
-    case changeKey(ServerSyncKeyChangePresentation)
-    case recovery(address: String, key: String, afterKeyChange: Bool)
+    case recovery(address: String, key: String)
 
     func title(deviceName: String) -> String {
         switch self {
-        case .switchRoute(_, let destination):
-            switch destination {
-            case .icloud: "Switch to iCloud?"
-            case .yourServer: "Continue to server setup?"
-            case .off: "Turn off sync?"
-            }
-        case .addDevice: "Add a Device"
-        case .join: "Add \(IOSDeviceWords.thisDevice(named: deviceName))"
-        case .removeDevice: "Change the account key for every device?"
-        case .changeKey: "Changing the Account Key"
-        case .recovery: "Recovery Key"
+        case .addDevice: "Add device"
+        case .join: "Add \(IOSDeviceWords.onThisDevice(named: deviceName))"
+        case .recovery: "Save your recovery key"
         }
     }
 }
 
 struct IOSSyncFlowPage: View {
-    private static let recoveryKeyPasteboardExpiry: TimeInterval = 120
-    private static let progressAnnouncementInterval: TimeInterval = 5
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .title3) private var largeCodeSize = 24.0
     @ScaledMetric(relativeTo: .body) private var pairingCodeSize = 16.0
     private enum Field { case confirmation }
     @FocusState private var focusedField: Field?
-    @State private var lastProgressAnnouncement: Date?
     @State private var copiedUntil: Date?
 
     let flow: IOSSyncFlow
@@ -72,19 +57,6 @@ struct IOSSyncFlowPage: View {
     @ViewBuilder
     private var content: some View {
         switch flow {
-        case .switchRoute(let leaving, let destination):
-            IOSSyncPageLayout(centered: true) {
-                note(Self.switchNote(from: leaving, to: destination, deviceName: IOSDeviceWords.name))
-                errorLine
-            } bar: {
-                HStack(spacing: Space.sm) {
-                    cancelButton
-                    Button(Self.switchButton(destination), action: primary)
-                        .buttonStyle(IOSSyncButtonStyle(kind: destination == .off ? .destructive : .primary, theme: theme))
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(busy)
-                }
-            }
         case .addDevice(let address, let code, let expires, let fixedClock, let approved):
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 addDevice(address: address, code: code, expires: expires, now: fixedClock ?? context.date,
@@ -94,22 +66,8 @@ struct IOSSyncFlowPage: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 join(code: code, expires: expires, now: fixedClock ?? context.date)
             }
-        case .removeDevice:
-            IOSSyncPageLayout(centered: true) {
-                note("This changes your account key. Your other devices stop syncing until you add them again, and you get a new recovery key.")
-                errorLine
-            } bar: {
-                HStack(spacing: Space.sm) {
-                    cancelButton
-                    Button("Change Key", role: .destructive, action: primary)
-                        .buttonStyle(IOSSyncButtonStyle(kind: .destructive, theme: theme))
-                        .disabled(busy)
-                }
-            }
-        case .changeKey(let change):
-            keyChange(change)
-        case .recovery(let address, let key, let afterKeyChange):
-            recovery(address: address, key: key, afterKeyChange: afterKeyChange)
+        case .recovery(let address, let key):
+            recovery(address: address, key: key)
         }
     }
 
@@ -143,12 +101,12 @@ struct IOSSyncFlowPage: View {
             HStack(spacing: Space.sm) {
                 cancelButton
                 if expired {
-                    Button("New Code", action: regenerate)
+                    Button("New code", action: regenerate)
                         .buttonStyle(IOSSyncButtonStyle())
                         .disabled(busy)
                 } else {
-                    Button("Add Device", action: primary)
-                        .buttonStyle(IOSSyncButtonStyle(kind: .primary, theme: theme))
+                    Button("Add device", action: primary)
+                        .buttonStyle(IOSSyncButtonStyle(kind: .primary))
                         .disabled(!validToSubmit)
                 }
             }
@@ -188,23 +146,17 @@ struct IOSSyncFlowPage: View {
         }
     }
 
-    private func recovery(address: String, key: String, afterKeyChange: Bool) -> some View {
+    private func recovery(address: String, key: String) -> some View {
         ZStack {
             IOSSyncPageLayout(centered: true) {
+                note("It is the only way back if you lose every device. Yank shows it once.")
                 codeText("Recovery key", code: key, groupsPerLine: 3, size: largeCodeSize)
-                note("Save it now: it is not shown again. Anyone who has it can read everything you sync, and a new device can join with it alone.")
-                if afterKeyChange {
-                    note("Save this key. On a Mac signed in to this account, shared libraries need a new invite and passkeys need to be added again.")
-                }
+                note("Copying keeps it out of your history.")
                 errorLine
             } bar: {
                 HStack(spacing: Space.sm) {
-                    Button(copiedUntil == nil ? "Copy Key" : "Copied") {
-                        UIPasteboard.general.setItems([[
-                            UTType.plainText.identifier: "Yank recovery key for \(address)\n\(YankSyncPresentation.groupedCode(key))",
-                            ConcealedPasteboardType.concealed: "",
-                            ConcealedPasteboardType.transient: ""
-                        ]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(Self.recoveryKeyPasteboardExpiry)])
+                    Button(copiedUntil == nil ? "Copy" : "Copied") {
+                        IOSConcealedPasteboard.copy("Yank recovery key for \(address)\n\(YankSyncPresentation.groupedCode(key))")
                         copiedUntil = Date().addingTimeInterval(SyncCopy.recoveryKeyCopiedDuration)
                         AccessibilityNotification.Announcement("Copied").post()
                     }
@@ -220,7 +172,7 @@ struct IOSSyncFlowPage: View {
                             copiedUntil = nil
                         }
                     }
-                    IOSHoldConfirmButton(title: "Hold to Confirm", theme: theme, hapticsEnabled: hapticsEnabled, action: primary)
+                    IOSHoldConfirmButton(title: "Hold: I saved it", hapticsEnabled: hapticsEnabled, action: primary)
                         .disabled(busy)
                 }
             }
@@ -235,58 +187,6 @@ struct IOSSyncFlowPage: View {
                 ) {
                     Task { await IOSAppLock.shared.unlock(reason: "Unlock Yank to view your recovery key") }
                 }
-            }
-        }
-    }
-
-    private func keyChange(_ change: ServerSyncKeyChangePresentation) -> some View {
-        IOSSyncPageLayout(centered: true) {
-            switch change {
-            case .progress(let message, let fraction):
-                progress(message, fraction: fraction)
-            case .finishing:
-                progress("Finishing…", fraction: 1)
-            case .cancelling:
-                note("Cancelling…")
-            case .failed:
-                note("The account key was not changed.")
-            }
-            errorLine
-        } bar: {
-            switch change {
-            case .progress:
-                cancelButton
-            case .failed:
-                Button("Close", action: cancel).buttonStyle(IOSSyncButtonStyle())
-            case .finishing, .cancelling:
-                EmptyView()
-            }
-        }
-    }
-
-    private func progress(_ message: String, fraction: Double) -> some View {
-        VStack(spacing: Space.sm) {
-            note(message).accessibilityHidden(true)
-            GeometryReader { geometry in
-                Capsule()
-                    .fill(contrast == .increased ? IOSSyncColors.edge(contrast) : .yankSubtleFill)
-                    .overlay(alignment: .leading) {
-                        Capsule()
-                            .fill(secondary)
-                            .frame(width: geometry.size.width * min(1, max(0, fraction)))
-                    }
-            }
-            .frame(height: Space.xs)
-        }
-        .accessibilityRepresentation {
-            ProgressView(value: fraction) { Text("Changing the account key") }
-                .accessibilityValue("\(message), \(fraction.formatted(.percent.precision(.fractionLength(0))))")
-        }
-        .onChange(of: message) { _, value in
-            let now = Date()
-            if lastProgressAnnouncement.map({ now.timeIntervalSince($0) >= Self.progressAnnouncementInterval }) ?? true {
-                AccessibilityNotification.Announcement(value).post()
-                lastProgressAnnouncement = now
             }
         }
     }
@@ -325,30 +225,6 @@ struct IOSSyncFlowPage: View {
 
     private var secondary: Color { contrast == .increased ? IOSSyncColors.ink : IOSSyncColors.secondary }
 
-    private static func switchButton(_ destination: SyncRoute) -> String {
-        switch destination {
-        case .icloud: "Switch to iCloud"
-        case .yourServer: "Continue to Server Setup"
-        case .off: "Turn Off Sync"
-        }
-    }
-
-    private static func switchNote(from leaving: SyncRoute, to destination: SyncRoute, deviceName: String) -> String {
-        let device = IOSDeviceWords.onThisDevice(named: deviceName)
-        switch (leaving, destination) {
-        case (.icloud, .off):
-            return "Sync turns off. Clips stay on \(device). They stop updating on your other devices."
-        case (.icloud, .yourServer):
-            return "Sync moves from iCloud to your server. Clips stay on \(device) until the server account is set up."
-        case (.yourServer, .off):
-            return "This \(deviceName) leaves the server account. Clips stay on \(device). Other devices keep syncing until you change the account key."
-        case (.yourServer, .icloud):
-            return "Sync moves from your server to iCloud. This \(deviceName) leaves the server account. Clips stay on \(device)."
-        default:
-            return "Sync changes from \(leaving.label) to \(destination.label). Clips stay on \(device)."
-        }
-    }
-
     private var cancelButton: some View {
         Button("Cancel", action: cancel)
             .buttonStyle(IOSSyncButtonStyle())
@@ -379,7 +255,6 @@ private struct IOSHOLDProgressFill: View {
 
 private struct IOSHoldConfirmButton: View {
     let title: String
-    let theme: AppTheme
     let hapticsEnabled: Bool
     let action: () -> Void
 
@@ -391,7 +266,7 @@ private struct IOSHoldConfirmButton: View {
 
     var body: some View {
         Button(title, action: confirmNow)
-            .buttonStyle(IOSSyncButtonStyle(kind: .primary, theme: theme))
+            .buttonStyle(IOSSyncButtonStyle(kind: .primary))
             .overlay { IOSHOLDProgressFill(progress: progress) }
             .overlay { holdTarget }
             .accessibilityHint("Hold to confirm you saved the recovery key.")

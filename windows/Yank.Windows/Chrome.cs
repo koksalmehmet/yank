@@ -10,14 +10,14 @@ namespace Yank.Windows;
 
 internal enum WindowRole
 {
-    Launcher,
-    Clipboard,
+    Panel,
     Menu,
     Hud,
     Toast,
     Settings,
     Anchor,
     Picker,
+    Capture,
 }
 
 internal static class Chrome
@@ -27,28 +27,56 @@ internal static class Chrome
     public static void Prepare(Window window, WindowRole role)
     {
         var hwnd = Handle(window);
-        var switcher = role is WindowRole.Settings;
+        var switcher = role == WindowRole.Settings;
         var presenter = OverlappedPresenter.Create();
         presenter.SetBorderAndTitleBar(switcher, switcher);
         presenter.IsResizable = switcher;
         presenter.IsMaximizable = switcher;
         presenter.IsMinimizable = switcher;
-        presenter.IsAlwaysOnTop = role is WindowRole.Launcher or WindowRole.Clipboard or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker;
+        presenter.IsAlwaysOnTop = role is WindowRole.Panel or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker or WindowRole.Capture;
         window.AppWindow.SetPresenter(presenter);
-        if (switcher)
+        if (role == WindowRole.Settings)
         {
             window.ExtendsContentIntoTitleBar = true;
         }
 
-        window.SystemBackdrop = switcher ? new MicaBackdrop() : new DesktopAcrylicBackdrop();
+        if (role != WindowRole.Capture)
+        {
+            window.SystemBackdrop = switcher ? new MicaBackdrop() : new DesktopAcrylicBackdrop();
+        }
+
         Native.Style(hwnd, hideFromTaskbar: !switcher, noActivate: role is WindowRole.Hud or WindowRole.Toast or WindowRole.Anchor);
-        Native.Round(hwnd);
+        if (role != WindowRole.Capture)
+        {
+            if (ClipRadius(role) is double radius)
+            {
+                window.AppWindow.Changed += (_, args) =>
+                {
+                    if (args.DidSizeChange)
+                    {
+                        Native.ClipRounded(hwnd, radius);
+                    }
+                };
+            }
+            else
+            {
+                Native.Round(hwnd);
+            }
+        }
+
         SetIcon(window);
         if (role == WindowRole.Anchor)
         {
             window.AppWindow.MoveAndResize(new RectInt32(-32000, -32000, 1, 1));
         }
     }
+
+    private static double? ClipRadius(WindowRole role) => role switch
+    {
+        WindowRole.Panel => Radius.Block,
+        WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker => Radius.Card,
+        _ => null,
+    };
 
     public static void SetIcon(Window window)
     {

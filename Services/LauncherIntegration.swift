@@ -49,8 +49,7 @@ enum LauncherIntegration: String, CaseIterable, Sendable {
     ) -> Result {
         let command = LauncherCommand(
             id: .init(provider: rawValue, name: id), title: title, subtitle: subtitle,
-            keywords: [kind] + keywords, defaultAction: action, otherActions: [],
-            hasStableIdentity: false
+            keywords: [kind] + keywords, defaultAction: action, otherActions: []
         )
         return Result(command: command, symbol: symbol, run: run)
     }

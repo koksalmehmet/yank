@@ -4,19 +4,16 @@
 import Foundation
 
 enum YankCommandID: String, Sendable {
-    case clipboardHistory
     case settings
     case openYank
     case grabText
     case pickColour
     case translate
-    case openShelf
     case fixWriting
     case changeTone
     case draftReplies
     case packContext
     case askScreen
-    case newPrompt
     case awakeOneHour
     case awakeThreeHours
     case awakeIndefinitely
@@ -44,18 +41,29 @@ enum YankCommandID: String, Sendable {
     case expandSnippet
     case startTimer
     case listTimers
-    case addToShelf
-    case listShelf
     case openFile
     case openURL
+    case save
+    case note
+    case voiceMemo
+    case dictate
+    case pasteLastDictation
+    case readAloud
+    case captureArea
+    case readQR
+    case restoreWindow
+    case keepAwakeForAgents
+    case keepAwakeUntilCommandEnds
+    case handOffToAgent
+    case pasteSeveral
+    case cleanLink
+    case meeting
+    case digest
+    case pastePlainText
+    case emptyClipboardLater
 }
 
 struct YankCommand: Sendable, Identifiable {
-    enum Start: Sendable {
-        case leading
-        case commands
-    }
-
     enum Kind: Sendable {
         case yank
         case builtIn
@@ -63,7 +71,6 @@ struct YankCommand: Sendable, Identifiable {
     }
 
     enum Shortcut: Sendable {
-        case clipboard
         case fixed(String)
     }
 
@@ -71,7 +78,8 @@ struct YankCommand: Sendable, Identifiable {
         let provider: String
         let name: String
         let kind: Kind
-        let start: Start?
+        /// What the row is called in the launcher when that differs from the command's title, which the menus and plans keep.
+        let title: String?
         let subtitle: String?
         let action: LauncherCommand.Action
         let colourFormats: Bool
@@ -81,7 +89,7 @@ struct YankCommand: Sendable, Identifiable {
             provider: String,
             name: String,
             kind: Kind = .builtIn,
-            start: Start? = .commands,
+            title: String? = nil,
             subtitle: String? = nil,
             action: LauncherCommand.Action = .run,
             colourFormats: Bool = false,
@@ -90,7 +98,7 @@ struct YankCommand: Sendable, Identifiable {
             self.provider = provider
             self.name = name
             self.kind = kind
-            self.start = start
+            self.title = title
             self.subtitle = subtitle
             self.action = action
             self.colourFormats = colourFormats
@@ -138,7 +146,6 @@ struct YankCommand: Sendable, Identifiable {
             || builtin == .listEvents
             || builtin == .listReminders
             || builtin == .expandSnippet
-            || builtin == .listShelf
     }
 
     fileprivate init(
@@ -207,19 +214,17 @@ struct YankCommand: Sendable, Identifiable {
         )
     }
 
-    func launcherItem(clipboardShortcut: String = "", translationInput: String? = nil) -> LauncherItem {
+    func launcherItem(typedInput: String? = nil, subtitle: String? = nil, action: LauncherCommand.Action? = nil) -> LauncherItem {
         guard let launcher else { preconditionFailure("\(title) is not a launcher command.") }
-        let typed = builtin == .translate ? translationInput : nil
+        let typed = builtin == .translate || builtin == .askScreen ? typedInput : nil
         let label: String? = switch shortcut {
-        case .clipboard:
-            clipboardShortcut
         case let .fixed(text):
             text
         case nil:
             nil
         }
         let content: LauncherItem.Content = if launcher.kind == .builtIn, let builtin {
-            .builtIn(builtin, translationInput: typed)
+            .builtIn(builtin, typedInput: typed)
         } else {
             .command
         }
@@ -227,10 +232,10 @@ struct YankCommand: Sendable, Identifiable {
         return LauncherItem(
             command: LauncherCommand(
                 id: .init(provider: launcher.provider, name: launcher.name),
-                title: title,
-                subtitle: typed ?? launcher.subtitle,
+                title: launcher.title ?? title,
+                subtitle: typed ?? subtitle ?? launcher.subtitle,
                 keywords: keywords,
-                defaultAction: launcher.action,
+                defaultAction: action ?? launcher.action,
                 otherActions: otherActions
             ),
             icon: .symbol(symbol),
@@ -291,8 +296,6 @@ enum YankCommandCatalog {
         .expandSnippet,
         .startTimer,
         .listTimers,
-        .addToShelf,
-        .listShelf,
         .awakeOneHour,
         .awakeThreeHours,
         .awakeIndefinitely,
@@ -312,21 +315,6 @@ enum YankCommandCatalog {
 
     static let builtin: [YankCommand] = [
         .init(
-            .clipboardHistory,
-            "Clipboard history",
-            "clipboard",
-            tool: .launcher,
-            shortcut: .clipboard,
-            launcher: YankCommand.Row(
-                provider: yankProvider,
-                name: "clipboardHistory",
-                kind: .yank,
-                start: .leading,
-                action: .open
-            ),
-            menu: YankCommand.Menu()
-        ),
-        .init(
             .settings,
             "Settings",
             "gearshape",
@@ -336,7 +324,6 @@ enum YankCommandCatalog {
                 provider: yankProvider,
                 name: "settings",
                 kind: .yank,
-                start: .leading,
                 action: .open
             ),
             menu: YankCommand.Menu(title: "Settings…", key: ",")
@@ -363,7 +350,7 @@ enum YankCommandCatalog {
             .pickColour,
             "Pick colour",
             "eyedropper",
-            keywords: ["color", "colour", "eyedropper", "hex", "picker"],
+            keywords: ["color", "colour", "eyedropper", "hex", "picker", "screen"],
             tool: .colourPicker,
             launcher: YankCommand.Row(
                 provider: YankTool.ID.colourPicker.rawValue,
@@ -383,15 +370,6 @@ enum YankCommandCatalog {
             detail: "Translate text on this Mac into the language chosen in Yank Settings.",
             inputs: [.text: .init(.string)],
             output: .text
-        ),
-        .init(
-            .openShelf,
-            "Open shelf",
-            "tray",
-            keywords: ["shelf", "file shelf", "drop", "staged files"],
-            tool: .shelf,
-            launcher: YankCommand.Row(provider: YankTool.ID.shelf.rawValue, name: "openShelf"),
-            menu: YankCommand.Menu(title: "Shelf")
         ),
         .init(
             .fixWriting,
@@ -438,7 +416,7 @@ enum YankCommandCatalog {
             .packContext,
             "Pack context",
             "square.stack.3d.up",
-            keywords: ["context", "pack", "markdown", "selection", "files"],
+            keywords: ["context", "pack", "markdown", "selection", "window"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: "context", name: "packContext")
         ),
@@ -448,23 +426,15 @@ enum YankCommandCatalog {
             "camera.viewfinder",
             keywords: ["screen", "window", "ask", "capture", "image"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: "screenAsk", name: "askScreen")
-        ),
-        .init(
-            .newPrompt,
-            "New prompt",
-            "quote.bubble",
-            keywords: ["prompt", "template", "variable", "saved prompt"],
-            tool: .launcher,
-            launcher: YankCommand.Row(provider: "prompts", name: "newPrompt")
+            launcher: YankCommand.Row(provider: "screenAsk", name: "askScreen", subtitle: "Type a question after it")
         ),
         .init(
             .awakeOneHour,
             "Keep awake for 1 hour",
             "cup.and.saucer",
-            keywords: awakeKeywords,
+            keywords: awakeKeywords + ["keep awake for 1 hour"],
             tool: .keepAwake,
-            launcher: YankCommand.Row(provider: YankTool.ID.keepAwake.rawValue, name: "awakeOneHour"),
+            launcher: YankCommand.Row(provider: YankTool.ID.keepAwake.rawValue, name: "awakeOneHour", title: "For 1 hour"),
             awake: .oneHour,
             detail: "Keep the display awake for one hour.",
             effect: .changes
@@ -473,12 +443,12 @@ enum YankCommandCatalog {
             .awakeThreeHours,
             "Keep awake for 3 hours",
             "cup.and.saucer",
-            keywords: awakeKeywords,
+            keywords: awakeKeywords + ["keep awake for 3 hours"],
             tool: .keepAwake,
             launcher: YankCommand.Row(
                 provider: YankTool.ID.keepAwake.rawValue,
                 name: "awakeThreeHours",
-                start: nil
+                title: "For 3 hours"
             ),
             awake: .threeHours,
             detail: "Keep the display awake for three hours.",
@@ -488,12 +458,12 @@ enum YankCommandCatalog {
             .awakeIndefinitely,
             "Keep awake until turned off",
             "cup.and.saucer",
-            keywords: awakeKeywords,
+            keywords: awakeKeywords + ["keep awake until turned off"],
             tool: .keepAwake,
             launcher: YankCommand.Row(
                 provider: YankTool.ID.keepAwake.rawValue,
                 name: "awakeIndefinitely",
-                start: nil
+                title: "Until turned off"
             ),
             awake: .indefinite,
             detail: "Keep the display awake until Allow Sleep runs.",
@@ -520,7 +490,7 @@ enum YankCommandCatalog {
             "eraser",
             keywords: ["forget", "memory", "history", "app", "privacy", "erase"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryApp", start: nil)
+            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryApp")
         ),
         .init(
             .forgetMemoryToday,
@@ -528,7 +498,7 @@ enum YankCommandCatalog {
             "eraser",
             keywords: ["forget", "memory", "history", "today", "time", "range", "privacy", "erase"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryToday", start: nil)
+            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryToday")
         ),
         .init(
             .forgetMemoryLastWeek,
@@ -536,7 +506,7 @@ enum YankCommandCatalog {
             "eraser",
             keywords: ["forget", "memory", "history", "week", "7 days", "seven days", "time", "range", "privacy", "erase"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryLastWeek", start: nil)
+            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryLastWeek")
         ),
         .init(
             .forgetMemoryRange,
@@ -544,7 +514,7 @@ enum YankCommandCatalog {
             "eraser",
             keywords: ["forget", "memory", "history", "time", "range", "dates", "custom", "privacy", "erase"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryRange", start: nil)
+            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryRange")
         ),
         .init(
             .makeTool,
@@ -660,7 +630,7 @@ enum YankCommandCatalog {
             "Snap window",
             "macwindow",
             tool: .windows,
-            detail: "Snap the front app’s focused window. Place is leftHalf, rightHalf, topHalf, bottomHalf, topLeft, topRight, bottomLeft, bottomRight, maximize, center, nextDisplay, or a title such as Left Half.",
+            detail: "Snap the front app’s focused window. Place is leftHalf, rightHalf, topHalf, bottomHalf, topLeft, topRight, bottomLeft, bottomRight, leftThird, centerThird, rightThird, leftTwoThirds, rightTwoThirds, maximize, center, nextDisplay, or a title such as Left half.",
             inputs: [.placement: .init(.string)],
             effect: .changes
         ),
@@ -731,24 +701,6 @@ enum YankCommandCatalog {
             output: .text
         ),
         .init(
-            .addToShelf,
-            "Add to shelf",
-            "tray",
-            tool: .shelf,
-            detail: "Add files from the home folder to the shelf.",
-            inputs: [.files: .init(.files)],
-            output: .files,
-            effect: .changes
-        ),
-        .init(
-            .listShelf,
-            "List shelf",
-            "tray",
-            tool: .shelf,
-            detail: "List the files on the shelf.",
-            output: .files
-        ),
-        .init(
             .openFile,
             "Open File",
             "doc",
@@ -763,6 +715,152 @@ enum YankCommandCatalog {
             detail: "Open an http or https link in the default browser.",
             inputs: [.url: .init(.string)],
             effect: .sends
+        ),
+        .init(
+            .save,
+            "Save",
+            "bookmark",
+            keywords: ["save", "keep", "remember", "bookmark", "clip"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "save", kind: .yank)
+        ),
+        .init(
+            .note,
+            "New note",
+            "note.text",
+            keywords: ["note", "write", "jot", "memo", "scratchpad"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "note", kind: .yank)
+        ),
+        .init(
+            .voiceMemo,
+            "Record voice memo",
+            "mic",
+            keywords: ["voice", "memo", "record"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: YankCommandID.voiceMemo.rawValue, kind: .yank)
+        ),
+        .init(
+            .dictate,
+            "Dictate",
+            "mic",
+            keywords: ["dictate", "speak", "voice", "speech", "talk", "transcribe"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "dictate", kind: .yank)
+        ),
+        .init(
+            .pasteLastDictation,
+            "Paste last dictation",
+            "text.insert",
+            keywords: ["dictation", "paste", "again", "last", "voice"],
+            tool: .launcher,
+            shortcut: .fixed("⌃⌥V"),
+            launcher: YankCommand.Row(provider: yankProvider, name: "pasteLastDictation", kind: .yank)
+        ),
+        .init(
+            .readAloud,
+            "Read aloud",
+            "speaker.wave.2",
+            keywords: ["read", "aloud", "speak", "listen", "voice"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "readAloud", kind: .yank)
+        ),
+        .init(
+            .captureArea,
+            "Capture area",
+            "viewfinder",
+            keywords: ["screenshot", "capture", "area", "region", "snip", "screen"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "captureArea", kind: .yank)
+        ),
+        .init(
+            .readQR,
+            "Read QR code",
+            "qrcode.viewfinder",
+            keywords: ["qr", "code", "scan", "barcode", "screen"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "readQR", kind: .yank)
+        ),
+        .init(
+            .restoreWindow,
+            "Restore window",
+            "arrow.uturn.backward",
+            keywords: ["restore", "window", "previous", "undo", "size", "layout"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "restoreWindow", kind: .yank)
+        ),
+        .init(
+            .keepAwakeForAgents,
+            "Keep awake for agents",
+            "cup.and.saucer.fill",
+            keywords: ["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid", "keep awake for agents"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeForAgents", kind: .yank, title: "While Claude Code runs")
+        ),
+        .init(
+            .keepAwakeUntilCommandEnds,
+            "Keep awake until a command ends…",
+            "terminal",
+            keywords: ["awake", "command", "process", "build", "sleep", "caffeinate", "until", "ends", "keep awake until a command ends"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeUntilCommandEnds", kind: .yank, title: "Until a command ends…")
+        ),
+        .init(
+            .handOffToAgent,
+            "Hand off to agent",
+            "arrow.up.forward.app",
+            keywords: ["agent", "claude", "codex", "hand off", "send", "terminal"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "handOffToAgent", kind: .yank)
+        ),
+        .init(
+            .pasteSeveral,
+            "Paste several",
+            "doc.on.clipboard",
+            keywords: ["paste", "several", "multiple", "stack", "sequence", "clips"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "pasteSeveral", kind: .yank)
+        ),
+        .init(
+            .cleanLink,
+            "Clean link on clipboard",
+            "link",
+            keywords: ["link", "clean", "tracking", "utm", "url"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "cleanLink", kind: .yank)
+        ),
+        .init(
+            .meeting,
+            "Meeting notes",
+            "person.wave.2",
+            keywords: ["meeting", "transcribe", "notes", "record", "call", "summary"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "meeting", kind: .yank)
+        ),
+        .init(
+            .pastePlainText,
+            "Paste as plain text",
+            "text.alignleft",
+            keywords: ["paste", "plain", "text", "format", "unformatted", "clean"],
+            tool: .launcher,
+            shortcut: .fixed("⌥⇧⌘V"),
+            launcher: YankCommand.Row(provider: yankProvider, name: "pastePlainText", kind: .yank)
+        ),
+        .init(
+            .emptyClipboardLater,
+            "Empty the clipboard in 1 minute",
+            "clock",
+            keywords: ["clear", "clipboard", "empty", "wipe", "erase", "timer", "password"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "emptyClipboardLater", kind: .yank)
+        ),
+        .init(
+            .digest,
+            "Show daily digest",
+            "sun.max",
+            keywords: ["digest", "today", "morning", "summary", "overnight"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "digest", kind: .yank)
         ),
     ]
 
@@ -797,10 +895,18 @@ enum YankCommandCatalog {
         builtin.contains { $0.launcher?.kind == .builtIn && $0.tool == tool }
     }
 
-    static func yankItems(clipboardShortcut: String) -> [LauncherItem] {
+    /// The Yank commands as launcher rows. The agents row says how many agent sessions are running, and offers to
+    /// stop when it is already keeping the Mac awake.
+    static func yankItems(agentSessions: Int = 0, keepingAgentsAwake: Bool = false) -> [LauncherItem] {
         builtin
             .filter { $0.launcher?.kind == .yank }
-            .map { $0.launcherItem(clipboardShortcut: clipboardShortcut) }
+            .map { command in
+                guard command.builtin == .keepAwakeForAgents else { return command.launcherItem() }
+                return command.launcherItem(
+                    subtitle: agentSessions > 0 ? "\(agentSessions) \(agentSessions == 1 ? "session" : "sessions")" : nil,
+                    action: LauncherCommand.Action(id: LauncherCommand.Action.run.id, title: keepingAgentsAwake ? "Stop" : "Start")
+                )
+            }
     }
 
     @MainActor
@@ -820,40 +926,18 @@ enum YankCommandCatalog {
             }
         }
     }
-
-    @MainActor
-    static func startItems(
-        clipboardShortcut: String,
-        launcherEnabled: Bool,
-        toolEnabled: @MainActor (YankTool.ID) -> Bool,
-        keepingAwake: Bool,
-        userTools: [YankToolManifest],
-        toolShortcuts: [String: String] = [:],
-        lastUsed: @MainActor (LauncherCommand.ID) -> Date?
-    ) -> [LauncherItem] {
-        var rows = builtin.compactMap { command -> LauncherItem? in
-            guard command.launcher?.start == .commands else { return nil }
-            if command.launcher?.kind == .builtIn,
-               !(launcherEnabled
-                 && command.tool.map(toolEnabled) == true
-                 && (command.launcher?.onlyWhileAwake != true || keepingAwake)) {
-                return nil
-            }
-            return command.launcherItem()
-        }
-        rows += userTools.map { YankCommand.user($0, shortcutLabel: toolShortcuts[$0.id]).launcherItem() }
-        rows.sort { lhs, rhs in
-            let left = lastUsed(lhs.id) ?? .distantPast
-            let right = lastUsed(rhs.id) ?? .distantPast
-            if left != right { return left > right }
-            return lhs.command.title.localizedStandardCompare(rhs.command.title) == .orderedAscending
-        }
-        let yank = launcherEnabled ? yankItems(clipboardShortcut: clipboardShortcut) : []
-        return yank + rows
-    }
 }
 
 extension YankCommandID {
+    /// The commands the launcher files under "Keep awake".
+    var isKeepAwake: Bool {
+        switch self {
+        case .awakeOneHour, .awakeThreeHours, .awakeIndefinitely, .allowSleep, .keepAwakeForAgents,
+             .keepAwakeUntilCommandEnds: true
+        default: false
+        }
+    }
+
     var command: YankCommand { YankCommandCatalog.command(self) }
     var wireID: String { command.planID ?? rawValue }
     var needsAgentApproval: Bool { command.needsAgentApproval }

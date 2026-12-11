@@ -8,8 +8,6 @@ import Observation
 @MainActor
 @Observable
 final class ClipboardStore {
-    weak var pasteSequenceCoordinator: PasteSequenceCoordinator?
-
     enum PersistenceError: LocalizedError {
         case writesDisabled
 
@@ -423,6 +421,7 @@ final class ClipboardStore {
     private func stampOrigin(on item: ClipboardItem) -> ClipboardItem {
         var stamped = item
         if stamped.deviceOrigin.isEmpty { stamped.deviceOrigin = DeviceIdentity.current }
+        if stamped.deviceName == nil { stamped.deviceName = ThisMac.name }
         return stamped
     }
 
@@ -482,7 +481,8 @@ final class ClipboardStore {
             modifiedAt: item.modifiedAt,
             deletedAt: item.deletedAt,
             deviceOrigin: item.deviceOrigin,
-            annotationClocks: item.annotationClocks
+            annotationClocks: item.annotationClocks,
+            deviceName: item.deviceName
         )
     }
 

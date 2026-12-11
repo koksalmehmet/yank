@@ -1,0 +1,142 @@
+/* SPDX-FileCopyrightText: 2026 koksalmehmet */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+@font-face {
+  font-family: "DM Sans";
+  src: url("fonts/dmsans/DMSans-Variable.ttf") format("truetype");
+  font-weight: 100 1000;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("fonts/bricolage/BricolageGrotesque-Variable.ttf") format("truetype");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --font: "DM Sans", system-ui, sans-serif;
+  --font-heading: "Bricolage Grotesque", system-ui, sans-serif;
+  --ink: #14110F;
+  --sand: #F2EEE6;
+  --canvas: var(--sand);
+  --card: #FFFFFF;
+  --text: var(--ink);
+  --text-2: #625B52;
+  --control-border: #847F75;
+  --app-highlight: #FF9B42;
+  --late-text: #A42B18;
+  --r-field: 14px;
+  --r-pill: 999px;
+  --t-13: 13px;
+  --t-16: 16px;
+  --t-28: 28px;
+  --w-strong: 700;
+  --w-display: 800;
+  --control: 44px;
+  background: var(--canvas);
+  color: var(--text);
+  font: 400 var(--t-16)/1.4 var(--font);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #1B1815;
+    --card: #26221E;
+    --text: var(--sand);
+    --text-2: #A89F93;
+    --control-border: #6E675E;
+    --late-text: #FFE1D8;
+  }
+}
+
+body {
+  margin: 0;
+  padding: 32px 16px;
+  -webkit-font-smoothing: antialiased;
+}
+
+main {
+  max-width: 480px;
+  margin: 0 auto;
+}
+
+h1 {
+  margin: 0 0 24px;
+  font: var(--w-display) var(--t-28)/1.05 var(--font-heading);
+  letter-spacing: -0.02em;
+}
+
+label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--t-13);
+  font-weight: var(--w-strong);
+}
+
+input {
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--control);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-field);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--control-border);
+  color: var(--text);
+  font: inherit;
+}
+
+.help {
+  margin: 6px 0 16px;
+  color: var(--text-2);
+  font-size: var(--t-13);
+}
+
+#status {
+  margin: 0 0 8px;
+}
+
+#error {
+  margin: 0 0 8px;
+  color: var(--late-text);
+}
+
+#status:empty,
+#error:empty {
+  display: none;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+button {
+  height: var(--control);
+  padding: 0 20px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--control-border);
+  color: var(--text);
+  font: inherit;
+  font-weight: var(--w-strong);
+  cursor: pointer;
+}
+
+button[type="submit"] {
+  background: var(--text);
+  color: var(--canvas);
+  box-shadow: none;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--app-highlight);
+  outline-offset: 2px;
+}

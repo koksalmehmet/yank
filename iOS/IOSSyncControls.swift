@@ -3,17 +3,18 @@
 
 import Accessibility
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum IOSSyncColors {
-    static let ink = Color.yankDynamic(light: YankInk.surface.dark, dark: YankInk.surface.light)
-    static let selected = Color.yankDynamic(light: 0xFFFFFF, dark: YankInk.raised.dark)
-    static let secondary = Color.yankDynamic(light: 0x67625A, dark: 0xC4BCB2)
-    static let disabled = Color.yankDynamic(light: 0x6F695F, dark: 0xC4BCB2)
+    static let ink = Color.yankText
+    static let secondary = Color.yankTextTertiary
+    static let disabled = secondary
     private static let defaultEdgeOpacity = 0.22
     private static let increasedContrastEdgeOpacity = 0.60
 
     static func edge(_ contrast: ColorSchemeContrast, opacity: Double = defaultEdgeOpacity) -> Color {
-        ink.opacity(contrast == .increased ? increasedContrastEdgeOpacity : opacity)
+        if contrast == .increased { return ink.opacity(increasedContrastEdgeOpacity) }
+        return Color.yankControlBorder.opacity(opacity)
     }
 
     static func line(_ contrast: ColorSchemeContrast) -> CGFloat {
@@ -21,9 +22,22 @@ enum IOSSyncColors {
     }
 }
 
+/// Puts a secret on the pasteboard for this device only, out of pasteboard history, and lets it expire.
+@MainActor
+enum IOSConcealedPasteboard {
+    private static let lifetime: TimeInterval = 120
+
+    static func copy(_ text: String) {
+        UIPasteboard.general.setItems([[
+            UTType.plainText.identifier: text,
+            ConcealedPasteboardType.concealed: "",
+            ConcealedPasteboardType.transient: ""
+        ]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(lifetime)])
+    }
+}
+
 struct IOSSyncSegments<Value: Hashable>: View {
     private var minimumLabelScale: CGFloat { 0.8 }
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var enabled
 
     let title: String
@@ -42,15 +56,13 @@ struct IOSSyncSegments<Value: Hashable>: View {
                         .font(.yank(.footnote))
                         .lineLimit(1)
                         .minimumScaleFactor(minimumLabelScale)
-                        .foregroundStyle(enabled ? IOSSyncColors.ink : IOSSyncColors.disabled)
+                        .foregroundStyle(enabled ? (selection == option ? Color.yankInk : IOSSyncColors.ink) : IOSSyncColors.disabled)
                         .frame(minWidth: 0, maxWidth: .infinity)
                         .frame(minHeight: ControlTarget.touch - 2 * Space.xxs)
                         .background {
                             if selection == option {
                                 Capsule()
-                                    .fill(IOSSyncColors.selected)
-                                    .strokeBorder(contrast == .increased ? IOSSyncColors.ink : IOSSyncColors.edge(contrast),
-                                                  lineWidth: IOSSyncColors.line(contrast))
+                                    .fill(Color.yankHighlight)
                             }
                         }
                         .contentShape(Rectangle())
@@ -76,13 +88,12 @@ struct IOSSyncButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var scheme
 
     var kind: Kind = .neutral
-    var theme: AppTheme = .amber
 
     private var foreground: Color {
         guard enabled else { return IOSSyncColors.disabled }
         switch kind {
         case .neutral: return IOSSyncColors.ink
-        case .primary: return theme.onAccent
+        case .primary: return .yankSurface
         case .destructive: return scheme == .dark ? AppTheme.amber.onAccent : .white
         }
     }
@@ -91,7 +102,7 @@ struct IOSSyncButtonStyle: ButtonStyle {
         guard enabled else { return .yankSubtleFill }
         switch kind {
         case .neutral: return .yankRaised
-        case .primary: return theme.color
+        case .primary: return .yankText
         case .destructive: return .yankDanger
         }
     }
@@ -105,7 +116,9 @@ struct IOSSyncButtonStyle: ButtonStyle {
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: ControlTarget.touch)
             .background(background, in: Capsule())
             .overlay {
-                Capsule().strokeBorder(IOSSyncColors.edge(contrast), lineWidth: IOSSyncColors.line(contrast))
+                if kind == .neutral {
+                    Capsule().strokeBorder(Color.yankControlBorder, lineWidth: contrast == .increased ? Stroke.focusRing : 1)
+                }
             }
             .opacity(configuration.isPressed ? Self.pressedOpacity : 1)
             .contentShape(Capsule())
@@ -113,9 +126,8 @@ struct IOSSyncButtonStyle: ButtonStyle {
 }
 
 struct IOSSyncField<Field: Hashable>: View {
-    private var fieldEdgeOpacity: Double { 0.58 }
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .body) private var codeSize = 15.0
+    @ScaledMetric(relativeTo: .body) private var codeSize = TypeScale.body
 
     let title: String
     @Binding var text: String
@@ -185,12 +197,12 @@ struct IOSSyncField<Field: Hashable>: View {
                 }
             }
             .frame(minHeight: ControlTarget.touch)
-            .background(Color.yankRaised, in: RoundedRectangle(cornerRadius: Radius.md))
+            .background(Color.yankRaised, in: RoundedRectangle(cornerRadius: Radius.field))
             .overlay {
-                RoundedRectangle(cornerRadius: Radius.md)
-                    .strokeBorder(issue != nil ? Color.yankDanger : focus.wrappedValue == field ? AppTheme.amber.foreground
-                                  : IOSSyncColors.edge(contrast, opacity: fieldEdgeOpacity),
-                                  lineWidth: focus.wrappedValue == field ? Stroke.focusRing : 1)
+                RoundedRectangle(cornerRadius: Radius.field)
+                    .strokeBorder(issue != nil ? Color.yankDanger : focus.wrappedValue == field ? Color.yankHighlight
+                                  : Color.yankControlBorder,
+                                  lineWidth: focus.wrappedValue == field || contrast == .increased ? Stroke.focusRing : 1)
                     .allowsHitTesting(false)
             }
             if scanUnavailable {

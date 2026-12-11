@@ -2,6 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Yank uses the local network to find your paired computers when you choose where to type.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_yank._tcp</string>
+	</array>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Fonts/bricolage/BricolageGrotesque-Variable.ttf</string>
+		<string>Fonts/dmsans/DMSans-Variable.ttf</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Yank Keyboard</string>
 	<key>CFBundleDevelopmentRegion</key>
@@ -29,7 +40,7 @@
 			<key>PrimaryLanguage</key>
 			<string>mul</string>
 			<key>RequestsOpenAccess</key>
-			<false/>
+			<true/>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.keyboard-service</string>

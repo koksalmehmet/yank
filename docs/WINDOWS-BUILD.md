@@ -49,6 +49,10 @@ windows\Yank.Windows\bin\Release\net10.0-windows10.0.22621.0\win-x64\publish
 
 Run `Yank.exe` from that folder. Keep the folder intact: the executable loads the Windows App SDK binaries beside it. If Start with Windows is on, leave the executable at the same path.
 
+## Speech engine
+
+Dictation and meetings use transcribe.cpp, pinned at the commit in `docs/transcribe-cpp/README.md`. Build it for Windows x64 as a shared library, then copy `transcribe.dll` and every backend module it needs (the `ggml-*.dll` files) into `windows\Yank.Windows\Native`. The build copies them next to `Yank.exe`. Without them Yank runs, and Settings, Voice says the speech engine was not found. Models are downloaded from the list in `docs/speech-models.json`, which the build embeds.
+
 ## First checks on Windows
 
 - Open the launcher with Alt+Space. It starts as one line, unfolds when you type or press Down, and Escape selects the query, then clears it, then folds, then closes.

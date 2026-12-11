@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +21,8 @@ import (
 
 const (
 	maintenanceInterval = time.Minute
-	corsAllowMethods    = "GET, POST, PUT, DELETE, OPTIONS"
-	corsAllowHeaders    = "Authorization, Content-Type, DPoP, If-Match, If-None-Match, Range, Yank-Epoch, Yank-OIDC, Yank-Salt"
+	corsAllowMethods    = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+	corsAllowHeaders    = "Authorization, Content-Type, DPoP, If-Match, If-None-Match, Range, Yank-Epoch, Yank-OIDC, Yank-Salt, Yank-Upload-Offset"
 	corsExposeHeaders   = "DPoP-Nonce, Retry-After, WWW-Authenticate"
 	corsMaxAge          = "600"
 )
@@ -31,10 +32,16 @@ var (
 	missingHash    = sha256.Sum256(nil)
 )
 
+// serverFeatures names the draft 14 additions a client may rely on after reading /v1/info.
+var serverFeatures = []string{"pairing-2", "devices", "enrol-invites", "key-rotation", "notice-push"}
+
 type Server struct {
 	cfg                Config
 	store              *diskStore
 	enrolHash          [32]byte
+	enrolInvites       *inviteStore
+	recoveries         *recoveryIndex
+	webClient          string
 	logger             *log.Logger
 	now                func() time.Time
 	mailbox            *mailbox
@@ -68,11 +75,22 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 		webOrigins = append(webOrigins, policy)
 		webOriginSet[policy.origin] = policy
 	}
-	store, err := openStore(cfg.DataDir)
+	if logger == nil {
+		logger = log.New(io.Discard, "", 0)
+	}
+	store, err := openStore(cfg.DataDir, logger)
 	if err != nil {
 		return nil, errors.Join(errDisk, err)
 	}
 	relay, err := newRelay(cfg, store.root)
+	if err != nil {
+		return nil, errors.Join(errDisk, err)
+	}
+	enrolInvites, err := openInviteStore(store.root)
+	if err != nil {
+		return nil, errors.Join(errDisk, err)
+	}
+	recoveries, err := openRecoveryIndex(store.root)
 	if err != nil {
 		return nil, errors.Join(errDisk, err)
 	}
@@ -90,13 +108,14 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if logger == nil {
-		logger = log.New(io.Discard, "", 0)
+	webClient, err := cfg.webClientOrigin()
+	if err != nil {
+		return nil, err
 	}
 	enrolHash := sha256.Sum256([]byte(cfg.EnrolToken))
 	cfg.EnrolToken = ""
 	return &Server{
-		cfg: cfg, store: store, enrolHash: enrolHash,
+		cfg: cfg, store: store, enrolHash: enrolHash, enrolInvites: enrolInvites, recoveries: recoveries, webClient: webClient,
 		logger: logger, now: nowFn, mailbox: newMailbox(cfg), limits: newLimiters(cfg),
 		relay: relay, uploads: make(chan struct{}, maxConcurrentUploads),
 		webOrigins: webOrigins, webOriginSet: webOriginSet,
@@ -128,11 +147,12 @@ func (s *Server) RunMaintenance(ctx context.Context) {
 
 func (s *Server) sweep() {
 	now := s.now()
-	notifyIDs, err := s.store.purge(now)
-	if err != nil {
+	if err := s.store.purge(now); err != nil {
 		s.logger.Print("account or library cleanup failed")
 	}
-	s.notifyLibraryMembers(notifyIDs)
+	if err := s.enrolInvites.sweep(now); err != nil {
+		s.logger.Print("invite cleanup failed")
+	}
 	s.mailbox.sweep(now)
 	s.limits.sweep(now)
 	s.registerCeremonies.sweep(now)
@@ -166,18 +186,30 @@ func matchRoute(r *http.Request) route {
 		return route{name: "oauth-token"}
 	case "POST /v1/accounts":
 		return route{name: "create-account"}
-	case "POST /v1/accounts/freeze":
-		return route{name: "freeze-account"}
-	case "POST /v1/accounts/moved":
-		return route{name: "move-account"}
 	case "GET /v1/grants":
 		return route{name: "list-grants"}
+	case "GET /v1/devices":
+		return route{name: "list-devices"}
+	case "POST /v1/devices/approve":
+		return route{name: "approve-device"}
+	case "POST /v1/devices/wrap-key":
+		return route{name: "set-wrap-key"}
+	case "GET /v1/devices/self/wrap":
+		return route{name: "get-self-wrap"}
+	case "DELETE /v1/devices/self/wrap":
+		return route{name: "ack-self-wrap"}
+	case "POST /v1/account/rotate":
+		return route{name: "rotate-account"}
+	case "POST /v1/recovery":
+		return route{name: "set-recovery"}
+	case "POST /v1/recovery/fetch":
+		return route{name: "recovery-fetch"}
+	case "POST /v1/recovery/replace":
+		return route{name: "replace-recovery"}
 	case "GET /v1/changes":
 		return route{name: "changes"}
 	case "GET /v1/records":
 		return route{name: "list-records"}
-	case "POST /v1/files/copy":
-		return route{name: "copy-files"}
 	case "POST /v1/pairing/request":
 		return route{name: "pairing-request"}
 	case "POST /v1/pairing/response":
@@ -268,6 +300,17 @@ func matchRoute(r *http.Request) route {
 		}
 	}
 	if id, found := strings.CutPrefix(r.URL.Path, "/v1/files/"); found {
+		if fileID, upload := strings.CutSuffix(id, "/upload"); upload && fileID != "" && !strings.Contains(fileID, "/") {
+			switch r.Method {
+			case http.MethodPost:
+				return route{name: "start-file-upload", key: recordKey{ID: fileID}}
+			case http.MethodPatch:
+				return route{name: "append-file-upload", key: recordKey{ID: fileID}}
+			case http.MethodDelete:
+				return route{name: "cancel-file-upload", key: recordKey{ID: fileID}}
+			}
+			return route{name: "unknown"}
+		}
 		switch r.Method {
 		case http.MethodGet:
 			return route{name: "get-file", key: recordKey{ID: id}}
@@ -358,7 +401,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		}
 		w.Header().Add("Vary", "Origin")
 		policy, allowed := s.allowedOrigin(r)
-		if route.name != "create-account" && !allowed {
+		// An inbox post carries its own bearer token, never a browser grant, and the browser extension
+		// sends its own chrome-extension:// or moz-extension:// origin, which differs per install.
+		inboxFromExtension := route.name == "post-inbox" && isExtensionOrigin(r)
+		if route.name != "create-account" && !inboxFromExtension && !allowed {
 			fail(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -379,7 +425,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		if s.oidc != nil {
 			oidcInfo = &oidcInfoResponse{Issuer: s.oidc.issuer, ClientID: s.oidc.clientID}
 		}
-		respond(w, http.StatusOK, infoResponse{[]int{1}, s.cfg.MaxRecordBytes, s.cfg.MaxFileBytes, s.cfg.MaxWaitSeconds, s.cfg.RelayURL != "", oidcInfo})
+		respond(w, http.StatusOK, infoResponse{
+			Versions: []int{1}, MaxRecordBytes: s.cfg.MaxRecordBytes, MaxFileBytes: s.cfg.MaxFileBytes,
+			MaxWaitSeconds: s.cfg.MaxWaitSeconds, Push: s.cfg.RelayURL != "", OIDC: oidcInfo,
+			Web: s.webClient, Features: serverFeatures, ResumableUpload: true,
+		})
 		return
 	case "oidc-challenge":
 		s.oidcChallenge(w, r)
@@ -398,6 +448,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		return
 	case "passkey-login-finish":
 		s.passkeyLoginFinish(w, r)
+		return
+	case "recovery-fetch":
+		if hasOrigin(r) && !s.allowOIDC(w, r, oidcNeedUnbound, "", [32]byte{}) {
+			return
+		}
+		s.recoveryFetch(w, r)
 		return
 	case "pairing-request", "pairing-response", "pairing-fetch":
 		if hasOrigin(r) && !s.allowOIDC(w, r, oidcNeedUnbound, "", [32]byte{}) {
@@ -421,9 +477,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 
 	class := accessSession
 	switch route.name {
-	case "freeze-account", "move-account", "copy-files", "push", "put-inbox-key":
+	case "push", "put-inbox-key":
 		class = accessAccount
-	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token",
+	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device",
+		"set-wrap-key", "ack-self-wrap", "rotate-account", "set-recovery", "replace-recovery",
 		"passkey-register-begin", "passkey-register-finish", "update-passkey-seed", "delete-passkey":
 		class = accessAccountBrowser
 	}
@@ -436,10 +493,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	}
 	a := caller.account
 	switch route.name {
-	case "freeze-account":
-		s.freezeAccount(w, r, a, caller.grant.thumb)
-	case "move-account":
-		s.moveAccount(w, r, a, caller.grant.thumb)
 	case "changes":
 		s.changes(w, r, caller)
 	case "list-records":
@@ -454,8 +507,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		s.putFile(w, r, a, route.key.ID)
 	case "delete-file":
 		s.deleteFile(w, r, a, route.key.ID)
-	case "copy-files":
-		s.copyFiles(w, r, a, caller.grant.thumb)
+	case "start-file-upload":
+		s.startFileUpload(w, r, a, route.key.ID)
+	case "append-file-upload":
+		s.appendFileUpload(w, r, a, route.key.ID)
+	case "cancel-file-upload":
+		s.cancelFileUpload(w, a, route.key.ID)
 	case "push":
 		s.push(w, r)
 	case "get-inbox-key":
@@ -482,12 +539,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		s.listGrants(w, r, a)
 	case "delete-grant":
 		s.deleteGrant(w, r, caller, route.key.ID)
+	case "list-devices":
+		s.listDevices(w, caller)
+	case "approve-device":
+		s.approveDevice(w, r, a)
+	case "set-wrap-key":
+		s.setWrapKey(w, r, caller)
+	case "get-self-wrap":
+		s.selfWrap(w, caller)
+	case "ack-self-wrap":
+		s.ackWrap(w, caller)
+	case "rotate-account":
+		s.rotate(w, r, caller)
+	case "set-recovery":
+		s.setRecovery(w, r, a)
+	case "replace-recovery":
+		s.replaceRecovery(w, r, a)
 	case "list-passkeys":
 		s.listPasskeys(w, r, a)
 	case "passkey-register-begin":
 		s.passkeyRegisterBegin(w, r, a)
 	case "passkey-register-finish":
-		s.passkeyRegisterFinish(w, r, a)
+		s.passkeyRegisterFinish(w, r, a, caller.grant.thumb)
 	case "update-passkey-seed":
 		s.updatePasskeySeed(w, r, a, route.key.ID)
 	case "delete-passkey":
@@ -525,6 +598,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	}
 }
 
+// extensionOriginPrefixes are the origin schemes Chrome and Firefox give a browser extension.
+var extensionOriginPrefixes = []string{"chrome-extension://", "moz-extension://"}
+
+func isExtensionOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	if len(origins) != 1 {
+		return false
+	}
+	return slices.ContainsFunc(extensionOriginPrefixes, func(prefix string) bool {
+		return strings.HasPrefix(origins[0], prefix)
+	})
+}
+
 func (s *Server) allowedOrigin(r *http.Request) (webOriginPolicy, bool) {
 	origins := r.Header.Values("Origin")
 	if len(origins) != 1 {
@@ -535,12 +621,15 @@ func (s *Server) allowedOrigin(r *http.Request) (webOriginPolicy, bool) {
 }
 
 type infoResponse struct {
-	Versions       []int             `json:"versions"`
-	MaxRecordBytes int64             `json:"maxRecordBytes"`
-	MaxFileBytes   int64             `json:"maxFileBytes"`
-	MaxWaitSeconds int               `json:"maxWaitSeconds"`
-	Push           bool              `json:"push"`
-	OIDC           *oidcInfoResponse `json:"oidc,omitempty"`
+	Versions        []int             `json:"versions"`
+	MaxRecordBytes  int64             `json:"maxRecordBytes"`
+	MaxFileBytes    int64             `json:"maxFileBytes"`
+	MaxWaitSeconds  int               `json:"maxWaitSeconds"`
+	Push            bool              `json:"push"`
+	OIDC            *oidcInfoResponse `json:"oidc,omitempty"`
+	Web             string            `json:"web,omitempty"`
+	Features        []string          `json:"features"`
+	ResumableUpload bool              `json:"resumableUpload"`
 }
 
 func respond[T interface{}](w http.ResponseWriter, status int, value T) {
@@ -560,32 +649,22 @@ type errorResponse struct {
 }
 
 func storeError(w http.ResponseWriter, err error) {
-	var moved movedError
 	switch {
 	case errors.Is(err, errQuota):
+		fail(w, http.StatusRequestEntityTooLarge, "quota-exceeded")
+	case errors.Is(err, errItemTooLarge):
 		fail(w, http.StatusRequestEntityTooLarge, "too-large")
 	case errors.Is(err, errExists):
 		fail(w, http.StatusConflict, "exists")
-	case errors.Is(err, errFrozen):
-		fail(w, http.StatusLocked, "frozen")
 	case errors.Is(err, errFull):
 		slowDown(w, time.Minute)
 	case errors.Is(err, errForbidden):
 		fail(w, http.StatusForbidden, "forbidden")
-	case errors.Is(err, errNotReady):
-		fail(w, http.StatusConflict, "not-ready")
 	case errors.Is(err, errGrantRevoked):
 		failAccessToken(w)
-	case errors.As(err, &moved):
-		respond(w, http.StatusGone, movedResponse{"moved", moved.successor})
 	default:
 		fail(w, http.StatusInternalServerError, "internal")
 	}
-}
-
-type movedResponse struct {
-	Error     string `json:"error"`
-	Successor string `json:"successor"`
 }
 
 func slowDown(w http.ResponseWriter, delay time.Duration) {

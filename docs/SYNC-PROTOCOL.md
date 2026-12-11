@@ -1,13 +1,17 @@
 # Yank sync protocol
 
-Status: **draft 13, implemented by the sync server, Swift clients and web client.**
+Status: **draft 14. The sync server and the Swift core implement drafts 13 and 14; clients move to draft 14 one by one.**
 The web client reads shared libraries. Android, Windows and Linux sync other data and
 have no shared library support. Drafts 1 and 2 use per-device keys. Draft 3
 introduces a shared account key, and drafts 4 to 8 specify pairing and account key changes.
 Draft 11 specifies per-device, DPoP-bound OAuth 2.1 tokens. Draft 12 specifies hybrid seals
 for the account seed and inbox items on devices with ML-KEM-768. Draft 13 pins a member’s
 inbox key at invite acceptance, authenticates rotated library keys with the owner’s inbox key,
-and excludes libraries and passkeys from account key changes. See [the open points](#15-open-points)
+and excludes libraries and passkeys from account key changes. Draft 14 adds pairing 2 (a link or QR code and
+six digits shown on both devices, nothing typed), single-use invite links, approval of device keys, removal of
+one device without a new account key, a device name on each clip, and the Saved and Keep clips for
+records. Its sections are in [Pairing 2](#pairing-2-nothing-typed), [Removing one device](#removing-one-device)
+and [Invite links](#invite-links). See [the open points](#15-open-points)
 for the verification work and protocol limitations that remain.
 
 This document describes how Yank syncs through a server that a person runs themselves. People who
@@ -83,20 +87,22 @@ authenticates a rotation.
 | The sync server tries to alter web client code, broaden passkey RP scope, or redirect SSO to capture the seed or PRF output | **Stopped on a dedicated client host.** The sync server is API-only and never serves the web client or HTML share pages. The web client runs on its own dedicated origin with build provenance attestation, `SHA256SUMS`, Subresource Integrity, HTTP anti-framing headers and strict CSP; it derives its WebAuthn RP ID solely from its own hostname, rejects API hosts covered by that RP ID, refuses API/token redirects, asks before switching servers from links, pins each server's OIDC provider on first confirmation, keeps the unwrapped seed only in tab memory and deletes legacy `yank-web-vault` storage on startup. **Still trusted:** the CI workflow and static host that build and publish the web client, the browser running it, and the sync server and OIDC provider the person explicitly confirms. |
 | A grant or a passkey is revoked | **Partly stopped.** Revoking a grant ends its refresh token and the access tokens issued from it. It does not shut out a device that still knows the seed: that device signs in again with the authority grant. Only changing the account key (section 5) shuts a device out. Revoking a passkey deletes its wrapped seed, ends every grant bound to that passkey, and asks open tabs to wipe the seed. A browser that has already unwrapped the seed can still sign in with the authority grant after that revocation, as any seed holder can, until the account key changes. Revocation cannot take back a seed already unwrapped. An active browser clears its unwrapped seed before any new sign-in attempt after a rejection. Removing server rows cannot retract a seed already extracted by a compromised browser, nor historical ciphertext or backups already copied by a previous key holder. Historical copies already taken remain outside revocation's reach. |
 | The server gives a device a key of its own choosing, or adds a device | **Stopped.** Keys travel only inside a pairing exchange the server cannot read or alter (section 5). |
+| Someone who learned a pairing 2 code posts a request with a copied name, or races the real device | **Stopped.** The guest shows digits only after an ack that proves the host key the code names, and only for its own request. The host acts on the request the person picks and sends the seed only after the person confirms matching digits. An attacker cannot compute the digits of a request it did not make for the guest. A wrong pick ends with digits on one screen and none on the other, and the person cancels. |
+| A removed device, alone and without the server, signs in again or gets the new key | **Stopped.** Removing a device rotates the key chain: the authority key changes and the server refuses the old one, so the removed device cannot sign in. It is not in the device list, so no wrap is made for it and it never gets the new key. The recovery key is replaced at the same moment, so a copy the removed device kept stops working. It can still read what it copied before its removal and the inbox items and push payloads sent after it, because the push, inbox and X-Wing keys do not rotate (section 5, removing one device). |
+| A removed device that also controls the server forges a rotation to a device that has not synced yet | **Accepted.** A rotation wrap is an HPKE sender-authenticated seal from the rotating device's wrap key, and the receiver accepts it only when the sender's entry carries a valid device mac under the receiver's own newest data key, the chain it opens starts with the chain the receiver holds, and the receiver's own entry carries the mac that the new data key makes. All three checks need a data key. A removed device holds the data keys of the epochs it knew, so while a device has not synced since that removal, the removed device and the server together can forge a wrap to it, with a chain of their own. A device that has synced after the removal holds a newer data key that the removed device lacks, so it cannot be forged to. The longer a device stays offline, the more removed devices this covers. |
+| The server hands a recovering device a chain of its own choosing | **Accepted.** A device that recovers with the recovery key opens a blob sealed to that key, and the sender key in the blob is fresh and authenticates nothing, so the server alone can serve a chain it made. The recovering device holds no earlier key to check it against, so it cannot tell. Pairing with a device that still holds the account does not have this limit. |
+| The server adds a device, swaps a device's wrap key, or swaps the recovery seal key | **Stopped.** A wrap-key registration is authenticated by the device mac: an HMAC-SHA-256 under the account's data key over the account id, the device's thumbprint, wrap key, name and kind. The recovery seal key is authenticated the same way by the recovery mac. The server does not hold a data key, so it cannot make either. A rotating device sends a wrap only to a device whose mac it has checked, and seals the new chain only to a recovery seal key whose mac it has checked. |
 | The server changes a record, or moves it to another id, collection or account | **Stopped.** These are authenticated with the record. |
 | The server replaces part of a file | **Stopped.** The record holds a hash of the whole file, checked before the file is shown. |
 | The server replays an older copy of a record | **Harmless** to a device that holds the newer state: merging is per field by change time, and an old copy changes nothing. Deleted items stay deleted because the deletion is kept for good. |
 | The server shows an old state to a newly paired device, withholds new records, or skips some | **Accepted.** A device cannot know about what it was never shown. |
-| A removed device reads or changes anything after its removal | **Stopped** once the account key has been changed (section 5): the removed device has no key for the new account. |
-| A device that was not yet paired again keeps using the old account | **Accepted.** An honest server tells it the account moved, and from then on it writes nothing under the old key. A hostile server can hide the move; until that device is paired again, what it writes can be read by the removed device. |
+| A removed device reads or changes anything after its removal | **Stopped** for the account's records once the account key has been changed (section 5): the removed device has no key for the new account and no grant to fetch with. Three things stay as they were: an inbox send key it made keeps posting until the person deletes it in Devices, a share link it holds keeps working until it expires or is revoked, and it still holds the key of any shared library, which it can use only together with the server, since its grant is gone. |
 | A removed device reads data that existed before its removal | **Accepted.** It held the old key, and with it the key of every file that existed then, whether or not it had downloaded the file. Captured copies and backups of the old account stay readable to it for good. |
-| A removed device wins the key-change race and keeps a library or a passkey on the successor | **Stopped.** The move removes the old account from every library, deletes its passkeys, and copies neither onto the successor (section 5). The successor joins a library only with a fresh invite. |
 | The server, or a current member together with the server, plants or swaps the first pin of a library member's inbox key | **Stopped.** The pin tag is a MAC under a fresh invite secret. Forging it needs that secret, which only the owner and the holder of that invite ever have (section 14). |
 | The server hands a member a library key of its own choosing | **Stopped.** The new key is sealed with HPKE in sender-authenticated mode from the owner's inbox key. The member adopts it only when that box, and an activation for the same rotation, open under the owner key it pinned from the invite (section 14). |
 | The server shows an owner device an older genuine roster, and that device re-admits a member another owner device removed | **Accepted.** Nothing here is a freshness source the server cannot roll back. Section 15 keeps this open. |
 | The server withholds a removal or a rotation, and a member keeps writing under a key a removed member still holds | **Accepted.** Revocation covers a write only after the client has verified that removal. Section 15 keeps this open. |
-| The server hides a member's leaving, or an account move, while the owner's last verified rotation is still current, and so receives a fresh key box for the departed account | **Accepted.** The same limit. A verified, activated rotation that leaves that account out is what shuts it out of later keys. |
-| The server hides the closure of a library | **Accepted.** Members learn of a closure only from what the server shows them. |
+| The server hides a member's leaving while the owner's last verified rotation is still current, and so receives a fresh key box for the departed account | **Accepted.** The same limit. A verified, activated rotation that leaves that account out is what shuts it out of later keys. |
 | A former owner device that still holds the seed behind the owner's inbox key makes a library key box or an activation | **Accepted.** It holds the key those seals are authenticated with. |
 | An authorized member discloses library content to someone who was removed | **Accepted.** Revocation does not reach a survivor who still holds the key. |
 | Someone who has the pairing code joins in place of the intended device | **Stopped.** The existing device sends the seed only to the key whose confirmation the person typed in from the new device's screen. |
@@ -112,8 +118,10 @@ authenticates a rotation.
 
 Everything comes from the **account seed**: 20 random bytes made on the first device.
 
-- The **recovery key** is the seed itself, shown once at setup as eight groups of four characters
-  and a check group, to print or keep in a password manager.
+- The **recovery key** is shown once at setup as eight groups of four characters and a check group, to print or
+  keep in a password manager. On an account made before draft 14 it is the seed itself; from draft 14 it is a
+  separate secret that opens the key chain through the server's recovery data (section 5, "Key chain, recovery key
+  and rotation").
 - HKDF over the seed, with a distinct label for each purpose, gives:
   the **account id** (16 bytes, the account's name on the server);
   the **authority key** (32 bytes, an X25519 scalar; the server stores only the authority public key);
@@ -216,127 +224,243 @@ X25519 or ML-KEM-768 survives. Live sender authentication still depends on X2551
 exchange, an attacker who can break X25519 can forge that sender authentication while using an
 ordinary public ML-KEM encapsulation.
 
+### Pairing 2: nothing typed
+
+A code whose capability byte has bit 0x02 set starts **pairing 2**. Bit 0x01 keeps its meaning (ML-KEM-768).
+A device that predates pairing 2 reads the byte as an unknown capability and refuses the code with
+"not a valid code". A device that wants to add such a device offers a code without bit 0x02 (the
+steps above, with the typed confirmation). Both kinds of code share the mailbox endpoints. All keys
+below are known only to the two devices of one pairing: the server, other pairings and the
+account never hold them. Each is fresh for one pairing, used for one kind of message, and never reused.
+Every sealed message has its own random 96-bit nonce under a key that seals one message,
+or, for the request key, messages that each carry a new random nonce.
+
+1. The existing device (the **host**) makes its one-time key pair, the 16 random bytes and the code, as before, and shows
+   the link `<server address>/pair#<code>` as a QR code. A device that opens the link reads the
+   server address from its origin and the code from the part after `#`, which no server or proxy
+   receives. The page at that address is not part of the protocol.
+2. The new device (the **guest**) derives the pairing id and the request key from the code, makes
+   a one-time X25519 key pair, an ML-KEM-768 key pair when bit 0x01 is set and it can run it, and
+   seals under the request key a **hello**: its public keys, the SHA-256 thumbprint of the key it uses
+   for DPoP, its platform, its name and its long-term wrap key (see the key chain below). The authenticated data is the label `pairing-hello`, the
+   pairing id and the server address. A hello is not shaped like a pairing 1 request, so neither opens as the other.
+3. The host lists the hellos it can open, with name and platform. The person picks the new device.
+   Nothing is typed. For the picked hello the host computes the X25519 shared secret with the guest's key,
+   the transcript (pairing id, server address, both public keys, ML-KEM key, SHA-256 of the hello, capability byte),
+   a MAC key and the **check**. It posts an **ack** as the first response: its public key, the 16 random
+   bytes and the MAC of the transcript, sealed under an *ack key* that HKDF derives from the code with
+   its own label.
+4. The guest opens the ack, checks that the key and the bytes are the commitment in the code, computes the
+   same secret and checks the MAC in constant time. Only then does it show the **check**: six decimal digits that HKDF
+   derives from the same secret and transcript (a 32-bit value modulo one million; the bias is under one
+   part in four thousand). A guest never shows digits before a valid ack, so a person who
+   posted a hello with a copied name cannot make the guest show anything: an attacker who knows the
+   code cannot compute the shared secret of a hello it did not make for the guest. The host shows the
+   same six digits.
+5. The person compares the digits and confirms on the host. Only then does the host record the code as used,
+   admit the guest's DPoP thumbprint (`POST /v1/devices/approve`) and post the seed as the second response, sealed
+   exactly as in pairing 1 under the response key. If the digits differ or nothing is shown, the person
+   cancels, and the code is not used. A second ack is never posted for a code: after a mismatch the
+   host starts again with a new code.
+6. The guest opens the seed and joins as in step 6 of the steps above. The exchange ends as before.
+
+**Direction 2: the new device shows the code.** A browser has no camera of its own to use here, and an existing
+device usually does. Capability bit 0x04 (always set with 0x02) makes the new device the maker of the code:
+it makes the one-time key pair and the 16 random bytes and shows `<server address>/pair#<code>`, where the code
+commits to *its* key. It posts a hello (the six fields above plus its 16 random bytes `r` as a seventh) to
+`POST /v1/pairing/request`. The existing device scans the link, derives the pairing id and request keys from the
+code, makes its own one-time key pair, and opens only a hello whose key and `r` match the code's commitment, so
+a person who learned the code cannot post a stand-in. The rest follows: the existing device posts the ack
+(its key, its own 16 random bytes and the MAC) and shows the digits, the new device checks the MAC and shows
+the same digits, and the person confirms on the existing device, which approves the thumbprint and posts the
+seed to the new device's key. The code names the new device's key, but nothing names the existing device's key,
+so the six digits are what authenticate it: a device that is not the scanner computes other digits.
+The new device checks nothing against the commitment in the ack or the seed; it accepts the seed only from
+the key of the ack it showed digits for.
+
+In pairing 2 the seed in the seal is the whole key chain: a multiple of 20 bytes, from 20 to 320 (at most 16
+epochs). The seal's size therefore varies with the chain, and a reader checks the length against that range.
+
+A mailbox keeps up to two responses (ack, seed) and up to four requests. With six digits the only
+attack that lasts is a live one against the person's comparison: guessing 6 digits has a one in a
+million chance for each pairing, and the code, the ack and the confirmation make a pairing end after one try.
+The six-digit check needs an independent review before it is called final.
+
 ### Recovering
 
-A new device with the server address and the recovery key has the seed. The check group catches a
+A new device with the server address and the recovery key has the seed (on an account that has a separate recovery
+key it fetches the key chain with it, section 5). The check group catches a
 mistyped key. The device derives the account's keys and asks for the **account marker**: a record
 with a fixed id that the first device wrote, sealed under the data key. If the marker is missing
 or does not open, the device says that no account was found for this key on this server. It never
 creates an account by itself: creating one is a separate, deliberate choice at setup.
 
-### Removing a device: changing the account key
+### Removing one device
 
-A device cannot be removed by itself, because every device holds the same seed. Removing one means
-changing the key. One device does it, and every step can be repeated after a crash or a lost
-answer:
+An account on a server can ask that a device key be approved before it may sign in. Storing the first recovery
+data or the first rotation (below) turns this on and approves every key that holds a live grant, so no signed-in device is shut out; the
+approved entry keeps the id of the device's grant. Pairing 2 approves the guest's thumbprint
+(`POST /v1/devices/approve`) before the seed is sent. The gate counts only once the account has a recovery key
+of its own, so an account whose recovery key is its account key can still be recovered from a new device. A device
+that signs in with the authority proof of an account whose gate counts, from a key no device approved, is refused:
+403 `device-not-approved`. A device cannot remove itself: 409 `current-device`.
 
-1. The device makes a new seed and stores it, marked as not yet in use.
-2. It asks the server to freeze the old account, naming the successor account id derived from the
-   new seed, and sends the old account's access token. The freeze records that token's key
-   thumbprint. An honest server then refuses writes of records and files, shared-library mutations
-   (creating or deleting a library, an invite, an accept, a leave, a rotation, an activation
-   and a snippet write), inbox-key registration and passkey changes, so the other devices
-   keep their new changes to themselves. Revoking a grant, signing out and refresh keep working.
-   A new grant on the frozen account is refused. Renewing a freeze that is still in force needs
-   the same key thumbprint that started it. Once the freeze has lapsed, a new freeze records the
-   thumbprint of the token that starts it. The freeze lapses after an hour unless renewed, so a
-   device that breaks down half-way does not lock the account. A freeze attempt lasts at most 24
-   hours from its first freeze, renewals included, and does not run past that time. A freeze after
-   the attempt ends is a new attempt.
-   Revoking the grant that holds the freeze ends the freeze at once. Staging a successor is
-   allowed only while the old account is frozen by that same thumbprint.
-3. It syncs one last time and stores a snapshot with the position the old account had reached.
-   The snapshot includes only the device record for the device changing the key. Other devices
-   write their own records when they join the new account with a pairing code or recovery key.
-   The snapshot does not include the `libraries` collection. Pins, pending invites and pending
-   rotations are part of that collection, so they are not in the snapshot either.
-4. It creates the new account with `POST /v1/accounts`, authorised by its access token for the old
-   account (scope `account`) instead of the enrolment token. It sends the new account id and the
-   new authority public key. The new account id is the one named at the freeze, and the token's
-   key thumbprint is the one the freeze recorded. The server records the successor as linked to
-   the old account. The account is **staged**:
-   it works like any other, but nobody else can reach it, because only this device has its seed.
-   The answer signs this device in on the successor. The device keeps its grant on the old account
-   while it builds the successor. It then signs in to the staged successor with the authority
-   grant using the new seed, and continues only when that sign-in succeeds.
-   The device uploads every record of the snapshot except the account marker, sealed under the
-   new data key, deletions included. It uploads no `libraries` record. It does not copy files until the successor already has a
-   grant bound to the same key thumbprint as the old account's access token. The copy is asked
-   with that token and names the successor. The old account must have a live freeze bound to
-   that same thumbprint, and the freeze must name that successor. The server checks the freeze,
-   the recorded link and that same-key grant in one atomic step. A file id the successor already
-   holds stays only when the bytes are identical; other bytes answer 409 `exists`. A second
-   device, with a different key, cannot copy into this successor. The device uploads any file the server turns out not to
-   have. Each record carries the hash that proves a file is the right one. It uploads the
-   successor's account marker last.
-5. It asks the server to mark the old account as moved to the new one, naming the successor and
-   the position of its snapshot, with the old account's access token. The named successor must
-   already hold its account marker, and must already have a grant bound to that token's key
-   thumbprint: the device signed in to its staged successor before this step. The old account must
-   have a live freeze bound to that same thumbprint, and the freeze must name that successor.
-   The server checks that live freeze, the recorded link, that same-key grant and the predecessor
-   position in one atomic step, so no write can slip in between. Without the account marker it
-   answers 409 `not-ready`. A failure of the freeze, the link or the grant answers 403, before
-   409 and before a position conflict. A second device, with a different key, cannot move this
-   successor. If the old account has gone past that position, because the freeze lapsed while
-   the device was interrupted, the server refuses; the device freezes the account again with the
-   same key, naming the successor, fetches what it lacks, excluding the `libraries` collection, adds it to the new account and asks
-   again. If that answer is lost, a later request that presents a token from an ended grant on
-   the old account answers 410 `moved` naming the successor, after the origin check and the DPoP
-   proof verify and before expiry or an OIDC check. A device that asked to move to its own
-   successor treats 410 naming that successor as success. If the old account is gone altogether
-   when it asks again, the new account still being there shows that the move happened, because
-   the server deletes a staged account that did not win.
-6. After the move succeeds, the device uses the new seed and shows the new recovery key until
-   the person confirms it is saved.
+#### Key chain, recovery key and rotation
 
-If two devices start a key change, the first to complete step 5 wins. The other is told
-which account the old one moved to, sees that it is not its own, drops its new seed and asks to be
-paired again; its recovery key was never shown. While a freeze is in force, a device with a
-different key cannot renew it, stage a successor under it, or copy into or move to a successor
-staged under it. The server deletes a staged account when the old account moves elsewhere, or
-after seven days without step 5. When an account moves, every grant on it ends.
+An account made before draft 14 has one **key** (the 20-byte seed), and its recovery key is that seed. A
+removed device that still holds the seed could sign in again, so removal needs a key the removed device does
+not have. From draft 14 an account has a **key chain**: one 20-byte key per epoch, `K0` the original seed, up to
+`K(e)` for epoch `e`, the number of rotations so far. Devices keep the chain, wrapped by their own keychain or
+keystore. The chain holds at most 16 keys: `K0`, which is never dropped because the account id and the inbox keys
+come from it, and the newest 15 others (see "The chain slides" below). Until the 16th key, the chain is exactly
+`K0 ‖ K1 ‖ … ‖ K(e)`. A device does not store the epoch; it reads it from `GET /v1/devices`.
 
-The move carries no library and no passkey. In the same restart-safe step as the mark, the server
-removes the old account from every library it belongs to, deletes that account's passkeys, and
-does not copy membership, pins, invites, rotations or passkeys onto the successor. A library the
-old account owns becomes **closed**: read-only for the members who remain, with no invites, no
-rotation and no writes. Closing a library and fixing its final snippet generation are one atomic
-step. A snippet write that races with that step is either in that final generation or refused.
-Members may still `GET` that library's changes and snippets for 30 days after the move, and then
-the server deletes the library. A library the old account does not own is left in place with that
-account removed and `rekeyRequired` set, the same as a voluntary leave (section 14). The successor
-has no library state. Membership on it needs a fresh invite. The device that changed the key shows
-one notice that shared libraries and passkeys were not carried across. Each
-member of a closed library shows one notice that the library is closed, can be read for 30 days,
-and is then deleted.
+- The account id comes from `K0` as before and never changes. The authority key and the data key come from `Ke`
+  with the same labels as before. The push key, inbox key and X-Wing seed keep coming from `K0`, because the
+  senders of inbox items and push payloads hold public parts of them. A removed device that also controls the
+  server could read inbox items and push payloads sent after its removal; it cannot read records.
+- A record is sealed under the newest data key when it is written, and the envelope does not change.
+  A reader tries the newest data key first and then each older one, so a chain of one key behaves as before.
+  Old records stay under their keys; nothing is re-encrypted.
+- The **recovery key** `R` is a separate random 20-byte secret, shown to the person once as the same
+  36-character code as before, and **never stored on a device**. It changes every time a device is removed, because a removed device may still hold it.
+  `prk = Extract(salt = "yank-sync/1/recovery", ikm = R)` gives a *recovery handle* (16 bytes), an X25519 *recovery
+  seal key pair* and an X25519 *recovery authority key pair* (Appendix C). The server stores the handle, the two public
+  keys, a **recovery mac** and a **recovery blob**: the whole key chain sealed to the recovery seal public key with
+  HPKE. Every device can seal a new chain to that public key, so every rotation makes a fresh blob; only a holder of `R`
+  can open one. A device learns the seal public key from `GET /v1/devices` (`recoveryData`) and checks it against the
+  recovery mac, which the account's data key makes over the handle, the authority public key and the seal public key.
+  The server cannot make that mac, so it cannot swap in a seal key of its own; each rotation makes the mac again under
+  the new data key. A person who lost every device enters `R` and the server address, the device fetches the blob by
+  handle (`POST /v1/recovery/fetch`), opens the chain, and signs in with a *recovery proof*: the authority proof made
+  with the recovery authority key, sent with `recovery=1`. The server then admits that device's DPoP key at once.
+  There is no wait. A removed device holds neither `R` nor the current chain, so it cannot do this.
+- Each device has a long-term X25519 **wrap key pair**, kept in its keychain or keystore. It puts the public key in
+  its pairing hello (the sixth field; direction 2 adds `r` as the seventh) or, for a device that already belongs to the
+  account, sends it with `POST /v1/devices/wrap-key`. The approving device stores it on the server with a **device mac**:
+  `HMAC-SHA-256(dataKey_e, F("yank-sync/1/device-mac", account id, thumbprint, wrap key, name, kind))`. The server
+  cannot forge a device with a wrap key of its choosing, because it does not know `dataKey_e`. A device without a wrap
+  key (an app from before draft 14) cannot be given a new key.
+- **Removing a device always rotates the key.** The removing device makes `K(e+1)`. It reads
+  `GET /v1/devices`, checks each device mac, and for every remaining approved device with a valid wrap key
+  makes a **wrap**: an HPKE sender-authenticated seal (mode_auth) of the **whole key chain** `K(0) … K(e+1)` to that
+  device's wrap key from the removing device's own wrap key. A device that missed any number of rotations, up to the
+  15 the chain keeps, is brought fully up to date by the wrap it finds. A device whose mac is invalid or that has no wrap
+  key is dropped instead: it cannot be trusted to receive a key, and it pairs again. The wrap's plaintext is
+  `F(e+1 as 4 bytes, chain)`, where the chain is the `e+2` keys of 20 bytes each (for the first rotation, 00 00 00 04,
+  the epoch, 00 00 00 28, two keys), and its HPKE `info` and `aad` are both `F("yank-sync/1/key-wrap", account id,
+  e+1 as 4 bytes, recipient wrap key, sender wrap key)`. The server makes the account gated as part of the rotation,
+  so every signed-in device is in the list the request must name; a device that has signed in but was never approved
+  appears in `GET /v1/devices` under the id of its grant, and has no wrap key, so it is dropped.
+  It sends everything in one request, `POST /v1/account/rotate`: the new epoch, the removed device id, the public
+  authority key of `K(e+1)`, the **recovery** change (the whole recovery data of a new recovery key: its handle, its two public keys, the new chain
+  sealed to its seal public key, and its recovery mac under `dataKey(e+1)`), the **sender**, the wraps (each with the device's new mac under `dataKey(e+1)`) and the ids of the dropped devices,
+  which the server also ends. The sender is the removing device's own entry (thumbprint, wrap key, name, kind) with
+  `macs`: its device mac under the data key of each key of the new chain except the newest, in the order of the new
+  chain, so that a receiver can check the one for the newest key it holds. The server checks that the epoch is the
+  account's next one, that `macs` has one entry fewer than the new chain has keys, and that
+  the request names every approved device exactly once. Then, in one step, it switches the account's authority key,
+  stores the new recovery data (a new recovery key's handle, public keys, blob and mac) and the wraps (a wrap not yet
+  collected is replaced by the newer one), deletes the
+  removed and the dropped devices (tokens, passkeys, approvals) and refuses the old authority key. Other devices keep
+  their tokens.
+- A remaining device fetches its wrap with `GET /v1/devices/self/wrap` and opens it. It checks that the chain has
+  `min(e+1, 16)` keys for the epoch `e` the wrap names. It then checks in this order, so that a replayed or forged
+  wrap never makes it give up its keys. If the first key is not `K0`, or every key of the chain is a key the device
+  already holds (an older wrap, or the chain it has), the wrap is acknowledged and ignored. Only after that, if the
+  device's own newest key is not in the chain, the slide has dropped it (below). Otherwise its own newest key must be
+  in the chain and not the last key, and the keys before it must be keys the device holds, in the same order. The entry of
+  `macs` at that position must be the device mac that the device's own newest data key makes over the sender's entry.
+  It then checks that its own entry in `GET /v1/devices` now carries the mac that the new data key makes (which only a
+  holder of the new key could have set), stores the chain, and acknowledges with `DELETE /v1/devices/self/wrap`. A
+  wrap that fails a check is acknowledged and refused. A device that was offline fetches it next time. A device
+  whose newest key the slide has already dropped, because it missed more than 14 rotations, finds no such key:
+  nobody can vouch for it, and it pairs again. Until a device has collected its wrap it cannot read records of the new
+  epoch; it keeps working otherwise. Until then, a removed device that also controls the server can forge a wrap
+  for it, if that removed device knew the data key of the newest key the receiver holds; the longer a device stays
+  offline, the more removed devices that covers. A device that collects promptly closes this.
+- **The chain slides.** When the chain already has 16 keys, a rotation drops the key after `K0` (the oldest key
+  that is not `K0`) and its data key, and appends the new key, so the chain stays at 16. `K0` is never dropped:
+  the account id, the push key, the inbox key and the X-Wing seed come from it, so a device can always still read
+  the records that are sealed under the data key of `K0`. Before it sends the rotation, the rotating device
+  makes every record that opens only under the dropped key's data key readable under the data key of the newest key,
+  which every approved device holds. It lists every record with `GET /v1/records`, fetches each, tries the
+  data keys newest first, and writes back with `PUT /v1/records/{collection}/{id}` and `If-Match` each record that
+  opened under the dropped key, sealed under the newest data key. That covers the collections `clips`, `snippets`,
+  `quicklinks`, `memory`, `settings`, `devices`, `libraries` and the account marker. Files are sealed under their
+  own file keys, which sit inside the records, so they are not touched. The pass keeps no state: after a crash the
+  device starts again, and records already written back open under the newest key and are skipped. It lists the
+  records one more time just before it sends the rotation and writes back any it still finds. A record that another
+  device wrote under the dropped key in that short gap, or that fails to open under any key, is unreadable once
+  the key is gone; a device that holds its plaintext writes it again at its next sync. A device that stays offline
+  past 14 rotations pairs again (above), so a slide never leaves a device that could have read a record without a way
+  to read it.
+- **Passkey browsers.** A browser that has published a wrap key is a remaining device like any other: a rotation does
+  not drop it and does not delete its passkey. Its stored `wrappedSeed` still holds the old chain until the browser
+  replaces it. At its next launch the browser signs in with the passkey (the grant has scope `session`), unwraps the
+  old chain, fetches its wrap with `GET /v1/devices/self/wrap`, signs in with the new authority key, uploads the new
+  chain with `PUT /v1/web/passkeys/{id}/seed` and acknowledges the wrap. A wrapped seed holds a chain of up to 16 keys.
+  A browser whose passkey has no PRF output never has a seed to unwrap, and pairs again as it does at every launch.
+- Removing a device also replaces the recovery key. The rotating device makes a new `R`, keeps it in the seed vault
+  entry for an unconfirmed recovery key before it sends the rotation, sends the new recovery data inside the rotation,
+  and shows the new `R` once after the server accepts it. The old recovery key stops working at that moment. After a
+  crash or a 409 `epoch-mismatch`, the device keeps the unconfirmed key only if its handle is the server's current
+  handle, and deletes it otherwise. A new account makes its recovery key `R` when it is made, uploads the recovery data
+  with `POST /v1/recovery`, and shows `R` once.
+- The one place a device holds `R` is the seed vault entry of a recovery key the person has not yet confirmed saving,
+  so that setup can be resumed; it is deleted on confirmation and never sent anywhere. A rotating device also keeps
+  the new chain in a vault entry until it sees the server at the new epoch with its own entry carrying the new mac;
+  a crash between sending and noting the result then loses nothing.
+- A rotation wraps the new key only to devices in the list `GET /v1/devices` returns, which is the list the person sees.
+  A device that is not in it, or that shows no valid mac, gets nothing, so no hidden device receives the new key.
+  Updated apps publish their wrap key by themselves the first time they sync after the update; a device that did
+  not is dropped, and the remove dialog says so before it starts.
+- The recovery blob always holds the whole chain, so a person who recovers can read every record that is still sealed
+  under a key of that chain.
+- **A new recovery key without a rotation.** `POST /v1/recovery/replace` swaps the recovery data for data made with a
+  new recovery key and leaves the account key alone. The old recovery key stops working. The server records when the
+  recovery data was last set (account creation, a replacement or a rotation); `GET /v1/devices` returns it as
+  `recoverySetAt`. The request carries the epoch of the chain the blob seals, and the server refuses it with 409
+  `epoch-mismatch` when that is not the account's epoch, so a device that missed a rotation cannot put an old chain
+  back. Such a device collects the new key first and tries again.
+- Senders skip any device that the encrypted device list names but that `GET /v1/devices` does not list, once
+  the account is gated. An entry of the encrypted list cannot be deleted, so this is what stops a removed
+  device from receiving push wakes. A device in the encrypted list is matched to its server entry by the hash of
+  its pairing request, by its `ref`, or, for the current device, by its id.
+- **Migration.** An account whose recovery key is its seed moves to this scheme when the person chooses "Set up a
+  separate recovery key" on an updated device: it makes a recovery key `R`, seals the chain to the recovery seal key
+  and uploads the recovery data with `POST /v1/recovery`, which also turns the gate on (admitting every key that holds
+  a live grant). No device is dropped and the account key does not change, but from then on a key that only knows the
+  account key, such as a device removed before this, can no longer sign in. A rotation seals the new chain to the
+  recovery seal key, so a device that removes a device on an account without recovery data first makes the recovery
+  key and uploads it (`POST /v1/recovery`), then rotates, in the same action; the person is shown the new recovery key
+  once. Every rotation after that brings a new recovery key too. An app from before draft 14 keeps working until the first rotation, after which it cannot sign
+  in, because the authority key changed, and shows that the device must pair again. A device whose refresh token has
+  expired (60 days without use) cannot fetch its wrap after a rotation, because its old authority key is refused, and
+  pairs again.
 
-**Every other device.** A device that is told the account moved, or that its account is unknown,
-stops writing under the old key at once, remembers that across restarts, and asks to be paired
-again. After pairing it takes the new account as the truth. It uploads only the changes it made
-itself that the old server never accepted, with their files, and discards everything else it
-holds from the old account. A change counts as accepted only when the device received the
-server's answer; an unanswered one is uploaded again, which is harmless. The device does not
-carry over what it merely received, because a removed device working with a hostile server could
-have planted that. Changes that exist only on a device that is never paired again are lost. It
-does not replay an unsent library write or an unsent `libraries` record to the successor, and it drops any library cache keyed by
-the old account rather than attaching it to the new one. An
-honest server deletes a moved account after 30 days. A closed library is deleted on that same
-30-day mark, as the move's impact above says.
+Every key above is known only to the devices of the account and, for `R`, to the person. The server holds public keys,
+wrapped blobs and macs. Each wrap is sealed for one recipient and one epoch with a fresh key and nonce, and a chain
+key is never used for two epochs.
 
-The removed device has only the old seed. It cannot read, write or sign in to the new account. It
-can still damage the old account, or move it to an empty account of its own, until it is deleted.
-That costs at most the nuisance of pairing again, because the new account is built from a
-device's own copy. Whatever the removed device wrote before the snapshot, every catch-up fetch
-included, was written by a device that still held the key, and nothing can tell it apart from
-genuine changes. A hostile server that ignores the freeze and accepts a change after the snapshot
-causes that change to be lost, which is one more way of withholding data. Files that existed
-before the change keep their file keys, which the removed device could already derive; files
-added afterwards get keys it cannot.
+`POST /v1/devices/approve` also takes an optional `"requestHash"`, the SHA-256 of the pairing request
+(unpadded base64url). `GET /v1/devices` returns it as `"requestHash"`. The device's entry in the encrypted device list holds
+the same hash, which is how a client joins the two lists; an entry that no server device matches is not shown.
+
+### Invite links
+
+`yank-sync invite` makes a single-use token and prints `<server address>/invite#<payload>`.
+The payload is unpadded base64url JSON: `{"v":1,"t":token,"w":web client address,"h":{header:value}}`, where `w` and `h`
+are present when the owner set `webClientAddress` and `inviteHeaders`. The token is stored as its SHA-256 and
+is valid for one second to 30 days. `POST /v1/accounts` accepts it in `Yank-Enrol` in place of the operator's
+token, once: the same token for the same account answers again, so a lost answer can be repeated. A
+client reads the address, the token and the headers from the link, so a person types none of them.
+`GET /v1/info` adds `"web"` (the web client address, when set) and `"features"` (a list that includes
+`pairing-2`, `devices`, `enrol-invites` and `notice-push`) so that a client can tell what this server does.
 
 ## 6. Records
 
-A record is one clip, one snippet, one quicklink, one memory item or forget marker, the synced settings, or the list of device names.
+A record is one clip, one snippet, one quicklink, one Saved note, page, meeting or file, one notice, one memory item or forget marker, the synced settings, or the list of device names.
 
 Stored by the server for each record: its **id** (16 random bytes; never derived from content), its
 **collection**, a 32-byte **write salt**, the **ciphertext**, and a **position**.
@@ -388,6 +512,37 @@ Images and long texts are stored as files beside their record.
   has accepted its own write of that record which no longer names the file. It never deletes a
   file on the strength of an older copy of a record.
 
+**Large files.** Saved files, voice recordings, page text, meeting transcripts and file clips use the
+same sealing as images. A client streams and hashes the source while sealing the 1 MiB chunks.
+It uses `/v1/files/{id}/upload` for every file when `/v1/info` advertises `"resumableUpload": true`.
+Otherwise it uploads the same bytes in a single `PUT /v1/files/{id}`. A download resumes with `Range`.
+
+- `POST /v1/files/{id}/upload` with `{"length": L}` starts or resumes the upload. `L` is the total
+  stored length in bytes, including the version byte and every sealed chunk, as for `PUT`. The answer
+  is 200 `{"offset": n, "done": false}` with the number of bytes already stored. A completed file
+  of that length answers 200 `{"offset": L, "done": true}`. An existing upload or file of another
+  length answers 409 `conflict`.
+- `PATCH /v1/files/{id}/upload` sends `Yank-Upload-Offset: n` and a `Content-Length` that matches the
+  body. Send at most 4 MiB, with the version byte at offset zero and whole sealed chunks after it.
+  Each full sealed chunk is 1,048,592 bytes. The final chunk may be shorter. The server discards a
+  short body and keeps the previous offset. A wrong offset answers 409 `{"offset": current}`.
+  The answer is 200 `{"offset": new, "done": false}` until the last byte. On completion the server
+  publishes the file atomically and answers 201 `{"offset": L, "done": true}`.
+- `DELETE /v1/files/{id}/upload` drops a pending upload and answers 204. The server also drops an
+  upload after 24 hours without a successful start, resume or append. `GET /v1/files/{id}` can read
+  the file once it is complete.
+
+After a failure, ask with `POST` for the current offset. Divide that offset by 1,048,592 and round
+down to find the next chunk number for an unfinished upload. Re-seal from that chunk's plaintext
+position with the original file id and key. Keep the pending id and key with the item across app
+restarts.
+
+`L` above `maxFileBytes` from `/v1/info` (256 MiB by default) answers 413 `file-too-large`. The full
+declared length of a pending upload counts toward the account quota until the upload is completed,
+cancelled or removed. A write that would exceed the quota answers 413 `quota-exceeded`. The client
+shows that the account is full. Devices that sync only through iCloud keep large files on the device
+where they were saved and say so.
+
 ## 7. Talking to the server
 
 All requests use HTTPS to the address the person entered: scheme, host and port. Plain HTTP is
@@ -408,17 +563,18 @@ content, since the server is not trusted with any.
 
 | Request | Purpose |
 |---|---|
-| `GET /v1/info` | protocol versions and size limits; no credential |
+| `GET /v1/info` | protocol versions, size limits and resumable upload support. No credential required |
 | `POST /v1/oauth/challenge` | ask for a sign-in challenge (section 13); a DPoP proof and a server nonce; no token |
 | `POST /v1/oauth/token` | exchange an authority proof or a refresh token for an access token (section 13); a DPoP proof and a server nonce |
-| `POST /v1/accounts` | create an account; the operator's enrolment token, or an access token of scope `account` for the account it replaces; a DPoP proof and a server nonce |
+| `POST /v1/accounts` | create an account; the operator's enrolment token or a valid invite; a DPoP proof and a server nonce |
 | `POST /v1/pairing/request`, `POST /v1/pairing/response`, `POST /v1/pairing/fetch` | the pairing messages, with the pairing id in the body; no credential; rate limited; several requests may wait under one id |
-| `POST /v1/accounts/freeze`, `POST /v1/accounts/moved` | freeze records the access token's key thumbprint and stops writes for an hour, for at most 24 hours from the first freeze; moved marks the account moved once the successor holds its account marker, removes the old account from every library, closes a library it owns, and deletes its passkeys; the old account's access token of scope `account`. Copy and moved need that freeze live, naming the same successor, and a grant on it for the same thumbprint |
-| `POST /v1/files/copy` | copy files into the successor while that freeze is live; the old account's access token of scope `account`; a file id already present must have identical bytes |
 | `GET /v1/changes?after=N&wait=S` | records after a bookmark, and how many inbox items are waiting; waits up to S seconds when there is nothing new; access token of scope `session` or `account` |
 | `GET /v1/records` | every record id with its position, for the weekly check; access token of scope `session` or `account` |
 | `PUT /v1/records/{collection}/{id}` | conditional write; access token of scope `session` or `account` |
-| `PUT /v1/files/{id}`, `GET /v1/files/{id}` | upload and download an encrypted file; access token of scope `session` or `account` |
+| `POST /v1/files/{id}/upload` | start or resume an encrypted file upload (section 6) with an access token of scope `session` or `account` |
+| `PATCH /v1/files/{id}/upload` | append sealed chunks at the requested offset (section 6) with an access token of scope `session` or `account` |
+| `DELETE /v1/files/{id}/upload` | cancel a pending upload with an access token of scope `session` or `account` |
+| `PUT /v1/files/{id}`, `GET /v1/files/{id}`, `DELETE /v1/files/{id}` | upload an entire encrypted file, download a completed file or delete one with an access token of scope `session` or `account` |
 | `POST /v1/push` | ask the relay, through the server, to notify one device (section 8); access token of scope `account` |
 | `PUT /v1/inbox/key` | register the account's inbox key record (section 10); access token of scope `account` |
 | `GET /v1/inbox/key` | read the account's registered inbox key record; access token of scope `session` or `account` |
@@ -435,7 +591,7 @@ content, since the server is not trusted with any.
 | `POST /v1/web/passkeys/login/finish` | finish discoverable passkey sign-in (section 13); a DPoP proof from the same key and origin as begin; no token yet |
 | `POST /v1/libraries`, `GET /v1/libraries`, `GET /v1/libraries/{id}`, `DELETE /v1/libraries/{id}` | create, list, inspect and delete shared snippet libraries (section 14); access token of scope `session` or `account` |
 | `POST /v1/libraries/{id}/invites`, `POST /v1/libraries/invites/{inviteId}/accept` | create and accept one-time library invite links; access token of scope `session` or `account` |
-| `DELETE /v1/libraries/{id}/members/{memberId}`, `POST /v1/libraries/{id}/rotate` | leave a library, including a closed one (204, and a closed library does not set `rekeyRequired`), or remove members and rotate the library key; the rotation names its id and a retry of that id returns the summary stored for that commit, after a closed library has answered 409 `library-closed`; access token of scope `session` or `account` |
+| `DELETE /v1/libraries/{id}/members/{memberId}`, `POST /v1/libraries/{id}/rotate` | leave a library, or remove members and rotate the library key; the rotation names its id and a retry of that id returns the summary stored for that commit; access token of scope `session` or `account` |
 | `POST /v1/libraries/{id}/activations`, `GET /v1/libraries/{id}/history`, `GET /v1/libraries/{id}/rotations/{rotationId}` | store activations for one committed rotation, read the caller's key boxes and activations, and ask whether one rotation id was committed; access token of scope `session` or `account` |
 | `GET /v1/libraries/{id}/changes`, `GET /v1/libraries/{id}/snippets/{snippetId}`, `PUT /v1/libraries/{id}/snippets/{snippetId}` | read and write encrypted library snippets; access token of scope `session` or `account` |
 
@@ -461,6 +617,15 @@ the app publisher's key, so pushes pass through one relay that the Yank project 
   storage before it shows any text, so a repeat shows nothing new. If the phone runs out of time, iOS shows the notification without content. A message that does not open, is addressed to another device, has expired
   or was already seen becomes a notification without content, because iOS shows something for
   every visible push.
+- **A notice.** Alerts from another device (keep-awake finished or stalled, a meeting about to start)
+  use the second visible kind, `notice`. The sending device seals a small message for the phone with the
+  same key, binding and replay claim as a clip, and the relay shows a fixed notification. Unlike a clip,
+  the sealed message carries its own title and body and says what kind of notice it is. The Notification
+  Service extension opens the message, claims its id, and replaces the fixed title and body with the
+  sealed ones. When the person turned on app lock, or the message does not open, the phone keeps the
+  fixed text. The same notice is also written to the `notices` collection (section 6), which is how
+  computers and Android receive it and how a day's history is built. A phone that cannot be reached by
+  the relay finds the record the next time the app syncs.
 - **Everything else.** After ordinary changes the device that made them may ask, through the
   server, for a silent wake-up that carries no data. The server and the relay allow at most
   three per phone and hour, as Apple asks. Apple may delay or drop it. The host app also
@@ -603,9 +768,19 @@ that the record must not already exist, so only one device imports it. For an `e
 is labelled `From email · <sender>` (or `From email` when the sender is absent), includes the
 subject when present, and imports image or text attachments as additional clip records using
 deterministic ids derived from the inbox item id and attachment index so duplicate imports cannot
-occur across devices. It then deletes the inbox item. An item it could not open stays queued.
+occur across devices. It then deletes the inbox item. An item it can never import (one that does not open or parse, or
+whose `save` is refused) is deleted too; an item that waits for another device or a network stays queued.
 A webhook or agent clip is marked as arriving
 from the server, with the token's name, and not as coming from a device.
+
+A `webhook` item may carry `save`, which is `"page"` or `"note"`, inside the sealed JSON. The device then
+imports it into the `saved` collection instead of the clips, with the same id and the same condition that the
+record must not already exist. A `page` item has the web address as its text, the page title as its title, and
+at most one attachment named `page.txt` that holds the readable text. The device keeps that text as the page's
+`text` file when it is at most 2 MiB. When the text is larger, cannot be read, or the attachment has another
+name, the device keeps the address alone. A `note` item has the selected text
+as its text, cut to 64 KiB. Any other `save` value, a `save` on an `agent` or `email` item, and an attachment on
+a `note` are refused as invalid. A device that does not know `save` imports the text as a clip, as before.
 
 ## 11. An agent
 
@@ -637,20 +812,21 @@ GET, and a GET does not delete it, so a preview that only fetches the link canno
 The ciphertext of a one-view share comes only from `POST /v1/shares/{id}/open`, which deletes the
 share in that same step, before the response. If that response is lost, the view is still used up.
 Opening a share that is not one-view returns the ciphertext and leaves the share in place. An
-expired share, and one already opened, is gone and answers 404. A public share answers 404 when
-the account has moved, never 410. The owner lists shares with `GET /v1/shares` and removes one
+expired share, and one already opened, is gone and answers 404. The owner lists shares with `GET /v1/shares` and removes one
 with `DELETE /v1/shares/{id}`.
 
 Public responses send `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, including
 errors, and are limited per address to five a second with a burst of twenty. The ciphertext is at
 most the file limit. An account has at most 256 shares. An id another account already holds
-answers 409. A freeze stops the owner creating or deleting a share. A public open still works.
+answers 409. A public open still works.
 
 ## 13. Grants, passkeys and optional OIDC
 
 The web client is a standalone static build hosted on its own origin, separate from the sync
 server. The sync server is API-only and never serves HTML. The browser never asks for the recovery
-key; the recovery key stays in the native apps for account recovery. A person enters their sync
+key; the recovery key stays in the native apps for account recovery. When the browser removes a device, or the person
+asks for a new one, it makes the new recovery key, keeps it in its device store until the person confirms saving
+it, and shows it once. A person enters their sync
 server address in the client (stored in `localStorage`) and signs in with a passkey or a pairing
 code approved on one of their devices. Once the tab holds the seed, from a passkey unwrap or from
 pairing, it signs in with the authority grant and receives a browser grant of scope `account`. The
@@ -675,18 +851,13 @@ toward that limit. `GET /v1/grants` lists the grants of the token's account, and
 absent. It then checks scope: a `session` grant may revoke only itself, and naming another grant
 answers 403. A grant of scope `account` may revoke other grants on the account, and a browser
 grant of that scope may do so too. Revoking a grant ends its refresh token and every access token
-issued from it at once. A grant may revoke itself, which is signing out. Revoking the grant that
-holds a live freeze ends that freeze. Scope `session` may list grants. Revoking any other grant
-needs scope `account`. A freeze does not stop revocation, sign-out or refresh. A new grant
-on a frozen account answers 423 `frozen`, and the freeze is checked first, so that refusal leaves
-any existing grant in place. Issuing a grant past 64 answers 429. The server checks that limit
+issued from it at once. A grant may revoke itself, which is signing out. Scope `session` may list grants. Revoking any other grant
+needs scope `account`. Issuing a grant past 64 answers 429. The server checks that limit
 after it has ended any grant the same account and key thumbprint already had, so the replacement
 itself is not what pushes the account over the limit.
 
 One account and one key thumbprint have at most one grant. Issuing a grant for a thumbprint that
-already has one on that account ends the earlier grant, and its tokens, first. A device keeps its
-grant on the old account while it builds a successor: the successor is another account, so both
-grants stand. A browser reuses its one device key and its stored refresh token (section 4). A tab
+already has one on that account ends the earlier grant, and its tokens, first. A browser reuses its one device key and its stored refresh token (section 4). A tab
 that finds that grant uses it, so a reload does not sign in again. Issuing a grant when none is
 stored still replaces any grant that same account and key already had.
 
@@ -708,7 +879,7 @@ account. The server keeps at most 256 live access tokens per grant and drops the
 soonest when a new one would pass that. An unknown access token answers 401. Scope `session` is accepted for changes, records, files, listing and deleting inbox
 items, reading the inbox key, creating, listing and deleting shares, listing grants and revoking its own grant, listing
 passkeys, and shared snippet library operations. It is not accepted for creating an account,
-freezing, marking an account moved, copying files, push, registering an inbox key, inbox tokens, registering,
+push, registering an inbox key, inbox tokens, registering,
 updating or revoking passkeys, or revoking a grant other than its own. Anything not in the first
 list requires scope `account`.
 
@@ -718,17 +889,8 @@ choose not to: a native app whose refresh and authority sign-in both answer `inv
 to be paired again, and a browser whose refresh answers `invalid_grant` discards the seed it holds
 in memory and signs out in every tab, so a revoked browser needs a passkey or a pairing code to
 come back. A client that signs out or disconnects revokes its own grant first, and still forgets
-its tokens when that request fails. When an
-account moves, every grant on it ends. The server keeps the hashes of those tokens until it
-deletes the account. After the origin check and DPoP verification, a request that presents a token
-from an ended grant on the moved account, refresh included, answers 410 `moved` with
-`{"error":"moved","successor":"<account id>"}` before any expiry or OIDC check. A proof that does
-not verify is rejected and does not reveal the move. An authority challenge or token for a moved
-account answers 410 `moved` with the successor too. An unknown account still follows the dummy-key
-rule and does not answer 410. A revoked or unknown access token, and an expired access token that
-is not such a moved grant, answers 401. A revoked or unknown refresh token answers 400
-`invalid_grant`. A device that asked to move to its own successor treats 410 naming that successor
-as success. Revoking a grant in the ordinary way deletes its hashes, and a later use of an access
+its tokens when that request fails. A revoked or unknown access token answers 401. A revoked or unknown refresh token answers 400
+`invalid_grant`. Revoking a grant in the ordinary way deletes its hashes, and a later use of an access
 token from it answers 401. A later use of its refresh token answers 400 `invalid_grant`.
 
 When optional OIDC is enabled, every request that uses a browser grant, and every browser
@@ -819,8 +981,7 @@ Both answers are JSON
 `{"access_token","token_type":"DPoP","expires_in":600,"refresh_token"?,"grant_id"}`.
 `refresh_token` is present only when a grant is issued. A wrong authority proof, a refresh token
 that is unknown, expired or revoked, or a challenge that is unknown, expired or already used,
-answers 400 `invalid_grant`. A refresh token from an ended grant on a moved account answers 410
-`moved` with `{"error":"moved","successor":"<account id>"}` once its DPoP proof verifies. A DPoP
+answers 400 `invalid_grant`. A DPoP
 proof these routes reject answers 400 `invalid_dpop_proof`. A resource request whose access token
 is rejected answers 401 `unauthorized` and sends
 `WWW-Authenticate: DPoP error="invalid_token", algs="ES256"`. A resource request whose DPoP proof
@@ -835,8 +996,9 @@ The server takes a configured list of allowed web client origins (`webOrigins` /
 apps, inbox and the share-link API keep working. When allowed origins are configured, the
 server answers CORS (`Access-Control-Allow-Origin` set to the exact matched origin, with
 credentials off, so tokens travel only in headers) exclusively for origins in that list and
-refuses requests from any other `Origin` with 403 `forbidden`. A browser is allowed to send
-`Authorization`, `DPoP` and `Yank-OIDC`. On success and on error, a CORS answer exposes
+refuses requests from any other `Origin` with 403 `forbidden`, except account creation and inbox posts from a browser extension (`chrome-extension://` or `moz-extension://` origin), which carry their own credentials. An inbox post from any other `Origin` answers 403. A browser is allowed to send
+`Authorization`, `DPoP` and `Yank-OIDC`. It can send `Yank-Upload-Offset` on a `PATCH` to resume a
+file upload. On success and on error, a CORS answer exposes
 `DPoP-Nonce` and `WWW-Authenticate` through `Access-Control-Expose-Headers`.
 
 On the authority grant, on refresh, and on a request that carries an access token, `kind` is
@@ -845,7 +1007,7 @@ the other combination with 403 `forbidden`. Passkey sign-in always creates kind 
 may call the routes scope `session` allows. With scope `account` it
 may also manage inbox tokens, register, update or revoke passkeys, and revoke other grants on the
 account. It may not create an
-account, freeze or move an account, copy files, push, or register an inbox key. Creating an
+account, push, or register an inbox key. Creating an
 account from a browser (`POST /v1/accounts` with `Origin`) is refused with 401 `unauthorized`
 and counts as a failed sign-in. Failed sign-ins are limited per address: a burst of ten, then
 one every five seconds. A success does not reset that limit. A missing nonce does not count as a
@@ -861,13 +1023,19 @@ holds at most 32 passkeys.
 - **Registration.** While signed in, the browser calls `POST /v1/web/passkeys/register/begin` with
   its access token of scope `account` from the same origin, requesting a discoverable credential
   (`residentKey: "required"`, `userVerification: "required"`). The browser also requests the WebAuthn PRF
-  extension with input `SHA-256("yank-sync/1/passkey-prf")`.
+  extension with input `SHA-256("yank-sync/1/passkey-prf")`. The server binds the new passkey to the key
+  thumbprint of the device whose token registered it. Removing that device removes the passkey (section 5), and
+  once the approval gate is enforced a passkey sign-in answers 403 `device-not-approved` unless that device is
+  still approved.
+  A passkey registered before this binding is bound, when the server starts and when the account becomes gated, to
+  the key of a live grant that signed in with it. A passkey no live grant has used stays unbound and counts as
+  unapproved under the gate.
 - **Wrapping the seed.** When the authenticator returns a PRF output, the browser generates a
   random 32-byte `prfSalt` and a random 12-byte GCM nonce, derives a 32-byte wrapping key with
   `HKDF-SHA256(ikm = prfOutput, salt = prfSalt, info = "yank-sync/1/passkey-wrap")`, and seals the
-  20-byte account seed with AES-256-GCM using associated data
+  account key chain (20 to 320 bytes; section 5) with AES-256-GCM using associated data
   `F("yank-sync/1/passkey-seed", accountId, credentialId)`. It sends only `prfSalt`,
-  `wrappedSeed = nonce || ciphertext` (48 bytes in unpadded base64url) and the WebAuthn attestation
+  `wrappedSeed = nonce || ciphertext` (48 to 348 bytes in unpadded base64url) and the WebAuthn attestation
   to `POST /v1/web/passkeys/register/finish`. The server strips raw attestation blobs before
   persistence and enforces the 16 KiB stored record bound prior to committing. If the authenticator
   enables PRF during registration without returning output until assertion, the browser runs a
@@ -891,7 +1059,7 @@ holds at most 32 passkeys.
   challenge. The server does not consult a signature counter for that. Accepting the assertion
   consumes the challenge. When a wrapped seed is present, issuing the grant is part of that same
   step. All authentication failures (including unknown or revoked credentials) return a uniform
-  401 `unauthorized`. A frozen account answers 423 `frozen`, and the challenge is not consumed.
+  401 `unauthorized`.
   A rejected DPoP proof answers 400 `invalid_dpop_proof`. Password-manager
   cleanup is performed only via authenticated accepted-credential reconciliation or explicit
   revocation. When a valid wrapped seed is stored, the server creates a grant of kind `browser`
@@ -904,13 +1072,6 @@ holds at most 32 passkeys.
   `account`. It replaces the session grant on the same account and key thumbprint and keeps the
   passkey association, so revoking the passkey revokes it. After a rejection, the browser clears
   the unwrapped seed before any new sign-in attempt.
-- **Account key change.** When `POST /v1/accounts/moved` retires an account, the server deletes
-  that account's passkeys. It does not move the credentials, the wrapped seeds or the PRF salts
-  to the successor. A restart of the move deletes any passkey still left on the old account and
-  still copies none of them. The successor has no passkey until someone registers one. A deleted
-  passkey answers 401 `unauthorized`, the same uniform authentication failure as any other
-  unknown credential. Signing in with the authority grant, or presenting an ended grant, on the
-  old account answers 410 `moved`, as every other request to that account does.
 - **Revocation.** `DELETE /v1/web/passkeys/{id}` atomically removes the credential, deletes its
   wrapped seed, and revokes every grant bound to that passkey, including an authority grant that
   kept the association when it replaced a session grant on the same account and key thumbprint
@@ -999,8 +1160,8 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   server knows only member account ids and never sees the library name or any snippet content.
   The epoch-1 checkpoint is `R1`, derived from the library id, the owner's account id and the
   owner's inbox X25519 public key `O` (Appendix C). `O` is the public key of the inbox scalar the
-  owner's seed derives. It does not change for the life of the library, because a change of
-  account key closes the library (section 5).
+  owner's seed derives. It does not change for the life of the library, because it comes from
+  `K0`, which a change of account key keeps (section 5).
 - **Syncing membership across a person's own devices.** Each member stores a record in their own
   encrypted `libraries` collection (`PUT /v1/records/libraries/{library id}`), sealed under their
   account's data key. Appendix C lists its fields. It holds the library's name, current key `K`,
@@ -1127,10 +1288,8 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   retrying. Non-members receive 404 on every library endpoint. A member writes under an epoch only
   after it has adopted that epoch, as below.
 - **Leaving.** A non-owner member leaves with `DELETE /v1/libraries/{id}/members/{member id}`
-  (naming their own account id). Leaving a library that is not closed, removal and an account
-  move each set `rekeyRequired`, delete every pending invite and refuse further redemptions, in
-  the same server transaction. Leaving a closed library is allowed and answers 204, and it does
-  not set `rekeyRequired`. Accept checks the rekey and closure gates in its own transaction only
+  (naming their own account id). Leaving a library and removal each set `rekeyRequired`, delete every pending invite and refuse further redemptions, in
+  the same server transaction. Accept checks the rekey gate in its own transaction only
   when the invite row still exists. Once that row has been deleted, accept answers 404.
   While `rekeyRequired` is set, the server refuses a snippet write and a new invite with 409
   `rekey-required`, and it refuses an accept with that code only when the invite row is still
@@ -1174,8 +1333,7 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   device that has no X-Wing key can still recover. There is no base-mode fallback. A box that
   does not open is not stored. The info binds the server, the library id, the new epoch, `R`,
   `parentR` and the member id, so a box opens only as part of that one rotation.
-  `POST /v1/libraries/{id}/rotate` carries `R`. The server refuses a closed library before it
-  looks at `R`. A retry of an `R` it has already committed returns the summary stored for that
+  `POST /v1/libraries/{id}/rotate` carries `R`. A retry of an `R` it has already committed returns the summary stored for that
   commit and does not apply a second body. That summary is the one recorded for that rotation,
   not a later summary if the library has since moved on. A rotation that is not already
   committed must use an `r` different from `parentR` (400 otherwise). When
@@ -1240,14 +1398,6 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   the life of that membership, in order, and serves them at `GET /v1/libraries/{id}/history`.
   A box and an activation both carry `parentR`. A member that has been away walks the chain
   from its last `R`. The server does not drop entries the member has not yet accepted.
-- **Closure and account key changes.** `POST /v1/accounts/moved` does not move library state
-  (section 5). A library the old account owns becomes closed. A closed library is read-only:
-  invites, rotations, activations, snippet writes and an owner delete answer 409 `library-closed`.
-  A non-owner member may leave a closed library, and that leave answers 204 without setting
-  `rekeyRequired`. Members may still `GET`
-  changes, snippets and history for 30 days, after which the server deletes it. The successor
-  inherits no `libraries` record, pin, invite or rotation. A fresh invite is the only way onto
-  a library. The owner may delete a library that is not closed with `DELETE /v1/libraries/{id}`.
 - **Waking clients.** `GET /v1/changes` includes a `libraries` revision number for the caller's
   account that advances whenever any library the caller belongs to changes (snippet write, member
   change, rotation, activation or deletion), waking waiting clients immediately.
@@ -1264,8 +1414,8 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
    hidden until they sync.
    (b) The server can withhold a removal or a rotation from a member, who then keeps writing
    under a key a removed member still holds, until that member sees the newer state. It can hide
-   a self-leave or an account move while the owner's last verified rotation is current, and so
-   obtain a fresh key box for the departed account. It can hide a closure.
+   a self-leave while the owner's last verified rotation is current, and so
+   obtain a fresh key box for the departed account.
    Revocation is guaranteed for a write made after the client has verified an activated rotation
    that excludes the departed account, and not before that, and not against disclosure by a
    member who still holds the key. A former owner device that still holds the seed behind the
@@ -1284,7 +1434,8 @@ require a server nonce. Begin and finish carry no access token yet. Binary value
 unpadded base64url. Ids
 in paths are 32 lowercase hex characters, except a library rotation id, which is 64 lowercase hex
 characters (the 32 raw bytes of `R`). A collection is 1 to 32 characters from `a-z` and `-`.
-An error is a JSON object `{"error": "<code>"}` with a matching status.
+Errors use a JSON object `{"error": "<code>"}` with a matching status, except where the table gives
+another response body.
 
 | Status and code | Meaning |
 |---|---|
@@ -1292,26 +1443,30 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 400 `invalid_grant` | the authority proof, refresh token or challenge is unknown, wrong, expired, revoked or already used. An unknown account answers the same, after the dummy-key computation |
 | 400 `invalid_dpop_proof` | the DPoP proof on a challenge, token, account-creation or passkey-login request is missing or not valid |
 | 400 `use_dpop_nonce` | that request has no fresh server nonce; the answer carries `DPoP-Nonce` |
-| 401 `unauthorized` | a revoked, unknown or expired access token, or a wrong inbox token (these are not told apart). A moved account's ended grant answers 410 before this. A DPoP resource rejection of the access token also sends `WWW-Authenticate: DPoP error="invalid_token", algs="ES256"` |
+| 401 `unauthorized` | a revoked, unknown or expired access token, or a wrong inbox token (these are not told apart). A DPoP resource rejection of the access token also sends `WWW-Authenticate: DPoP error="invalid_token", algs="ES256"` |
 | 401 `invalid_dpop_proof` | the DPoP proof on a resource request is missing or not valid. The answer sends `WWW-Authenticate: DPoP error="invalid_dpop_proof", algs="ES256"` |
-| 403 `forbidden` | missing or wrong enrolment token, a scope or browser grant the route does not allow, a successor that is not linked or has no grant for this key, a freeze that is not live, names another successor or has another thumbprint |
-| 404 `not-found` | no such record, file, inbox item or share, or no inbox key when an item arrives |
-| 409 `exists` | the account, a file with other bytes, or a share id held by another account, already exists. A copied file id the successor already holds with other bytes is the same refusal |
-| 409 `not-ready` | `POST /v1/accounts/moved` names a successor that does not hold its account marker |
+| 403 `device-not-approved` | the account is gated and no device approved this device's DPoP key |
+| 409 `epoch-mismatch` | `POST /v1/account/rotate` does not name the account's next epoch |
+| 409 `devices-mismatch` | `POST /v1/account/rotate` does not name every approved device exactly once |
+| 409 `current-device` | `POST /v1/account/rotate` names the device that asked as the one to remove |
+| 403 `forbidden` | missing or wrong enrolment token, a scope or browser grant the route does not allow |
+| 404 `not-found` | no such record, file, upload, inbox item or share, or no inbox key when an item arrives |
+| 409 `exists` | the account, a file with other bytes, or a share id held by another account, already exists. |
+| 409 `conflict` | a file upload already has a different total length |
+| 409 with `{"offset": current}` | a file upload `PATCH` uses a stale offset or the file is already complete |
 | 409 `inbox-key-changed` | an inbox post whose keys are not the registered inbox key record |
 | 409 `inbox-key-downgrade` | a registration of the same X25519 key that drops an X-Wing key the account already registered. The stored record is unchanged |
 | 409 `rekey-required` | a library snippet write or new invite while the library waits for its owner to rotate the key, or an accept whose invite row still exists |
-| 409 `library-closed` | a write, invite, rotation, activation or owner delete on a closed library, or an accept whose invite row still exists. A member leaving a closed library answers 204 and does not set `rekeyRequired` |
 | 409 `rotation` | a library rotation whose parent already has a committed rotation with a different id |
-| 410 `moved` | the account was marked as moved. After the origin check and DPoP verification, this comes before expiry or OIDC. The body is `{"error":"moved","successor":"<account id>"}`. A public share answers 404 instead |
 | 412 `conflict` | the record is not at the position the write named; the answer carries the current record |
-| 413 `too-large` | over a size limit from `/v1/info`, or an inbox item that will not fit |
-| 423 `frozen` | writes are frozen, including a new grant, shared-library mutations, inbox-key registration and passkey changes. Revoking a grant, signing out and refresh still work |
+| 413 `too-large` | over a size limit from `/v1/info`, an upload `PATCH` over 4 MiB, or an inbox item that will not fit |
+| 413 `file-too-large` | a resumable upload's declared length exceeds `maxFileBytes` |
+| 413 `quota-exceeded` | the write would take the account over its storage quota (`accountQuotaBytes`, 10 GiB unless the operator set another). Nothing was stored. Deleting items or files frees space |
 | 429 `slow-down` | rate limit, or a full inbox, token list, grant list or share list; `Retry-After` says how long |
 
 **Info.** No credential. `GET /v1/info` returns `{"versions":[1], "maxRecordBytes":N, "maxFileBytes":N,
-"maxWaitSeconds":N, "push":true|false, "oidc":{"issuer","clientId"}?}`. It does not say whether
-anyone supports ML-KEM.
+"maxWaitSeconds":N, "push":true|false, "resumableUpload":true, "oidc":{"issuer","clientId"}?, "web":"https://…"?,
+"features":["pairing-2","devices","enrol-invites","key-rotation","notice-push"]}`. It does not say whether anyone supports ML-KEM.
 
 **Sign-in.** `POST /v1/oauth/challenge` and `POST /v1/oauth/token` are
 `application/x-www-form-urlencoded`. Answers are JSON with `Cache-Control: no-store`. A 429 from
@@ -1322,88 +1477,29 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   a 32-byte X25519 public key, both unpadded base64url. `expiresAt` is seconds since 1970, 60
   seconds ahead. For an unknown account the challenge and the token request do the same work as
   for a known one, using a fixed dummy authority public key. The token request then answers 400
-  `invalid_grant`. A moved account is not unknown: the challenge and the token answer 410 `moved`
-  with `{"error":"moved","successor":"<account id>"}`.
+  `invalid_grant`.
 - `POST /v1/oauth/token` with `grant_type` `urn:yank:params:oauth:grant-type:authority`,
   `challenge_id`, `proof` (32 bytes, unpadded base64url), `name` and `kind` (`app` or `browser`).
   Answers 200 `{"access_token","token_type":"DPoP","expires_in":600,"refresh_token","grant_id"}`.
   `grant_id` is 32 lowercase hex characters. The grant's scope is `account`. One account and one
   key thumbprint have at most one grant; a new grant for that pair ends the earlier one first.
   Grants whose refresh token has expired do not count toward the limit of 64, and the limit is
-  checked after that replacement. Past it, the answer is 429. A new grant on a frozen account
-  answers 423.
+  checked after that replacement. Past it, the answer is 429.
 - `POST /v1/oauth/token` with `grant_type` `refresh_token` and `refresh_token`. The DPoP
   thumbprint must be the one bound to that refresh token. Answers 200 with the same fields and no
-  `refresh_token`. Refresh works during a freeze. A revoked or unknown refresh token answers 400
-  `invalid_grant`. A refresh token from an ended grant on a moved account answers 410 `moved`
-  with `{"error":"moved","successor":"<account id>"}` once the DPoP proof verifies, and before
-  expiry or an OIDC check. The refresh grant is exempt from the OIDC gate.
+  `refresh_token`. A revoked or unknown refresh token answers 400
+  `invalid_grant`. The refresh grant is exempt from the OIDC gate.
 
 **Accounts.**
 - `POST /v1/accounts` is form-encoded, with a DPoP proof and a server nonce. Fields are `account`
   (the new account id, 32 lowercase hex), `authority_key` (the 32-byte authority public key,
   unpadded base64url) and `name`. A new account also sends `Yank-Enrol: <the operator's token>`.
-  A staged successor sends no enrolment token and instead sends the old account's access token,
-  scope `account`. Sending the enrolment token and an access token together answers 400
-  `bad-request`. Sending neither answers 403 `forbidden`. Staging a successor is allowed only
-  while the old account is frozen by the same key thumbprint as this token. The new id must be
-  one that freeze named. A different thumbprint, or an account that is not frozen, answers 403.
-  The server records the successor as linked to the old account. More than one staged successor
-  may be linked, all under that thumbprint. The device's grant on the old account stays. The
-  issued grant has kind `app` and scope `account`. Answers 201 with the token
+  The issued grant has kind `app` and scope `account`. Answers 201 with the token
   answer from the authority grant, so the creating device is signed in. The same account id and
   the same authority public key again answers 200 and issues no new token; the device signs in
   with the authority grant. A different authority public key, or an id already in use, answers
-  409. A key the server cannot use answers 400. A request with `Origin` answers 401. An account
-  made this way from an old account is staged: the server deletes it when the old account moves
-  to another successor, or seven days after its creation if the old account has not moved to it.
-- `POST /v1/accounts/freeze` carries the old account's access token (scope `account`) and
-  `{"successor":"<32 hex>"}`. The freeze records that token's key thumbprint. Renewing a freeze
-  that is still in force needs the same thumbprint; a different one answers 403. A freeze attempt
-  lasts at most 24 hours from its first freeze, renewals included, and does not run past that
-  time. A freeze after the attempt ends, including one at that moment, is a new attempt and records the thumbprint of the token that starts it. Revoking the grant
-  that holds the freeze ends the freeze at once. The server remembers every such id until the
-  freeze lapses, at most 64 per attempt; naming a further new id answers 429 `slow-down`. An id that already belongs to another account, and is not a staged successor of
-  this one, answers 409. The freeze refuses writes for one hour from its start: records, files, inbox
-  posts and deletes, inbox-token changes, inbox-key registration, passkey registration, seed
-  updates and revocation, share creates and deletes, shared-library mutations (`POST /v1/libraries`,
-  `DELETE /v1/libraries/{id}`, invites, accept, leave, rotate, activations and snippet writes),
-  and new grants (423).
-  Revoking a grant, signing out and refresh keep working. Reads stay, and a public open of a
-  share still works. Answers 204.
-- `POST /v1/accounts/moved` carries the old account's access token (scope `account`),
-  `{"successor":"<32 hex>"}` and `If-Match: "<position>"`. The named successor must already hold
-  its account marker, the record in collection `account` whose id is 16 zero bytes, and must
-  already have a grant bound to that token's key thumbprint. The old account must have a live
-  freeze bound to that same thumbprint, and the freeze must name that successor. The server checks
-  that live freeze, the recorded link, that same-key grant and the predecessor position in one
-  atomic step. A freeze that is not live, a thumbprint that does not match, a freeze that names
-  another successor, a successor that is not linked, or a successor with no grant for this key,
-  answers 403. Without the account marker the answer is 409 `not-ready`. When more than one of
-  these fails, 403 comes before 409 `not-ready`, and that comes before 412. The newest position
-  is the highest position any record holds, or 0. It marks the old account as moved when that
-  position is the one named. Answers 204, or 412 with `{"error":"conflict","position":N}`. A
-  second device, with a different key, cannot move this successor. Moving does not carry a
-  library or a passkey. In the same restart-safe step, the server deletes every passkey on the
-  old account, removes that account from every library it belongs to, and deletes the pending
-  invites of those libraries. A library it owns is closed in that step, together with that
-  library's final snippet generation: a snippet write that races the close is in that generation
-  or is refused with 409 `library-closed`. A closed library accepts no invite, rotation, activation or
-  write. A member may still leave it, answering 204 without setting `rekeyRequired`. Its remaining members may `GET` changes, snippets and history for 30 days, and then the
-  server deletes the library. A library the old account does not own stays open, with that
-  account removed and `rekeyRequired` set, the same as a voluntary leave. Nothing is copied onto
-  the successor: no membership, no `libraries` record, no pin, no invite and no rotation. A
-  repeated move finishes whatever a crash left undone and still copies none of it. The move ends every grant on the old account. The
-  server keeps those token hashes until it deletes the account. After the origin check and DPoP
-  verification, a later request that presents one, refresh included, answers 410 `moved` with
-  `{"error":"moved","successor":"<account id>"}` before any expiry or OIDC check. An authority
-  challenge or token for the moved account answers 410 `moved` with the successor too. A proof
-  that does not verify does not receive that body. From then on every other DPoP request to the
-  old account answers the same way, a waiting `changes` request included. The device that asked
-  to move to its own successor treats 410 naming that successor as success. A public share is the
-  exception and answers 404. The server deletes the old account 30 days later. An ordinary
-  revocation deletes the hashes. A later use of an access token from it answers 401. A later use
-  of its refresh token answers 400 `invalid_grant`.
+  409. A key the server cannot use answers 400. A request with `Origin` answers 401. Sending neither the enrolment token
+  nor a valid invite answers 403 `forbidden`; sending an `Authorization` header as well answers 400 `bad-request`.
 
 **Records.** Every request under this heading takes an access token of scope `session` or `account`.
 - `PUT /v1/records/{collection}/{id}` with the ciphertext as the body and the write salt in
@@ -1424,36 +1520,67 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   "next":C,"more":bool}` for the weekly check, ordered by collection and id.
 
 **Files.** Uploading, downloading and deleting take an access token of scope `session` or `account`.
-- `PUT /v1/files/{id}` stores the sealed chunks, one after another, as the body. Answers 201.
-  Sending the same bytes again answers 200; other bytes answer 409.
+- `POST /v1/files/{id}/upload` starts or resumes a file upload and returns the stored offset (section 6).
+- `PATCH /v1/files/{id}/upload` appends complete sealed chunks at `Yank-Upload-Offset`. The final
+  patch commits the file. `DELETE /v1/files/{id}/upload` cancels a pending upload.
+- `PUT /v1/files/{id}` stores a sealed file as one body, starting with its version byte. Answers 201.
+  A successful whole-file upload replaces any pending upload of that id. Sending the same bytes
+  again answers 200. Other bytes answer 409.
 - `GET /v1/files/{id}` returns them and honours `Range`. `DELETE /v1/files/{id}` removes one.
-- `POST /v1/files/copy` carries the old account's access token (scope `account`) and
-  `{"successor":"<32 hex>","ids":[...]}`. The named successor must already have a grant bound to
-  that token's key thumbprint. The old account must have a live freeze bound to that same
-  thumbprint, and the freeze must name that successor. The server checks that live freeze, the recorded
-  link and that same-key grant in one atomic step. Copy has no predecessor position. It copies
-  those files from the old account into that successor and answers 200 with the ids it copied.
-  A file id the successor already holds is included when the bytes are identical, the same rule
-  as `PUT /v1/files/{id}`. Other bytes answer 409 `exists`, and the server copies none of the
-  named files. A freeze that is not live, a thumbprint that does not match, a freeze that names
-  another successor, a successor that is not linked, or a successor with no grant for this key,
-  answers 403. A second device, with a different key, cannot copy into this successor.
 
 **Pairing.** No credential. The pairing id is 32 hex characters.
 - `POST /v1/pairing/request` with `{"id","message"}` stores a request. Up to four may wait.
-- `POST /v1/pairing/response` with `{"id","message"}` stores the one response, which cannot be
-  replaced.
+- `POST /v1/pairing/response` with `{"id","message"}` stores a response. Up to two may wait
+  (pairing 2 posts an ack and a seed); a stored response cannot be replaced.
 - Both answer 204, also when the same message is sent again.
 - `POST /v1/pairing/fetch` with `{"id","kind":"request"|"response"}` returns `{"messages":[...]}`,
-  empty when there is none. Fetching removes nothing.
+  empty when there is none, and all stored responses in the order they came. Fetching removes nothing.
+- Pairing 2 messages: the hello (label `pairing-hello`) in a request, the ack (label `pairing-ack`) and the
+  seed (as pairing 1) in responses.
+- `GET /v1/devices` (session access) returns `{"gated":bool,"epoch":n,"recovery":bool,"recoverySetAt":n,"recoveryData":{"handle","key","sealKey","mac"},"devices":[{"id","name","kind",
+  "createdAt","lastUsedAt","lastSeenAt","current","requestHash","thumbprint","wrapKey","mac","wrapPending"}]}`: the approved devices,
+  and every signed-in client that is not approved, such as a browser with a passkey. `epoch` counts rotations;
+  `recovery` is true once the account has a recovery key of its own, and `recoveryData` (present then) is its public
+  data; every time in this answer is seconds since 1970; `recoverySetAt` (seconds) is when it was
+  last set, and is absent for an account without one. `lastSeenAt` (seconds) is the device's last authenticated
+  request, which the server writes at most once an hour, so a client can say "Up to date" while it is recent and
+  "Can't reach it since <date>" once it is more than a day old. `requestHash`, `thumbprint`, `wrapKey`, `mac`
+  and `wrapPending` appear when set; `wrapPending` is true while the device has not collected its wrap.
+- `POST /v1/devices/approve` (scope `account`, browser or app) with `{"thumbprint":base64url of 32 bytes,"name","kind":"app"|"browser"}`
+  answers 204, and takes `"requestHash"`, `"wrapKey"` and `"mac"` (unpadded base64url, the last two together).
+  A device cannot be removed except by `POST /v1/account/rotate`.
+- `POST /v1/devices/wrap-key` with `{"wrapKey","mac","ref"}` sets the caller's own wrap key and mac and answers 204.
+  The device keeps the name and kind its approver gave it, because the mac covers them. `ref`, the SHA-256 of
+  `F("yank-sync/1/device-ref", device id)` in base64url, names the device in the encrypted device list; the server
+  keeps it only if the device has none yet.
+- `POST /v1/recovery` with `{"handle","key","sealKey","mac","blob"}` stores the first recovery data of an account that has none, turns
+  the gate on, and answers 204, or 409 `exists`. `POST /v1/recovery/replace` takes the same body plus `"epoch"`, the epoch of the chain the blob seals,
+  replaces existing recovery data and answers 204, 404 `not-found` when there is none, or 409 `epoch-mismatch` when
+  `epoch` is not the account's epoch. Both answer 409 `exists` when the handle belongs to another account.
+- `POST /v1/account/rotate` (scope `account`, app) switches the account's key as described in section 5:
+  `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"handle","key","sealKey","mac","blob"},
+  "sender":{"thumbprint","wrapKey","macs":[min(e+2,16)-1 macs],"name","kind"},"wraps":[{"id","wrapKey","mac","wrapped"}],
+  "drop":[ids]}` answers 204 (`e` is the account's epoch, the number of rotations so far, as `GET /v1/devices` returns
+  it; there is no upper limit), 409 `epoch-mismatch`,
+  409 `devices-mismatch` when the request does not name every approved device once, 409 `recovery-required` when the
+  account has no recovery data, 409 `exists` when the new recovery handle belongs to another account, 409 `current-device` when
+  `remove` is the caller, or 400 `bad-request`. The caller's own entry in `wraps` has an empty `wrapped`; it carries
+  the caller's new mac. `wrapped` is at most 512 bytes. The server gates the account.
+- `GET /v1/devices/self/wrap` answers `{"epoch","sender":{"thumbprint","wrapKey","macs","name","kind"},"wrapped"}` for the caller, or 404 `not-found`;
+  `DELETE /v1/devices/self/wrap` answers 204.
+- `POST /v1/recovery/fetch` with `{"handle"}` (no credential, rate limited) answers `{"account","epoch","blob"}` or
+  404 `not-found`. `POST /v1/oauth/token` with `recovery=1` checks the authority proof against the recovery key
+  and admits the device's DPoP key.
+- 403 `device-not-approved` answers `POST /v1/oauth/token` for a valid authority proof from a key that no device
+  approved on a gated account. The challenge is consumed.
 - The hash of a request, where section 5 uses one, is the SHA-256 of the decoded `message` bytes.
 - Everything under a pairing id is deleted ten minutes after its first message.
 
 **Push.** Access token of scope `account`. `POST /v1/push` with
-`{"handle","kind":"clip"|"wake","payload"}` asks the relay to
-notify one device. `payload` is present only for `clip`. The server passes it on unchanged and
+`{"handle","kind":"clip"|"notice"|"wake","payload"}` asks the relay to
+notify one device. `payload` is present only for `clip` and `notice`. The server passes it on unchanged and
 stores no handle: the device that sends a clip or makes a change reads the phone's handle from
-the encrypted list of devices and asks. Answers 202, or the relay's own error status.
+the encrypted list of devices and asks. Answers 202, or 400, 404 or 413 as the relay does, 429 when the relay asks to slow down, and 502 `bad-gateway` for any other relay answer.
 
 **Inbox key.** `PUT /v1/inbox/key` with `{"record"}`, the inbox key record (Appendix C) in unpadded
 base64url. Answers 204. A record this document does not accept answers 400. Once the account has
@@ -1482,8 +1609,7 @@ origin in `webOrigins`, may call these routes.
   32 bytes for a classical post and 1120 bytes for a hybrid post.
   Answers 201 `{"id"}`. Any other content type answers 400. A post whose keys are not the
   registered record, or a hybrid post when the record has no X-Wing key, answers 409
-  `inbox-key-changed`. An id in use answers 409 `exists`. No inbox key answers 404. A frozen
-  account answers 423. More than 1024 waiting items, or the per-token rate, answers 429.
+  `inbox-key-changed`. An id in use answers 409 `exists`. No inbox key answers 404. More than 1024 waiting items, or the per-token rate, answers 429. The server drops an inbox item that has waited 30 days, so items no device can import never fill the inbox for good. A client deletes an item it can never import (a bad payload or a refused `save`) and keeps only an item that waits for another device.
 - `POST /v1/inbox/email` with an `email` inbox token and `Content-Type: message/rfc822`. The body is
   the raw RFC 822 email message. The server extracts subject, sender, plain-text body (or HTML
   converted to plain text) and up to 32 attachments whose sealed file size (`1 + len + chunks × 16`)
@@ -1491,7 +1617,7 @@ origin in `webOrigins`, may call these routes.
   (the hybrid construction when that record has an X-Wing key, and the classical construction
   when it does not), and answers 201 `{"id"}`. Messages with oversized text or attachments (counting
   sealing overhead) or more than 32 attachments answer 413 `too-large` rather than silently dropping
-  attachments. No inbox key answers 404. A frozen account answers 423. More than 1024 waiting items,
+  attachments. No inbox key answers 404. More than 1024 waiting items,
   or the per-token rate, answers 429.
 - `GET /v1/inbox?after=I&limit=L` answers 200 `{"items":[{"id","enc","ciphertext","receivedAt",
   "source","kind"}],"next","more"}`. `source` and `kind` are the name and kind of the token that
@@ -1523,14 +1649,13 @@ the caller's own takes scope `account`. Lookups stay inside the token's account.
   404, not 403. It then checks scope. A grant may delete itself. A scope `session` grant that
   names another grant in that account answers 403. A grant of scope `account` may revoke other
   grants, and a browser grant of that scope may do so too. It answers 204. It ends that grant's
-  refresh token and every access token issued from it at once. Revoking the grant that holds a
-  live freeze ends that freeze. Revoking works during a freeze. An ordinary revocation deletes
+  refresh token and every access token issued from it at once. An ordinary revocation deletes
   the token hashes. A later use of an access token from it answers 401. A later use of its
   refresh token answers 400 `invalid_grant`.
 
 **Web passkeys.**
 - `GET /v1/web/passkeys` (access token of scope `session` or `account`) answers 200
-  `{"rpId","userId","passkeys":[{"id","credentialId","userId","name","hasPrf","hasWrappedSeed","seedInvalidated","created","lastUsed"?}]}`.
+  `{"rpId","userId","passkeys":[{"id","credentialId","userId","name","hasPrf","hasWrappedSeed","created","lastUsed"?}]}`.
 - `POST /v1/web/passkeys/register/begin` (access token of scope `account`; configured `webOrigins` allowed) answers 200
   `{"challengeId","publicKey"}` with `Cache-Control: no-store`.
 - `POST /v1/web/passkeys/register/finish` (access token of scope `account`; configured `webOrigins` allowed) with
@@ -1551,7 +1676,7 @@ the caller's own takes scope `account`. Lookups stay inside the token's account.
   or `{"status":"pairing-required","reason":"no-prf"|"unwrapped","accountId","passkeyId","credentialId","hasPrf"}`.
   The server consumes the challenge atomically when it issues the grant. It does not consult a
   signature counter for single use. `pairing-required` consumes the challenge and issues no
-  tokens. A frozen account answers 423 and the challenge is not consumed. The `ok` answer's grant
+  tokens. The `ok` answer's grant
   has kind `browser` and scope `session`, bound to the proof's key and to the passkey. Replacing
   that grant with an authority grant on the same account and key thumbprint keeps the passkey
   association. An unknown or revoked credential answers 401 `unauthorized`. A DPoP proof this
@@ -1587,12 +1712,7 @@ access token. These routes are exempt from the gate: a CORS preflight, those two
 **Shared snippet libraries.** Every request under this heading takes an access token of scope
 `session` or `account`. Non-members answer 404. A library this document creates has format 2.
 The server stores no other format, and a body whose `format` is not 2 answers 400 `bad-request`.
-On a closed library, a `GET` of the summary, the changes, a snippet or the history still answers
-200 for 30 days after the move that closed it, and 404 once the server has deleted it. An invite,
-a rotation, an activation, a snippet write and an owner delete on a closed library answer
-409 `library-closed`. An accept answers 409 `library-closed` only when the invite row still
-exists; once that row is gone the answer is 404. A non-owner member may leave a closed library,
-and that answers 204 without setting `rekeyRequired`. While `rekeyRequired` is set, a snippet
+While `rekeyRequired` is set, a snippet
 write and a new invite answer 409 `rekey-required`, whatever the epoch. An accept answers 409
 `rekey-required` only when the invite row still exists.
 - `POST /v1/libraries` with `{"id","format":2,"metaSalt","metaCiphertext"}`. `id` is 32 lowercase
@@ -1601,7 +1721,7 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   An account may belong to at most 32 libraries (429). Answers 201 with the library summary
   `{"id","format","owner","epoch","position","metaSalt","metaCiphertext","r"?,"parentR"?,
   "members":[{"accountId","joinedAt","inviteId"?,"record"?,"tag"?}],"keyBox"?,"activation"?,
-  "rekeyRequired"?,"closed"?,"closesAt"?}`. `r` is present only after a rotation has committed,
+  "rekeyRequired"?}`. `r` is present only after a rotation has committed,
   and is that rotation's id, unpadded base64url. `parentR` is present whenever `r` is, and is that
   rotation's parent checkpoint. `inviteId`, `record`, `tag` and `rekeyRequired` are included only
   for the owner. `record` is the accept-time inbox key record (Appendix C): a rotation hashes that
@@ -1609,21 +1729,17 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   `record`, `tag` and `inviteId` are present for a member who joined by invite and omitted for
   the owner. The summary does not carry the member's current inbox key. `keyBox` and
   `activation` are the caller's box and activation for the current epoch, each
-  `{"enc","ciphertext"}`, omitted when the caller has none. `closed` is present and true only
-  on a closed library. `closesAt` is present on a closed library and gives the end of read access
-  in seconds since 1970.
+  `{"enc","ciphertext"}`, omitted when the caller has none.
 - `GET /v1/libraries` answers 200 `{"libraries":[...]}` for every library the caller belongs to.
 - `GET /v1/libraries/{id}` answers 200 with that library's summary.
-- `DELETE /v1/libraries/{id}` (owner only; non-owner answers 403) deletes a library that is not
-  closed and answers 204. A closed library answers 409 `library-closed`.
+- `DELETE /v1/libraries/{id}` (owner only; non-owner answers 403) deletes a library and answers 204.
 - `POST /v1/libraries/{id}/invites` (owner only) with `{"expiresAt","expectedEpoch","r"}`.
   `expiresAt` is in the future and at most 7 days ahead. `r` is the checkpoint the invite is
   issued under, 32 bytes, unpadded base64url. Answers 412
   `{"error":"conflict","epoch":E,"position":P}` if `expectedEpoch` does not match the library's
   current epoch. With a matching epoch, a library that has committed a rotation answers 409
   `rotation` if `r` differs from the current `R`. Up to 16 active invites per library (429).
-  While `rekeyRequired` is set the answer is 409 `rekey-required`. While the library is closed
-  the answer is 409 `library-closed`. These errors leave the invite unstored. Answers 201
+  While `rekeyRequired` is set the answer is 409 `rekey-required`. This error leaves the invite unstored. Answers 201
   `{"id","expiresAt","epoch","r"}` with `Cache-Control: no-store`.
 - `GET /v1/libraries/invites/{inviteId}` returns 200 `{"libraryId","format","owner","epoch","r","metaSalt",
   "metaCiphertext","expiresAt"}` with `Cache-Control: no-store` without consuming the invite, so
@@ -1635,8 +1751,8 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   base64url. This route carries no library id, so a missing invite row cannot be tied to a
   library. When no invite row exists, a caller who is already a member that joined through this
   invite id answers 409 `exists` without replacing the stored record and tag; every other caller
-  answers 404, including after a leave, a removal, a closure or a rotation has deleted the
-  pending invite. `409 rekey-required` and `409 library-closed` apply only when the invite row
+  answers 404, including after a leave, a removal or a rotation has deleted the
+  pending invite. `409 rekey-required` applies only when the invite row
   still exists at the gate check, and then the server does not consume the invite. When the row
   exists, the server validates `record` per section 10 and answers 400 without consuming the
   invite when this document does not accept it. It does not check the tag. An epoch mismatch
@@ -1646,17 +1762,14 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   invite, stores `record`, `tag` and the invite id on the new membership, adds the caller to
   `members` (up to 64 members per library), and answers 200 with the library summary.
 - `DELETE /v1/libraries/{id}/members/{memberId}` removes the caller when `memberId` equals the
-  caller's account id and the caller is not the owner, answering 204. On a library that is not
-  closed, that same transaction sets `rekeyRequired`, deletes every pending invite and refuses
-  further redemptions. On a closed library the leave still answers 204 and does not set
-  `rekeyRequired`. Removing another member requires `POST /v1/libraries/{id}/rotate`.
+  caller's account id and the caller is not the owner, answering 204. That same transaction sets `rekeyRequired`, deletes every pending invite and refuses
+  further redemptions. Removing another member requires `POST /v1/libraries/{id}/rotate`.
 - `POST /v1/libraries/{id}/rotate` (owner only) with `{"expectedEpoch","expectedPosition",
   "expectedMembers":[...],"removeMembers":[...],"parentR","r","epoch","metaSalt","metaCiphertext",
   "keyBoxes":{"<accountId>":{"enc","ciphertext"}},"snippets":[{"id","salt","ciphertext"}]}`.
   `removeMembers` is the set of account ids to remove and may be empty. `parentR` and `r` are
   32 bytes, unpadded base64url. `epoch` is the new epoch and must be `expectedEpoch + 1`.
-  `enc` is 32 bytes. These checks are for this library. The server answers 409 `library-closed`
-  before it looks at `r`. A `r` it has already committed then answers 200 with the summary stored
+  `enc` is 32 bytes. These checks are for this library. A `r` it has already committed then answers 200 with the summary stored
   for that commit and does not change state, even when the body differs. That summary is the one
   recorded for that rotation (its epoch, `r`, `parentR`, members, metadata and the caller's key
   box), not a later summary if the library has since moved to a newer epoch. Otherwise `r` must
@@ -1676,8 +1789,7 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   rotation id was committed, and 404 when it was not. `rotationId` is 64 lowercase hex characters.
   A non-member answers 404. The owner, and any member, may ask.
 - `POST /v1/libraries/{id}/activations` (owner only) with `{"r","activations":{"<accountId>":
-  {"enc","ciphertext"}}}`. `r` must be a committed rotation (404 otherwise). The library must not
-  be closed (409 `library-closed`). `enc` is 32 bytes and `ciphertext` is 16 bytes. An
+  {"enc","ciphertext"}}}`. `r` must be a committed rotation (404 otherwise). `enc` is 32 bytes and `ciphertext` is 16 bytes. An
   `accountId` that is not a survivor of `r`, an `enc` of any other length, or a `ciphertext` of
   any other length, answers 400 and the server stores nothing. The server does not open an
   activation. For an `(r, accountId)` it already stores, it keeps those bytes unchanged, including
@@ -1697,8 +1809,7 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
 - `PUT /v1/libraries/{id}/snippets/{snippetId}` with the ciphertext body, `Yank-Salt`,
   `Yank-Epoch`, and `If-None-Match: *` or `If-Match: "<position>"`. The ciphertext starts with
   `0x02`. Answers 200 `{"position":N,"epoch":E}`. On epoch or position mismatch answers 412
-  `{"error":"conflict","epoch":E,"snippet":{...}|null}`. Up to 1024 snippets per library. A write
-  that races a closure is in the final generation or answers 409 `library-closed`.
+  `{"error":"conflict","epoch":E,"snippet":{...}|null}`. Up to 1024 snippets per library.
 
 ## Appendix B. Requests to the push relay
 
@@ -1707,9 +1818,10 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   `Yank-Handle` renews the same handle. A handle is 32 random bytes and expires after 30 days.
 - `DELETE /v1/register` with the same body and `Yank-Handle` removes the handle. Answers 204
   when removed or 404 when the handle, token or environment does not match.
-- `POST /v1/push` with `{"handle","kind":"clip"|"wake","payload"}`. For `clip` the relay sends
-  Apple a visible notification with a fixed title, `mutable-content` set, and the payload under
-  the key `yank`. For `wake` it sends a background notification with no data. Answers 202.
+- `POST /v1/push` with `{"handle","kind":"clip"|"notice"|"wake","payload"}`. For `clip` and `notice` the
+  relay sends Apple a visible notification with a fixed title (and a fixed body that differs between the
+  two), `mutable-content` set, and the payload under the key `yank`. A `notice` counts against the same
+  hourly limit as a `clip`. For `wake` it sends a background notification with no data. Answers 202.
 - The relay keeps, per handle, only the Apple token, the expiry and counters for its limits. It
   tells servers apart by their network address, for its limits only. A renewal must name the
   same Apple token and environment.
@@ -1723,7 +1835,8 @@ tag. A number inside `F` is 8 bytes, big-endian. `‖` joins bytes.
 
 **The server address** as bytes is `scheme://host:port` in ASCII, and requests go to exactly that
 address. Scheme and host are in lower case. The port is always written: 443 for `https` and 80 for
-`http` when the person gave none. There is no path. An international host name is in its ASCII
+`http` when the person gave none. (A link such as `https://sync.example/pair#…` leaves the default port out; a
+parser gives both forms the same bytes.) There is no path. An international host name is in its ASCII
 (`xn--`) form. An IPv6 address is in square brackets, written as RFC 5952 says: lower case, no
 leading zeros in a group, the longest run of two or more zero groups (the first, on a tie) written
 as `::`, and every group, including the last 32 bits of an IPv4-mapped or IPv4-compatible
@@ -1872,8 +1985,136 @@ this hybrid seal, because the typed confirmation is the classical one. A classic
 answer to a hybrid request is refused: its shape is the 32-byte encapsulated key and the short
 ciphertext, and the new device that sent an ML-KEM key does not open it.
 
-**Records.** The collections are `clips`, `snippets`, `quicklinks`, `memory`, `settings`, `devices`,
-`libraries` and `account`. A clip, snippet, quicklink or memory record has its item's own random id
+**Pairing 2.** Capability bit 0x02 is set in the code. Every label below starts with `yank-sync/1/`.
+
+```
+hello plaintext = F(pkG, mlkemG, thumb, platform, name, wrapKey [, r])  wrapKey 32 bytes; r (16 bytes) only in direction 2; pkG 32 bytes, mlkemG 0 or 1184 bytes, thumb 32 bytes,
+                                                              platform and name UTF-8, 1 to 32 and 1 to 64 bytes
+hello           = 0x01 ‖ nonce ‖ GCM(request key, nonce, hello plaintext, F("yank-sync/1/pairing-hello", pairing id, server address))
+requestHash h   = SHA-256(hello)
+ack key         = Expand(prk, F("yank-sync/1/pairing-ack-envelope-key"), 32)     prk as in the pairing keys above
+shared          = X25519(skS, pkG)
+transcript t    = F("yank-sync/1/pairing-transcript", pairing id, server address, pkS, pkG, mlkemG, h, capability)
+ack prk         = Extract(salt = "yank-sync/1/pairing-ack", ikm = shared)
+mac key         = Expand(ack prk, F("yank-sync/1/pairing-ack-key", t), 32)
+mac             = Extract(salt = mac key, ikm = F("yank-sync/1/pairing-ack-mac", t))           HMAC-SHA-256, 32 bytes
+check bytes     = Expand(ack prk, F("yank-sync/1/pairing-check-digits", t), 4)
+digits          = decimal of (big-endian uint32(check bytes) mod 1000000), left-padded with zeros to 6 characters
+ack             = 0x01 ‖ nonce ‖ GCM(ack key, nonce, F(pkS, r, mac),
+                                     F("yank-sync/1/pairing-ack", pairing id, server address, h))
+```
+
+`F` is the length-prefixed framing used above: each field is a 4-byte big-endian length and the bytes;
+fields of a label are `F(label, …)`. `pkS`, `r` and `capability` are the host's public key, its
+16 random bytes and the capability byte of the code. The guest checks `pkS`, `r` and `capability` against the commitment `C`,
+computes `shared` with `skG`, and compares `mac` in constant time before it shows `digits`. The seed
+response is the one above, with `h` the SHA-256 of the hello; the pairing 1 request shapes are not
+used. Every key here is derived for one pairing and seals one kind of message.
+
+**Key chain, recovery and rotation.** This is the final byte layout of everything draft 14 adds for key rotation. It
+wins over any code. Every label starts with `yank-sync/1/`. Integers are big-endian. An epoch inside `F` is **4 bytes**
+(not 8); a length is the 4-byte length of `F`. `X25519(sk)` is the public key of a private key. HPKE below is the
+authenticated mode (`mode_auth`, mode byte 0x02) of RFC 9180 with DHKEM(X25519, HKDF-SHA256) (KEM 0x0020), HKDF-SHA256
+(KDF 0x0001) and AES-256-GCM (AEAD 0x0002), no pre-shared key, as in Pairing above. `seal(plaintext, to, from, info)`
+means `enc ‖ GCM(key, base nonce, plaintext, aad = info)` with the sender key pair `from`, the recipient public key
+`to` and a fresh ephemeral key; `enc` is 32 bytes.
+
+```
+chain          = K0 ‖ n1 ‖ … ‖ nk                 20 bytes per key, 1 to 16 keys, so 20 to 320 bytes; keys = min(e + 1, 16) for epoch e
+                                                   up to epoch 15 the chain is K0 ‖ K1 ‖ … ‖ Ke; from epoch 16 on it is K0 followed by the
+                                                   newest 15 keys (the chain slides, section 5)
+prk_i          = Extract(salt = "yank-sync/1/seed", ikm = key i of the chain)
+account id     = Expand(prk_0, F("yank-sync/1/account-id"), 16)       push key, inbox key and X-Wing seed also from prk_0
+authority key  = Expand(prk_last, F("yank-sync/1/authority-key"), 32)  X25519; the last key of the chain signs in
+data key_i     = Expand(prk_i, F("yank-sync/1/data-key"), 32)         one per key of the chain; a record is sealed under the
+                                                                      newest data key at the time of writing; a reader tries newest first
+                                                                      (K0's data key last) and gives up when none opens
+```
+
+*Wrap key pair of a device* (long term, never sent; only the public key is):
+
+```
+secret         = 20 random bytes in the keychain or keystore
+dprk           = Extract(salt = "yank-sync/1/device-wrap", ikm = secret)
+wrap private   = Expand(dprk, F("yank-sync/1/device-wrap-key"), 32)
+wrap public    = X25519(wrap private)                                 32 bytes
+```
+
+*In the pairing hello* the wrap public key is the **sixth** field of the hello plaintext, 32 bytes; direction 2 adds the
+16 random bytes `r` as the **seventh** field (Pairing 2 above).
+
+*Device mac* (the registration of a wrap key). `thumbprint` is the 32-byte SHA-256 of the DPoP key's JWK thumbprint
+input, `name` is UTF-8, `kind` is `app` or `browser` in ASCII:
+
+```
+device mac     = HMAC-SHA-256(key = newest data key,
+                   message = F("yank-sync/1/device-mac", account id, thumbprint, wrap public, name, kind))     32 bytes
+registration   = POST /v1/devices/wrap-key {"wrapKey": wrap public, "mac": device mac, "ref": ref}  (unpadded base64url)
+                 or the same two fields on POST /v1/devices/approve
+ref            = SHA-256(F("yank-sync/1/device-ref", device id))                                            32 bytes
+```
+
+*Key wrap* (one per remaining device and rotation, and the only wrap there is: it carries the **whole chain**, so a
+device that missed up to 14 rotations is brought up to date by one wrap). `e1` is the new epoch (the number of
+rotations so far, 4 bytes, no upper limit), `chain1` the new chain, `n1 = min(e1 + 1, 16)` keys:
+
+```
+wrap plaintext = F(e1 as 4 bytes, chain1)                = 00 00 00 04 ‖ e1 ‖ length of chain1 as 4 bytes ‖ chain1     (12 + 20·n1 bytes)
+info = aad     = F("yank-sync/1/key-wrap", account id, e1 as 4 bytes, recipient wrap public, sender wrap public)
+wrapped        = seal(wrap plaintext, to = recipient wrap public, from = sender wrap key pair, info)     enc ‖ ciphertext ‖ tag
+```
+
+`wrapped` is at most 512 bytes (60 + 20·n1 at most). The receiver checks that the plaintext's epoch is `e1`, that the
+length of `chain1` is 20·n1, that its first key is `K0`, that its own newest key is in `chain1` and not the last key,
+and that the keys before it are keys it holds, in the same order.
+
+*Sender entry of a rotation* (`POST /v1/account/rotate`, once for all wraps). `macs` has `n1 − 1` entries. `macs[j]`
+is the device mac of the rotating device's own entry, made with the data key of key `j` of `chain1`, for `j = 0 … n1 − 2`
+(the last key has none). A receiver whose own newest key is key `j` of `chain1` checks `macs[j]` against the mac that
+its own newest data key makes over `thumbprint`, `wrapKey`, `name` and `kind` of the sender entry. Each remaining
+device's own entry carries its device mac under the newest data key of `chain1`, which the receiver checks after
+opening.
+
+*Sliding the chain.* When `chain` already has 16 keys, `chain1 = K0 ‖ chain[2] ‖ … ‖ chain[15] ‖ new key`. Before
+the rotating device sends the request, it makes every record that opens only under the data key of `chain[1]` open
+under the newest data key of `chain` instead (section 5, "The chain slides"). The server never sees a chain: it
+checks `macs` has `min(e1 + 1, 16) − 1` entries, that `to` is `from + 1`, and nothing more.
+
+*Recovery data.* `R` is the 20-byte recovery key. Every rotation brings a new one:
+
+```
+prk_R          = Extract(salt = "yank-sync/1/recovery", ikm = R)
+handle         = Expand(prk_R, F("yank-sync/1/recovery-handle"), 16)
+seal private   = Expand(prk_R, F("yank-sync/1/recovery-seal-key"), 32)        seal public = X25519(seal private)
+authority priv = Expand(prk_R, F("yank-sync/1/recovery-authority-key"), 32)   authority public = X25519(authority priv)
+recovery mac   = HMAC-SHA-256(key = newest data key,
+                   message = F("yank-sync/1/recovery-mac", account id, handle, authority public, seal public))   32 bytes
+info = aad     = F("yank-sync/1/recovery-blob", handle)
+blob           = sender public ‖ seal(chain, to = seal public, from = (fresh sender key pair), info)
+               = 32 bytes ‖ enc (32) ‖ ciphertext (20 to 320 bytes) ‖ tag (16)        a new sender key pair for every blob
+```
+
+The server stores `handle`, `authority public`, `seal public`, `recovery mac` and `blob`. At a rotation the rotating
+device makes a new `R` and sends the whole new
+recovery data: its `handle`, `authority public`, `seal public`, a `blob` of `chain1` sealed to the new `seal public`, and
+a `recovery mac` under the newest data key of `chain1`. The server refuses a rotation whose handle or either public key
+equals the current one. The person's device opens a blob with `seal private`
+and the `sender public` that leads it.
+
+*Passkey-wrapped chain.* `prfSalt` is 32 random bytes, `nonce` 12 random bytes, `credential id` the raw bytes the
+authenticator returned, and `account id` the 16 bytes above:
+
+```
+prf input      = SHA-256("yank-sync/1/passkey-prf")                         the input of the WebAuthn PRF extension
+wrap key       = HKDF-SHA256(ikm = prf output, salt = prfSalt, info = "yank-sync/1/passkey-wrap", 32 bytes)
+wrappedSeed    = nonce ‖ GCM(wrap key, nonce, chain, aad = F("yank-sync/1/passkey-seed", account id, credential id))
+```
+
+`chain` is the whole chain (20 to 320 bytes), so `wrappedSeed` is 48 to 348 bytes. After a rotation a browser uploads the
+new chain again with `PUT /v1/web/passkeys/{id}/seed`.
+
+**Records.** The collections are `clips`, `snippets`, `quicklinks`, `saved`, `notices`, `memory`, `settings`,
+`devices`, `libraries` and `account`. A clip, snippet, quicklink, saved or notice record, or a memory record, has its item's own random id
 (a clip-forget marker in `memory` uses that clip's id). A device record has its device id. A
 `libraries` record has the shared library's id. The settings record and the account marker have the
 id of 16 zero bytes. Memory records carry acted-on text items (cleared when forgotten) and forget
@@ -1917,8 +2158,19 @@ with 32 random bytes of `salt`, `key` and `nonce` taken from `okm` as for a reco
 device id, and a JSON object `{"id", "clip", "text", "expires"}`: a random 16-byte message id in
 unpadded base64url, the clip's 16-byte id likewise, the start of its text and the expiry in
 seconds since 1970. A payload is at most 2048 bytes before it is written as base64url; the text
-is cut between characters to fit. A phone that knows its account has moved shows no text from a
+is cut between characters to fit. A phone that knows its account is gone shows no text from a
 payload.
+
+**A notice sent to a phone.** The `payload` is sealed exactly as a clip: the same `okm`, the same
+`0x01 ‖ salt ‖ GCM(...)` layout, the same additional data, the phone's device id. Only the JSON differs:
+`{"id", "kind":"notice", "type", "title", "body", "notice", "expires"}`. `id` is a random 16-byte message id in
+unpadded base64url, claimed once like a clip's. `kind` is the literal `"notice"`, so a clip message never
+opens as a notice and a notice never opens as a clip. `type` is `keep-awake` or `meeting`. `title` is at
+most 64 characters and `body` at most 240. `notice` is the id of the matching record in the `notices`
+collection, 16 bytes in unpadded base64url, or absent. `expires` is in seconds since 1970, at most one day
+ahead. The payload is at most 2048 bytes before it is written as base64url; the body is cut between
+characters to fit. A phone running an older build cannot read the JSON as a clip and shows the relay's
+fixed text, which is the intended fallback.
 
 **An inbox item.** Two seals. Both are HPKE base mode, one message, no pre-shared key, and `aad`
 is empty. The first nonce is the HPKE base nonce. Padding is the rule under Records. A device

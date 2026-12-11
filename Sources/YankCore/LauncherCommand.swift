@@ -36,11 +36,10 @@ public struct LauncherCommand: Identifiable, Equatable, Sendable {
     let keywords: [String]
     public let defaultAction: Action
     let otherActions: [Action]
-    var hasStableIdentity: Bool
 
     init(
         id: ID, title: String, subtitle: String?, keywords: [String], defaultAction: Action,
-        otherActions: [Action], hasStableIdentity: Bool = true
+        otherActions: [Action]
     ) {
         self.id = id
         self.title = title
@@ -48,7 +47,6 @@ public struct LauncherCommand: Identifiable, Equatable, Sendable {
         self.keywords = keywords
         self.defaultAction = defaultAction
         self.otherActions = otherActions
-        self.hasStableIdentity = hasStableIdentity
     }
 
     public init(id: ID, title: String, subtitle: String? = nil, keywords: [String] = [], defaultAction: Action) {

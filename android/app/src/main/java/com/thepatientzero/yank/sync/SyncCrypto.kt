@@ -10,6 +10,8 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -33,6 +35,11 @@ class InboxNeedsAnotherDeviceException : SyncCryptoException(MESSAGE) {
     }
 }
 
+/**
+ * The keys of an account. [seed] is the whole key chain: one 20-byte key per epoch, the first one made with
+ * the account. [dataKey] and [authorityKey] follow the last key; [retiredDataKeys] are the earlier data keys,
+ * newest first, which still open the records written under them.
+ */
 data class AccountKeys(
     val seed: ByteArray,
     val accountId: ByteArray,
@@ -42,7 +49,9 @@ data class AccountKeys(
     val inboxPrivateKey: ByteArray,
     val inboxPublicKey: ByteArray,
     val xwingSeed: ByteArray,
+    val retiredDataKeys: List<ByteArray> = emptyList(),
 ) {
+    val dataKeys: List<ByteArray> get() = listOf(dataKey) + retiredDataKeys
     val accountHeader: String get() = SyncCrypto.hexEncode(accountId)
     val authorityPublicKey: ByteArray get() = SyncCrypto.x25519PublicFromPrivate(authorityKey)
 }
@@ -64,6 +73,7 @@ data class PairingKeys(
     val pairingId: ByteArray,
     val requestKey: ByteArray,
     val responseKey: ByteArray,
+    val ackKey: ByteArray,
 )
 
 data class PairingOffer(
@@ -97,6 +107,43 @@ data class PairingRequestState(
     val mlkemPublicKey: ByteArray,
 )
 
+/**
+ * What a recovery key opens: the handle its blob is filed under, the key pair that every device seals a new chain to
+ * and only the person's key opens, and the key that signs in.
+ */
+class RecoveryKeys(
+    val handle: ByteArray,
+    val sealPrivateKey: ByteArray,
+    val sealPublicKey: ByteArray,
+    val authorityKey: ByteArray,
+) {
+    val authorityPublicKey: ByteArray get() = SyncCrypto.x25519PublicFromPrivate(authorityKey)
+}
+
+/** A device's long-term key pair for receiving a new account key. */
+class DeviceWrapKeys(
+    val privateKey: ByteArray,
+    val publicKey: ByteArray,
+)
+
+/** The first message of pairing 2, opened by the device that shows the code. */
+class PairingHello(
+    val message: ByteArray,
+    val requestHash: ByteArray,
+    val publicKey: ByteArray,
+    val mlkemPublicKey: ByteArray,
+    val thumbprint: ByteArray,
+    val wrapKey: ByteArray,
+    val name: String,
+    val platform: String,
+)
+
+/** The host's answer to one hello and the six digits it shows. */
+class PairingAck(
+    val message: ByteArray,
+    val digits: String,
+)
+
 data class OpenedPairingRequest(
     val recipientPublicKey: ByteArray,
     val mlkemPublicKey: ByteArray,
@@ -121,6 +168,7 @@ data class SealedShare(
 object SyncCrypto {
     const val PROTOCOL_VERSION: Byte = 0x01
     const val SEED_LENGTH: Int = 20
+    const val KEY_CHAIN_MAX_KEYS: Int = 16
     const val ID_LENGTH: Int = 16
     const val KEY_LENGTH: Int = 32
     const val GCM_NONCE_LENGTH: Int = 12
@@ -128,6 +176,12 @@ object SyncCrypto {
     const val GCM_TAG_LENGTH: Int = 16
     const val FILE_CHUNK_SIZE: Int = 1 shl 20
     const val PAIRING_WINDOW_SECONDS: Long = 600L
+
+    /** Capability bit of a code that starts pairing 2: the same six digits on both devices, nothing typed. */
+    const val PAIRING_V2_CAPABILITY: Byte = 2
+
+    /** Capability bit of a code that the new device shows and an existing device scans; always set with pairing 2. */
+    const val PAIRING_SCANNED_CAPABILITY: Byte = 4
     const val FIXED_RECORD_ID_HEX: String = "00000000000000000000000000000000"
     val FIXED_RECORD_ID: ByteArray = ByteArray(ID_LENGTH)
 
@@ -142,11 +196,24 @@ object SyncCrypto {
     private const val CLASSICAL_REQUEST_SIZE: Int = 1 + GCM_NONCE_LENGTH + KEY_LENGTH + GCM_TAG_LENGTH
     private const val HYBRID_REQUEST_PLAIN_SIZE: Int = 4 + KEY_LENGTH + 4 + SyncPostQuantum.MLKEM_PUBLIC_SIZE
     private const val HYBRID_REQUEST_SIZE: Int = 1 + GCM_NONCE_LENGTH + HYBRID_REQUEST_PLAIN_SIZE + GCM_TAG_LENGTH
-    private const val CLASSICAL_SEALED_SIZE: Int = KEY_LENGTH + 4 + SEED_LENGTH + 4 + 8 + GCM_TAG_LENGTH
-    private const val HYBRID_SEED_CIPHERTEXT_SIZE: Int = 4 + SEED_LENGTH + 4 + 8 + GCM_TAG_LENGTH
-    private const val HYBRID_SEALED_SIZE: Int =
-        KEY_LENGTH + SyncPostQuantum.MLKEM_CIPHERTEXT_SIZE + HYBRID_SEED_CIPHERTEXT_SIZE
+    /** What a sealed key chain adds to its length: the length prefixes, the expiry and the GCM tag. */
+    private const val SEED_PLAINTEXT_OVERHEAD: Int = 4 + 4 + 8
+    private const val CLASSICAL_SEALED_OVERHEAD: Int = KEY_LENGTH + SEED_PLAINTEXT_OVERHEAD + GCM_TAG_LENGTH
+    private const val HYBRID_SEED_OVERHEAD: Int = SEED_PLAINTEXT_OVERHEAD + GCM_TAG_LENGTH
+    private const val RECOVERY_HANDLE_LENGTH: Int = 16
+    private const val EPOCH_LENGTH: Int = 4
     private const val PAIRING_CODE_CHARACTERS: Int = 25
+    private const val UINT32_MASK: Long = 0xFFFFFFFFL
+    private const val PAIRING_HELLO_FIELDS: Int = 6
+    private const val PAIRING_PLATFORM_MAX_BYTES: Int = 32
+    private const val BYTE_MASK: Int = 0xff
+    private const val CONTROL_LIMIT: Int = 0x20
+    private const val DELETE_BYTE: Int = 0x7f
+    private const val PAIRING_CHECK_BYTES: Int = 4
+    private const val PAIRING_CHECK_DIGITS: Int = 6
+    private const val PAIRING_CHECK_MODULUS: Long = 1_000_000L
+    private const val PAIRING_VALID_CAPABILITY_MASK: Int = 7
+    private const val PAIRING_SCANNED_HELLO_FIELDS: Int = 7
     private const val PAIRING_EXPORTER_CONTEXT: String = "yank-sync/1/pairing-pq"
 
     private val CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -407,8 +474,47 @@ object SyncCrypto {
         }
     }
 
-    fun deriveAccountKeys(seed: ByteArray): AccountKeys {
-        if (seed.size != SEED_LENGTH) throw SyncCryptoException("Invalid seed length")
+    fun isKeyChainSize(size: Int): Boolean =
+        size >= SEED_LENGTH && size <= SEED_LENGTH * KEY_CHAIN_MAX_KEYS && size % SEED_LENGTH == 0
+
+    /**
+     * Derives the keys of a key chain. The account id, push key, inbox key and X-Wing seed stay with the first
+     * key; the authority key and the data key follow the last one.
+     */
+    fun deriveAccountKeys(chain: ByteArray): AccountKeys {
+        if (!isKeyChainSize(chain.size)) throw SyncCryptoException("Invalid key chain length")
+        val links = (chain.indices step SEED_LENGTH).map { chain.copyOfRange(it, it + SEED_LENGTH) }
+        val first = deriveSeedKeys(links.first())
+        if (links.size == 1) return first
+        val last = deriveSeedKeys(links.last())
+        return first.copy(
+            seed = chain.copyOf(),
+            authorityKey = last.authorityKey,
+            dataKey = last.dataKey,
+            retiredDataKeys = links.dropLast(1).asReversed().map { deriveSeedKeys(it).dataKey },
+        )
+    }
+
+    /** The keys of a chain, oldest first. */
+    fun chainKeys(chain: ByteArray): List<ByteArray> {
+        if (!isKeyChainSize(chain.size)) throw SyncCryptoException("Invalid key chain length")
+        return (chain.indices step SEED_LENGTH).map { chain.copyOfRange(it, it + SEED_LENGTH) }
+    }
+
+    /** The data key of each key of a chain, oldest first. */
+    fun chainDataKeys(chain: ByteArray): List<ByteArray> = chainKeys(chain).map { deriveSeedKeys(it).dataKey }
+
+    /** How many keys the chain of epoch [epoch] holds: all of them up to 16, then the first key and the newest 15. */
+    fun keysInChain(epoch: Int): Int = minOf(epoch + 1, KEY_CHAIN_MAX_KEYS)
+
+    /** The chain after one more rotation. A full chain keeps its first key and drops the one after it. */
+    fun nextChain(chain: ByteArray, newKey: ByteArray): ByteArray {
+        if (!isKeyChainSize(chain.size) || newKey.size != SEED_LENGTH) throw SyncCryptoException("Invalid key chain length")
+        if (chain.size < SEED_LENGTH * KEY_CHAIN_MAX_KEYS) return concat(chain, newKey)
+        return concat(chain.copyOfRange(0, SEED_LENGTH), chain.copyOfRange(SEED_LENGTH * 2, chain.size), newKey)
+    }
+
+    private fun deriveSeedKeys(seed: ByteArray): AccountKeys {
         val salt = "yank-sync/1/seed".toByteArray(Charsets.US_ASCII)
         val prk = hkdfExtract(salt, seed)
         val accountId = hkdfExpand(prk, frame("yank-sync/1/account-id".toByteArray(Charsets.US_ASCII)), ID_LENGTH)
@@ -725,9 +831,7 @@ object SyncCrypto {
         val digits = readDigits(text, PAIRING_CODE_CHARACTERS)
         val commitment = packDigits(digits.copyOfRange(0, 20))
         val capability = digits[20]
-        if (capability != 0 && capability != SyncPostQuantum.HYBRID_CAPABILITY.toInt()) {
-            throw SyncCryptoException("Invalid pairing capability")
-        }
+        requirePairingCapability(capability.toByte())
         val capabilityByte = capability.toByte()
         val expectedCheck = bitsToDigits(sha256(pairingCheckInput(commitment, capabilityByte)), 4)
         if (!digits.copyOfRange(21, PAIRING_CODE_CHARACTERS).contentEquals(expectedCheck)) {
@@ -760,11 +864,24 @@ object SyncCrypto {
         return packDigits(bitsToDigits(hash, 20))
     }
 
+    /**
+     * Only the ML-KEM, pairing 2 and scanned-code bits are known, and the scanned-code bit needs the
+     * pairing 2 bit. A code with any other bit is not one this app can use.
+     */
     private fun requirePairingCapability(capability: Byte) {
-        if (capability != 0.toByte() && capability != SyncPostQuantum.HYBRID_CAPABILITY) {
+        if (capability.toInt() and PAIRING_VALID_CAPABILITY_MASK.inv() != 0 ||
+            (isScannedCode(capability) && !isPairing2(capability))
+        ) {
             throw SyncCryptoException("Invalid pairing capability")
         }
     }
+
+    /** A code that a new device shows for an existing device to scan. */
+    fun isScannedCode(capability: Byte): Boolean = capability.toInt() and PAIRING_SCANNED_CAPABILITY.toInt() != 0
+
+    fun isPairing2(capability: Byte): Boolean = capability.toInt() and PAIRING_V2_CAPABILITY.toInt() != 0
+
+    private fun isHybrid(capability: Byte): Boolean = capability.toInt() and SyncPostQuantum.HYBRID_CAPABILITY.toInt() != 0
 
     private fun pairingCheckInput(commitment: ByteArray, capability: Byte): ByteArray {
         return frame(
@@ -806,6 +923,7 @@ object SyncCrypto {
             pairingId = hkdfExpand(prk, frame("yank-sync/1/pairing-id".toByteArray(Charsets.US_ASCII)), ID_LENGTH),
             requestKey = hkdfExpand(prk, frame("yank-sync/1/pairing-request-key".toByteArray(Charsets.US_ASCII)), KEY_LENGTH),
             responseKey = hkdfExpand(prk, frame("yank-sync/1/pairing-response-key".toByteArray(Charsets.US_ASCII)), KEY_LENGTH),
+            ackKey = hkdfExpand(prk, frame("yank-sync/1/pairing-ack-envelope-key".toByteArray(Charsets.US_ASCII)), KEY_LENGTH),
         )
     }
 
@@ -974,13 +1092,155 @@ object SyncCrypto {
         }
     }
 
+    fun recoveryKeys(recovery: ByteArray): RecoveryKeys {
+        if (recovery.size != SEED_LENGTH) throw SyncCryptoException("Invalid recovery key length")
+        val prk = hkdfExtract("yank-sync/1/recovery".toByteArray(Charsets.US_ASCII), recovery)
+        val sealPrivateKey = hkdfExpand(prk, frame("yank-sync/1/recovery-seal-key".toByteArray(Charsets.US_ASCII)), KEY_LENGTH)
+        return RecoveryKeys(
+            handle = hkdfExpand(prk, frame("yank-sync/1/recovery-handle".toByteArray(Charsets.US_ASCII)), RECOVERY_HANDLE_LENGTH),
+            sealPrivateKey = sealPrivateKey,
+            sealPublicKey = x25519PublicFromPrivate(sealPrivateKey),
+            authorityKey = hkdfExpand(prk, frame("yank-sync/1/recovery-authority-key".toByteArray(Charsets.US_ASCII)), KEY_LENGTH),
+        )
+    }
+
+    private fun recoveryBlobInfo(handle: ByteArray): ByteArray =
+        frame("yank-sync/1/recovery-blob".toByteArray(Charsets.US_ASCII), handle)
+
+    /**
+     * The mac with which the account's data key vouches for its recovery data, so the server cannot swap in a
+     * seal key of its own. It is made again under the new data key at every rotation.
+     */
+    fun recoveryMac(dataKey: ByteArray, accountId: ByteArray, handle: ByteArray, authorityPublicKey: ByteArray, sealPublicKey: ByteArray): ByteArray =
+        hmacSha256(
+            dataKey,
+            frame("yank-sync/1/recovery-mac".toByteArray(Charsets.US_ASCII), accountId, handle, authorityPublicKey, sealPublicKey),
+        )
+
+    /**
+     * The key chain sealed to a recovery seal public key: the public key of a fresh sender pair, then an HPKE
+     * authenticated seal. Any device can make one, because only the public key is needed; only the person's
+     * recovery key opens it.
+     */
+    fun sealRecoveryBlob(
+        chain: ByteArray,
+        handle: ByteArray,
+        sealPublicKey: ByteArray,
+        senderPrivateKey: ByteArray = x25519GeneratePrivateKey(),
+    ): ByteArray {
+        if (!isKeyChainSize(chain.size)) throw SyncCryptoException("Invalid key chain length")
+        val info = recoveryBlobInfo(handle)
+        return concat(
+            x25519PublicFromPrivate(senderPrivateKey),
+            hpkeAuthSeal(
+                plaintext = chain,
+                recipientPublicKey = sealPublicKey,
+                senderPrivateKey = senderPrivateKey,
+                info = info,
+                aad = info,
+            ),
+        )
+    }
+
+    fun openRecoveryBlob(blob: ByteArray, keys: RecoveryKeys): ByteArray {
+        if (blob.size < KEY_LENGTH + KEY_LENGTH + SEED_LENGTH + GCM_TAG_LENGTH) throw SyncCryptoException("Invalid recovery blob length")
+        val info = recoveryBlobInfo(keys.handle)
+        val chain = hpkeAuthOpen(
+            sealed = blob.copyOfRange(KEY_LENGTH, blob.size),
+            recipientPrivateKey = keys.sealPrivateKey,
+            senderPublicKey = blob.copyOfRange(0, KEY_LENGTH),
+            info = info,
+            aad = info,
+        )
+        if (!isKeyChainSize(chain.size)) throw SyncCryptoException("Invalid key chain length")
+        return chain
+    }
+
+    /** Names a device in the server's device list, so its entry in the encrypted device list can be matched to it. */
+    fun deviceRef(deviceId: ByteArray): ByteArray =
+        sha256(frame("yank-sync/1/device-ref".toByteArray(Charsets.US_ASCII), deviceId))
+
+    /** The device's wrap key pair, derived from a secret that the device keeps in its protected storage. */
+    fun deviceWrapKeys(secret: ByteArray): DeviceWrapKeys {
+        if (secret.size != SEED_LENGTH) throw SyncCryptoException("Invalid wrap secret length")
+        val prk = hkdfExtract("yank-sync/1/device-wrap".toByteArray(Charsets.US_ASCII), secret)
+        val privateKey = hkdfExpand(prk, frame("yank-sync/1/device-wrap-key".toByteArray(Charsets.US_ASCII)), KEY_LENGTH)
+        return DeviceWrapKeys(privateKey, x25519PublicFromPrivate(privateKey))
+    }
+
+    /** The mac with which an approving device vouches for another device's wrap key. The server never holds the data key. */
+    fun deviceMac(
+        dataKey: ByteArray,
+        accountId: ByteArray,
+        thumbprint: ByteArray,
+        wrapKey: ByteArray,
+        name: String,
+        kind: String,
+    ): ByteArray = hmacSha256(
+        dataKey,
+        frame(
+            "yank-sync/1/device-mac".toByteArray(Charsets.US_ASCII),
+            accountId,
+            thumbprint,
+            wrapKey,
+            name.toByteArray(Charsets.UTF_8),
+            kind.toByteArray(Charsets.UTF_8),
+        ),
+    )
+
+    private fun keyWrapInfo(accountId: ByteArray, epoch: Int, recipient: ByteArray, sender: ByteArray): ByteArray = frame(
+        "yank-sync/1/key-wrap".toByteArray(Charsets.US_ASCII),
+        accountId,
+        u32be(epoch),
+        recipient,
+        sender,
+    )
+
+    /** The whole key chain of [epoch], sealed to one device by the device that rotated the key. */
+    fun sealKeyWrap(chain: ByteArray, epoch: Int, accountId: ByteArray, recipient: ByteArray, sender: DeviceWrapKeys): ByteArray {
+        if (epoch < 1 || !isKeyChainSize(chain.size) || chain.size != SEED_LENGTH * keysInChain(epoch)) {
+            throw SyncCryptoException("Invalid key chain length")
+        }
+        val info = keyWrapInfo(accountId, epoch, recipient, sender.publicKey)
+        return hpkeAuthSeal(
+            plaintext = frame(u32be(epoch), chain),
+            recipientPublicKey = recipient,
+            senderPrivateKey = sender.privateKey,
+            info = info,
+            aad = info,
+        )
+    }
+
+    /** Opens a wrap and returns the whole chain it carries; the caller checks how that chain relates to the one it holds. */
+    fun openKeyWrap(wrapped: ByteArray, epoch: Int, accountId: ByteArray, recipient: DeviceWrapKeys, sender: ByteArray): ByteArray {
+        val info = keyWrapInfo(accountId, epoch, recipient.publicKey, sender)
+        val plain = hpkeAuthOpen(
+            sealed = wrapped,
+            recipientPrivateKey = recipient.privateKey,
+            senderPublicKey = sender,
+            info = info,
+            aad = info,
+        )
+        val fields = readFrame(plain, 2)
+        val chain = fields[1]
+        if (epoch < 1 || fields[0].size != EPOCH_LENGTH || readU32be(fields[0], 0) != epoch ||
+            !isKeyChainSize(chain.size) || chain.size != SEED_LENGTH * keysInChain(epoch)
+        ) {
+            throw SyncCryptoException("Invalid key wrap")
+        }
+        return chain
+    }
+
     fun createPairingOffer(
         serverAddress: String,
         nowSeconds: Long,
+        pairing2: Boolean,
         senderPrivateKey: ByteArray = x25519GeneratePrivateKey(),
         random: ByteArray = randomBytes(ID_LENGTH),
     ): PairingOffer {
-        val capability: Byte = if (SyncPostQuantum.mlkemWorks) SyncPostQuantum.HYBRID_CAPABILITY else 0
+        val hybridBit = if (SyncPostQuantum.mlkemWorks) SyncPostQuantum.HYBRID_CAPABILITY.toInt() else 0
+        val pairing2Bit = if (pairing2) PAIRING_V2_CAPABILITY.toInt() else 0
+        val capability = (hybridBit or pairing2Bit).toByte()
         val senderPublicKey = x25519PublicFromPrivate(senderPrivateKey)
         val commitment = pairingCommitment(senderPublicKey, random, capability)
         val code = encodePairingCode(commitment, capability)
@@ -998,36 +1258,100 @@ object SyncCrypto {
         )
     }
 
+    /**
+     * The offer of an existing device that scanned the code a new device shows. The code commits to the
+     * new device's key, so this device's key pair and random bytes are fresh and not part of the code.
+     */
+    fun createScannedOffer(
+        code: String,
+        serverAddress: String,
+        nowSeconds: Long,
+        senderPrivateKey: ByteArray = x25519GeneratePrivateKey(),
+        random: ByteArray = randomBytes(ID_LENGTH),
+    ): PairingOffer {
+        val (commitment, capability) = decodePairingCode(code)
+        if (!isScannedCode(capability)) throw SyncCryptoException("Invalid pairing capability")
+        return PairingOffer(
+            senderPrivateKey = senderPrivateKey,
+            senderPublicKey = x25519PublicFromPrivate(senderPrivateKey),
+            random = random,
+            commitment = commitment,
+            pairingCode = encodePairingCode(commitment, capability),
+            pairingKeys = derivePairingKeys(commitment),
+            serverAddress = serverAddress,
+            expiresAt = nowSeconds + PAIRING_WINDOW_SECONDS,
+            capability = capability,
+        )
+    }
+
     fun createPairingRequest(
         code: String,
         serverAddress: String,
         nowSeconds: Long,
         recipientPrivateKey: ByteArray = x25519GeneratePrivateKey(),
         nonce: ByteArray = randomBytes(GCM_NONCE_LENGTH),
+    ): PairingRequestState = startPairingRequest(code, serverAddress, nowSeconds, recipientPrivateKey, pairing2 = false) {
+            keys, recipientPublicKey, mlkemPublicKey ->
+        val message = sealPairingRequest(recipientPublicKey, mlkemPublicKey, keys, serverAddress, nonce)
+        message to encodeConfirmation(keys.pairingId, serverAddress, recipientPublicKey, mlkemPublicKey)
+    }
+
+    /** The hello of pairing 2: the guest's keys, the thumbprint of its DPoP key, its platform, its name and its wrap key. */
+    fun createPairingHello(
+        code: String,
+        serverAddress: String,
+        nowSeconds: Long,
+        thumbprint: ByteArray,
+        platform: String,
+        name: String,
+        wrapKey: ByteArray,
+        recipientPrivateKey: ByteArray = x25519GeneratePrivateKey(),
+        nonce: ByteArray = randomBytes(GCM_NONCE_LENGTH),
+    ): PairingRequestState = startPairingRequest(code, serverAddress, nowSeconds, recipientPrivateKey, pairing2 = true) {
+            keys, recipientPublicKey, mlkemPublicKey ->
+        val plaintext = frame(
+            recipientPublicKey,
+            mlkemPublicKey,
+            thumbprint,
+            platform.toByteArray(Charsets.UTF_8),
+            name.toByteArray(Charsets.UTF_8),
+            wrapKey,
+        )
+        val aad = frame(
+            "yank-sync/1/pairing-hello".toByteArray(Charsets.US_ASCII),
+            keys.pairingId,
+            serverAddress.toByteArray(Charsets.US_ASCII),
+        )
+        concat(byteArrayOf(PROTOCOL_VERSION), nonce, aesGcmSeal(keys.requestKey, nonce, plaintext, aad)) to ""
+    }
+
+    /** [seal] returns the message to post and the typed confirmation, which is empty in pairing 2. */
+    private fun startPairingRequest(
+        code: String,
+        serverAddress: String,
+        nowSeconds: Long,
+        recipientPrivateKey: ByteArray,
+        pairing2: Boolean,
+        seal: (PairingKeys, ByteArray, ByteArray) -> Pair<ByteArray, String>,
     ): PairingRequestState {
         val (commitment, capability) = decodePairingCode(code)
+        if (isPairing2(capability) != pairing2 || isScannedCode(capability)) {
+            throw SyncCryptoException("Invalid pairing capability")
+        }
         val keys = derivePairingKeys(commitment)
         val recipientPublicKey = x25519PublicFromPrivate(recipientPrivateKey)
-        val mlkemSeed = if (capability == SyncPostQuantum.HYBRID_CAPABILITY && SyncPostQuantum.mlkemWorks) {
+        val mlkemSeed = if (isHybrid(capability) && SyncPostQuantum.mlkemWorks) {
             SyncPostQuantum.generateMlkemSeed()
         } else {
             ByteArray(0)
         }
         val mlkemPublicKey = if (mlkemSeed.isEmpty()) ByteArray(0) else SyncPostQuantum.mlkemPublicKey(mlkemSeed)
-        val message = sealPairingRequest(
-            recipientPublicKey = recipientPublicKey,
-            mlkemPublicKey = mlkemPublicKey,
-            keys = keys,
-            serverAddress = serverAddress,
-            nonce = nonce,
-        )
-        val requestHash = sha256(message)
-        val confirmation = encodeConfirmation(keys.pairingId, serverAddress, recipientPublicKey, mlkemPublicKey)
+        val (message, confirmation) = seal(keys, recipientPublicKey, mlkemPublicKey)
         return PairingRequestState(
             pairingId = keys.pairingId,
             pairingIdHex = hexEncode(keys.pairingId),
             message = message,
-            requestHash = requestHash,
+            requestHash = sha256(message),
             confirmation = confirmation,
             confirmationSpaced = confirmation.replace('-', ' '),
             expiresAt = nowSeconds + PAIRING_WINDOW_SECONDS,
@@ -1041,6 +1365,184 @@ object SyncCrypto {
             mlkemSeed = mlkemSeed,
             mlkemPublicKey = mlkemPublicKey,
         )
+    }
+
+    /** Opens a hello posted to this offer's code. Anything else in the mailbox throws. */
+    fun openPairingHello(offer: PairingOffer, message: ByteArray): PairingHello {
+        val aad = frame(
+            "yank-sync/1/pairing-hello".toByteArray(Charsets.US_ASCII),
+            offer.pairingKeys.pairingId,
+            offer.serverAddress.toByteArray(Charsets.US_ASCII),
+        )
+        val scanned = isScannedCode(offer.capability)
+        val fields = readFrame(
+            openPairingEnvelope(message, offer.pairingKeys.requestKey, aad),
+            if (scanned) PAIRING_SCANNED_HELLO_FIELDS else PAIRING_HELLO_FIELDS,
+        )
+        val publicKey = fields[0]
+        if (scanned &&
+            (fields[6].size != ID_LENGTH ||
+                !MessageDigest.isEqual(pairingCommitment(publicKey, fields[6], offer.capability), offer.commitment))
+        ) {
+            throw SyncCryptoException("Invalid pairing hello")
+        }
+        val mlkemPublicKey = fields[1]
+        val thumbprint = fields[2]
+        val mlkemAllowed = mlkemPublicKey.size == SyncPostQuantum.MLKEM_PUBLIC_SIZE &&
+            isHybrid(offer.capability) &&
+            SyncPostQuantum.mlkemWorks
+        if (publicKey.size != KEY_LENGTH || thumbprint.size != HASH_LENGTH || fields[5].size != KEY_LENGTH ||
+            (mlkemPublicKey.isNotEmpty() && !mlkemAllowed) ||
+            fields[3].size !in 1..PAIRING_PLATFORM_MAX_BYTES ||
+            fields[4].size !in 1..DEVICE_LABEL_MAX_BYTES ||
+            hasControlByte(fields[4])
+        ) {
+            throw SyncCryptoException("Invalid pairing hello")
+        }
+        return PairingHello(
+            message = message,
+            requestHash = sha256(message),
+            publicKey = publicKey,
+            mlkemPublicKey = mlkemPublicKey,
+            thumbprint = thumbprint,
+            wrapKey = fields[5],
+            name = decodeUtf8(fields[4]),
+            platform = decodeUtf8(fields[3]),
+        )
+    }
+
+    /** The host's answer to the hello the person picked, and the digits it shows beside it. */
+    fun createPairingAck(
+        offer: PairingOffer,
+        hello: PairingHello,
+        nonce: ByteArray = randomBytes(GCM_NONCE_LENGTH),
+    ): PairingAck {
+        val secret = x25519SharedSecret(offer.senderPrivateKey, hello.publicKey)
+        val transcript = pairingTranscript(
+            pairingId = offer.pairingKeys.pairingId,
+            serverAddress = offer.serverAddress,
+            hostPublicKey = offer.senderPublicKey,
+            guestPublicKey = hello.publicKey,
+            mlkemPublicKey = hello.mlkemPublicKey,
+            requestHash = hello.requestHash,
+            capability = offer.capability,
+        )
+        val proof = pairingProof(secret, transcript)
+        val aad = frame(
+            "yank-sync/1/pairing-ack".toByteArray(Charsets.US_ASCII),
+            offer.pairingKeys.pairingId,
+            offer.serverAddress.toByteArray(Charsets.US_ASCII),
+            hello.requestHash,
+        )
+        val sealed = aesGcmSeal(offer.pairingKeys.ackKey, nonce, frame(offer.senderPublicKey, offer.random, proof.mac), aad)
+        return PairingAck(message = concat(byteArrayOf(PROTOCOL_VERSION), nonce, sealed), digits = proof.digits)
+    }
+
+    /**
+     * The digits for the guest once the mailbox holds the host's answer to its hello, or null while no
+     * answer is there. An answer from a key that the code does not name, or with a wrong proof, throws.
+     */
+    fun openPairingAck(request: PairingRequestState, responses: List<ByteArray>): String? {
+        val aad = frame(
+            "yank-sync/1/pairing-ack".toByteArray(Charsets.US_ASCII),
+            request.pairingId,
+            request.serverAddress.toByteArray(Charsets.US_ASCII),
+            request.requestHash,
+        )
+        val ackKey = derivePairingKeys(request.commitment).ackKey
+        for (message in responses) {
+            val payload = try {
+                openPairingEnvelope(message, ackKey, aad)
+            } catch (notAnAck: SyncCryptoException) {
+                continue
+            }
+            val fields = unframe(payload, intArrayOf(KEY_LENGTH, ID_LENGTH, HASH_LENGTH))
+            if (!MessageDigest.isEqual(pairingCommitment(fields[0], fields[1], request.capability), request.commitment)) {
+                throw SyncCryptoException("Sender key does not match pairing code")
+            }
+            val transcript = pairingTranscript(
+                pairingId = request.pairingId,
+                serverAddress = request.serverAddress,
+                hostPublicKey = fields[0],
+                guestPublicKey = request.recipientPublicKey,
+                mlkemPublicKey = request.mlkemPublicKey,
+                requestHash = request.requestHash,
+                capability = request.capability,
+            )
+            val proof = pairingProof(x25519SharedSecret(request.recipientPrivateKey, fields[0]), transcript)
+            if (!MessageDigest.isEqual(proof.mac, fields[2])) {
+                throw SyncCryptoException("The other device did not prove it holds the code")
+            }
+            return proof.digits
+        }
+        return null
+    }
+
+    private class PairingProof(val mac: ByteArray, val digits: String)
+
+    private fun pairingTranscript(
+        pairingId: ByteArray,
+        serverAddress: String,
+        hostPublicKey: ByteArray,
+        guestPublicKey: ByteArray,
+        mlkemPublicKey: ByteArray,
+        requestHash: ByteArray,
+        capability: Byte,
+    ): ByteArray = frame(
+        "yank-sync/1/pairing-transcript".toByteArray(Charsets.US_ASCII),
+        pairingId,
+        serverAddress.toByteArray(Charsets.US_ASCII),
+        hostPublicKey,
+        guestPublicKey,
+        mlkemPublicKey,
+        requestHash,
+        byteArrayOf(capability),
+    )
+
+    private fun pairingProof(secret: ByteArray, transcript: ByteArray): PairingProof {
+        val prk = hkdfExtract("yank-sync/1/pairing-ack".toByteArray(Charsets.US_ASCII), secret)
+        val macKey = hkdfExpand(prk, frame("yank-sync/1/pairing-ack-key".toByteArray(Charsets.US_ASCII), transcript), KEY_LENGTH)
+        val mac = hkdfExtract(macKey, frame("yank-sync/1/pairing-ack-mac".toByteArray(Charsets.US_ASCII), transcript))
+        val checkBytes = hkdfExpand(
+            prk,
+            frame("yank-sync/1/pairing-check-digits".toByteArray(Charsets.US_ASCII), transcript),
+            PAIRING_CHECK_BYTES,
+        )
+        val number = (readU32be(checkBytes, 0).toLong() and UINT32_MASK) % PAIRING_CHECK_MODULUS
+        return PairingProof(mac, number.toString().padStart(PAIRING_CHECK_DIGITS, '0'))
+    }
+
+    /** Splits `count` length-prefixed fields of any size and refuses anything left over. */
+    private fun readFrame(bytes: ByteArray, count: Int): List<ByteArray> {
+        var offset = 0
+        val fields = ArrayList<ByteArray>(count)
+        repeat(count) {
+            if (offset + 4 > bytes.size) throw SyncCryptoException("Truncated framed length")
+            val length = readU32be(bytes, offset)
+            offset += 4
+            if (length < 0 || offset + length > bytes.size) throw SyncCryptoException("Truncated framed field")
+            fields.add(bytes.copyOfRange(offset, offset + length))
+            offset += length
+        }
+        if (offset != bytes.size) throw SyncCryptoException("Trailing bytes in framed payload")
+        return fields
+    }
+
+    /** True when UTF-8 text holds a control character: a byte below 0x20 or 0x7f, which no multi-byte character uses. */
+    private fun hasControlByte(bytes: ByteArray): Boolean =
+        bytes.any { byte ->
+            val value = byte.toInt() and BYTE_MASK
+            value < CONTROL_LIMIT || value == DELETE_BYTE
+        }
+
+    private fun decodeUtf8(bytes: ByteArray): String = try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes))
+            .toString()
+    } catch (error: CharacterCodingException) {
+        throw SyncCryptoException("Invalid text in pairing message", error)
     }
 
     fun openPairingRequest(offer: PairingOffer, requestBytes: ByteArray): OpenedPairingRequest {
@@ -1058,7 +1560,7 @@ object SyncCrypto {
                 publicKey to ByteArray(0)
             }
             HYBRID_REQUEST_SIZE -> {
-                if (offer.capability != SyncPostQuantum.HYBRID_CAPABILITY || !SyncPostQuantum.mlkemWorks) {
+                if (!isHybrid(offer.capability) || !SyncPostQuantum.mlkemWorks) {
                     throw SyncCryptoException("Invalid pairing request")
                 }
                 val plaintext = openPairingEnvelope(requestBytes, offer.pairingKeys.requestKey, frame(
@@ -1089,6 +1591,7 @@ object SyncCrypto {
         nonce: ByteArray = randomBytes(GCM_NONCE_LENGTH),
         ephemeralPrivateKey: ByteArray = x25519GeneratePrivateKey(),
     ): ByteArray {
+        if (!isKeyChainSize(seed.size)) throw SyncCryptoException("Invalid key chain length")
         val sealed = if (mlkemPublicKey.isEmpty()) {
             val info = frame(
                 "yank-sync/1/pairing-seed".toByteArray(Charsets.US_ASCII),
@@ -1182,7 +1685,7 @@ object SyncCrypto {
         requestHash: ByteArray,
         ephemeralPrivateKey: ByteArray,
     ): ByteArray {
-        if (offer.capability != SyncPostQuantum.HYBRID_CAPABILITY ||
+        if (!isHybrid(offer.capability) ||
             !SyncPostQuantum.mlkemWorks ||
             mlkemPublicKey.size != SyncPostQuantum.MLKEM_PUBLIC_SIZE
         ) {
@@ -1243,7 +1746,12 @@ object SyncCrypto {
         request: PairingRequestState,
         nowSeconds: Long,
     ): ByteArray {
-        val fields = unframe(payload, intArrayOf(KEY_LENGTH, ID_LENGTH, CLASSICAL_SEALED_SIZE))
+        val fields = readFrame(payload, 3)
+        if (fields[0].size != KEY_LENGTH || fields[1].size != ID_LENGTH ||
+            !isKeyChainSize(fields[2].size - CLASSICAL_SEALED_OVERHEAD)
+        ) {
+            throw SyncCryptoException("Invalid pairing response")
+        }
         val senderPublicKey = fields[0]
         val computedCommitment = pairingCommitment(senderPublicKey, fields[1], request.capability)
         if (!MessageDigest.isEqual(computedCommitment, request.commitment)) {
@@ -1276,9 +1784,14 @@ object SyncCrypto {
         nowSeconds: Long,
     ): ByteArray {
         val fields = try {
-            unframe(payload, intArrayOf(KEY_LENGTH, ID_LENGTH, HYBRID_SEALED_SIZE))
+            readFrame(payload, 3)
         } catch (error: SyncCryptoException) {
             throw SyncCryptoException("Sender key does not match pairing code", error)
+        }
+        if (fields[0].size != KEY_LENGTH || fields[1].size != ID_LENGTH ||
+            fields[2].size < KEY_LENGTH + SyncPostQuantum.MLKEM_CIPHERTEXT_SIZE
+        ) {
+            throw SyncCryptoException("Sender key does not match pairing code")
         }
         val senderPublicKey = fields[0]
         val computedCommitment = pairingCommitment(senderPublicKey, fields[1], request.capability)
@@ -1290,7 +1803,7 @@ object SyncCrypto {
         val mlkemCiphertext = sealed.copyOfRange(KEY_LENGTH, KEY_LENGTH + SyncPostQuantum.MLKEM_CIPHERTEXT_SIZE)
         val seedCiphertext = sealed.copyOfRange(KEY_LENGTH + SyncPostQuantum.MLKEM_CIPHERTEXT_SIZE, sealed.size)
         if (mlkemCiphertext.size != SyncPostQuantum.MLKEM_CIPHERTEXT_SIZE ||
-            seedCiphertext.size != HYBRID_SEED_CIPHERTEXT_SIZE
+            !isKeyChainSize(seedCiphertext.size - HYBRID_SEED_OVERHEAD)
         ) {
             throw SyncCryptoException("Sender key does not match pairing code")
         }
@@ -1459,7 +1972,10 @@ object SyncCrypto {
     }
 
     private fun seedFromPlaintext(plaintext: ByteArray, nowSeconds: Long): ByteArray {
-        val seedAndExpiry = unframe(plaintext, intArrayOf(SEED_LENGTH, 8))
+        val seedAndExpiry = readFrame(plaintext, 2)
+        if (!isKeyChainSize(seedAndExpiry[0].size) || seedAndExpiry[1].size != Long.SIZE_BYTES) {
+            throw SyncCryptoException("Invalid pairing response")
+        }
         val offerExpiry = readU64be(seedAndExpiry[1], 0)
         if (nowSeconds >= offerExpiry) throw SyncCryptoException("Pairing offer expired")
         return seedAndExpiry[0]
@@ -1558,6 +2074,25 @@ object SyncCrypto {
         )
         val padded = aesGcmOpen(key, nonce, ciphertext.copyOfRange(1, ciphertext.size), aad)
         return unpadJson(padded)
+    }
+
+    /** Opens a record with the newest data key that fits, so records written before a key change still open. */
+    fun openRecordForAccount(
+        writeSalt: ByteArray,
+        ciphertext: ByteArray,
+        keys: AccountKeys,
+        collection: String,
+        recordId: ByteArray,
+    ): ByteArray {
+        var failure: SyncCryptoException? = null
+        for (dataKey in keys.dataKeys) {
+            try {
+                return openRecord(writeSalt, ciphertext, keys.accountId, dataKey, collection, recordId)
+            } catch (error: SyncCryptoException) {
+                failure = failure ?: error
+            }
+        }
+        throw failure ?: SyncCryptoException("No data key opens this record")
     }
 
     fun fileChunkCount(length: Long): Int {

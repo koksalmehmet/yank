@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import AppKit
-import Carbon.HIToolbox
 import SwiftUI
 
 @MainActor
 final class YankWindowController: NSWindowController, NSWindowDelegate {
-    private static let setupSize = NSSize(width: 520, height: 458)
-    private static let settingsSize = NSSize(width: 740, height: 480)
+    private static let setupSize = NSSize(width: 648, height: 400)
+    private static let settingsSize = NSSize(width: 808, height: 500)
 
     private let model: YankWindowModel
     private let sync: YankSyncState
@@ -41,7 +40,7 @@ final class YankWindowController: NSWindowController, NSWindowDelegate {
             model.cancelRecording()
             model.settingsNavigation.show(place, setting: setting)
         } else if model.setup == nil {
-            model.settingsNavigation.show(.sync)
+            model.settingsNavigation.show(.devices)
         }
         model.permissions.refresh()
         if window.contentViewController == nil {
@@ -71,7 +70,7 @@ final class YankWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func openJoinLibrary(link: String) {
-        open(.sync)
+        open(.devices)
         guard model.setup == nil else { return }
         sync.pendingJoinLibraryLink = link
         if case .active = sync.controller?.accountStatus {
@@ -82,12 +81,7 @@ final class YankWindowController: NSWindowController, NSWindowDelegate {
     func recordRegisteredShortcut(_ candidate: ShortcutCandidate) -> Bool {
         if window?.isVisible == true { keycapFeedback.press(Set(candidate.keycaps)) }
         guard window?.isKeyWindow == true || window?.attachedSheet?.isKeyWindow == true else { return false }
-        if model.recordRegisteredShortcut(candidate) { return true }
-        guard window?.isKeyWindow == true, model.setup == nil,
-              candidate.modifiers == HotkeyModifiers(command: true),
-              candidate.keyCode == UInt16(kVK_ANSI_F) else { return false }
-        find()
-        return true
+        return model.recordRegisteredShortcut(candidate)
     }
 
     private func startSetup() {
@@ -142,26 +136,16 @@ final class YankWindowController: NSWindowController, NSWindowDelegate {
         self.window = window
     }
 
-    @objc private func find() {
-        guard window?.isKeyWindow == true, model.setup == nil, sync.sheetTitle == nil, model.recording == nil else { return }
-        model.settingsNavigation.find()
-    }
-
     @objc private func checkForUpdates() {
         UpdateService.shared.checkForUpdates(silent: false)
-        open(.about, setting: LauncherSetting.updates.rawValue)
     }
 
     private func installMenuItems() {
         guard menuItems.isEmpty, let main = NSApp.mainMenu,
-              let app = main.item(at: 0)?.submenu, let edit = main.item(at: 1)?.submenu else { return }
+              let app = main.item(at: 0)?.submenu else { return }
         let updates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
-        let find = NSMenuItem(title: "Find", action: #selector(find), keyEquivalent: "f")
-        for item in [updates, find] { item.target = self }
+        updates.target = self
         app.insertItem(updates, at: 1)
-        let separator = NSMenuItem.separator()
-        edit.addItem(separator)
-        edit.addItem(find)
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -169,7 +153,7 @@ final class YankWindowController: NSWindowController, NSWindowDelegate {
         main.addItem(windowItem)
         windowItem.submenu = window
         NSApp.windowsMenu = window
-        menuItems = [updates, separator, find, windowItem]
+        menuItems = [updates, windowItem]
     }
 }
 
@@ -188,10 +172,10 @@ private struct YankWindowRoot: View {
             }
         }
         .ignoresSafeArea(.container)
-        .tint(AppTheme.active.color)
+        .tint(Color.yankText)
         .background {
             KeyRecorder(
-                isRecording: model.recording != nil,
+                isRecording: model.recording,
                 onRecord: { (keyCode: UInt16, modifiers: HotkeyModifiers) in
                     model.record(ShortcutCandidate(keyCode: keyCode, modifiers: modifiers))
                 },
@@ -202,13 +186,7 @@ private struct YankWindowRoot: View {
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
         }
-        .onExitCommand {
-            if !model.settingsNavigation.query.isEmpty, model.setup == nil {
-                model.settingsNavigation.query = ""
-            } else {
-                close()
-            }
-        }
+        .onExitCommand(perform: close)
         .sheet(item: Binding(
             get: { model.launcher.toolLibrary.downloadApproval.pending },
             set: { if $0 == nil { model.launcher.toolLibrary.downloadApproval.deny() } }
@@ -224,8 +202,8 @@ private struct YankWindowRoot: View {
                                 onDeny: { model.launcher.toolLibrary.review.deny() })
         }
         .onChange(of: sync.sheetTitle) { _, title in
-            if title != nil && model.setup == nil && model.settingsNavigation.place != .sync {
-                model.settingsNavigation.show(.sync)
+            if title != nil && model.setup == nil && model.settingsNavigation.place != .devices {
+                model.settingsNavigation.show(.devices)
             }
         }
         .task {

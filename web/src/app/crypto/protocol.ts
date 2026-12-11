@@ -10,14 +10,21 @@ import {
   frame,
   hexEncode,
   randomBytes,
+  readU32be,
   readU64be,
   u16be,
   u64be,
   unframe,
+  unframeAny,
   utf8Decode,
   utf8Encode,
 } from './bytes';
-import { bitsToDigits, decodePairingCode, encodeConfirmation, packDigits } from './codes';
+import {
+  PAIRING_2_CAPABILITY,
+  bitsToDigits,
+  encodePairingCode,
+  packDigits,
+} from './codes';
 import {
   HYBRID_CAPABILITY,
   MLKEM_CIPHERTEXT_SIZE,
@@ -58,8 +65,24 @@ const HPKE_SUITE_ID = concatBytes(utf8Encode('HPKE'), u16be(0x0020), u16be(0x000
 const HPKE_MODE_BASE = 0x00;
 const HPKE_MODE_AUTH = 0x02;
 
+export const SEED_SIZE = 20;
+export const MAX_KEY_CHAIN_LENGTH = 16;
+
+/** A key chain is one 20-byte key for each of at most 16 epochs, the first epoch's key first. */
+export function isKeyChainSize(length: number): boolean {
+  return length >= SEED_SIZE && length <= SEED_SIZE * MAX_KEY_CHAIN_LENGTH && length % SEED_SIZE === 0;
+}
+
+/** How many keys the chain of epoch `epoch` holds: one per epoch until it is full, then the first and the newest 15. */
+export function chainKeyCount(epoch: number): number {
+  return Math.min(epoch + 1, MAX_KEY_CHAIN_LENGTH);
+}
+
 export interface AccountKeys {
-  readonly seed: Uint8Array<ArrayBuffer>;
+  /** Every epoch's key joined together; the account's whole secret. */
+  readonly chain: Uint8Array<ArrayBuffer>;
+  /** Data keys of every epoch, newest first. A record is sealed under `dataKey` and opened under any of these. */
+  readonly dataKeys: readonly Uint8Array<ArrayBuffer>[];
   readonly accountId: Uint8Array<ArrayBuffer>;
   readonly accountHeader: string;
   readonly authorityKey: Uint8Array<ArrayBuffer>;
@@ -87,8 +110,6 @@ export interface PairingRequestState {
   readonly pairingIdHex: string;
   readonly message: Uint8Array<ArrayBuffer>;
   readonly requestHash: Uint8Array<ArrayBuffer>;
-  readonly confirmation: string;
-  readonly confirmationSpaced: string;
   readonly expires: number;
   readonly address: string;
   readonly privateKey: CryptoKey;
@@ -123,29 +144,41 @@ export interface SealedShare {
   readonly ciphertext: Uint8Array<ArrayBuffer>;
 }
 
-export async function deriveAccountKeys(seed: Uint8Array): Promise<AccountKeys> {
-  if (seed.byteLength !== 20) {
+/** The keys of an account. Identity, push and inbox keys stay with the first key; sign-in and data keys follow the last. */
+export async function deriveAccountKeys(chain: Uint8Array): Promise<AccountKeys> {
+  if (!isKeyChainSize(chain.byteLength)) {
     throw new Error('Invalid seed length');
   }
-  const salt = utf8Encode('yank-sync/1/seed');
-  const [accountId, authorityKey, dataKey, pushKey, inboxKey, xwingSeed] = await Promise.all([
-    hkdfDerive(seed, salt, frame(utf8Encode('yank-sync/1/account-id')), 16),
-    hkdfDerive(seed, salt, frame(utf8Encode('yank-sync/1/authority-key')), 32),
-    hkdfDerive(seed, salt, frame(utf8Encode('yank-sync/1/data-key')), 32),
-    hkdfDerive(seed, salt, frame(utf8Encode('yank-sync/1/push-key')), 32),
-    hkdfDerive(seed, salt, frame(utf8Encode('yank-sync/1/inbox-key')), 32),
-    hkdfDerive(seed, salt, frame(utf8Encode('yank-sync/1/inbox-xwing-seed')), 32),
+  const seeds: Uint8Array<ArrayBuffer>[] = [];
+  for (let offset = 0; offset < chain.byteLength; offset += SEED_SIZE) {
+    seeds.push(asUint8Array(chain.slice(offset, offset + SEED_SIZE)));
+  }
+  const first = seeds[0];
+  const last = seeds[seeds.length - 1];
+  const [accountId, pushKey, inboxKey, xwingSeed, authorityKey] = await Promise.all([
+    deriveFromSeed(first, 'account-id', 16),
+    deriveFromSeed(first, 'push-key', 32),
+    deriveFromSeed(first, 'inbox-key', 32),
+    deriveFromSeed(first, 'inbox-xwing-seed', 32),
+    deriveFromSeed(last, 'authority-key', 32),
   ]);
+  const dataKeys = await Promise.all(seeds.map((seed) => deriveFromSeed(seed, 'data-key', 32)));
+  dataKeys.reverse();
   return {
-    seed: asUint8Array(seed),
+    chain: asUint8Array(chain),
+    dataKeys,
     accountId,
     accountHeader: hexEncode(accountId),
     authorityKey,
-    dataKey,
+    dataKey: dataKeys[0],
     pushKey,
     inboxKey,
     xwingSeed,
   };
+}
+
+function deriveFromSeed(seed: Uint8Array, label: string, length: number): Promise<Uint8Array<ArrayBuffer>> {
+  return hkdfDerive(seed, utf8Encode('yank-sync/1/seed'), frame(utf8Encode(`yank-sync/1/${label}`)), length);
 }
 
 export async function sealRecord(
@@ -180,11 +213,12 @@ export async function sealRecord(
   }
 }
 
+/** Opens a record under the newest data key that fits, so records of every key epoch stay readable. */
 export async function openRecord(
   writeSalt: Uint8Array,
   ciphertext: Uint8Array,
   accountId: Uint8Array,
-  dataKey: Uint8Array,
+  dataKeys: readonly Uint8Array[],
   collection: string,
   recordId: Uint8Array
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -200,14 +234,23 @@ export async function openRecord(
     recordId,
     writeSalt
   );
-  const okm = await hkdfDerive(dataKey, writeSalt, info, 44);
-  const padded = await aesGcmOpen(okm.subarray(0, 32), okm.subarray(32, 44), ciphertext.subarray(1), aad)
-    .finally(() => okm.fill(0));
-  try {
-    return unpadJson(padded);
-  } finally {
-    padded.fill(0);
+  let failure: unknown = new Error('No data key');
+  for (const dataKey of dataKeys) {
+    const okm = await hkdfDerive(dataKey, writeSalt, info, 44);
+    try {
+      const padded = await aesGcmOpen(okm.subarray(0, 32), okm.subarray(32, 44), ciphertext.subarray(1), aad);
+      try {
+        return unpadJson(padded);
+      } finally {
+        padded.fill(0);
+      }
+    } catch (err) {
+      failure = err;
+    } finally {
+      okm.fill(0);
+    }
   }
+  throw failure;
 }
 
 export function fileChunkCount(length: number): number {
@@ -338,33 +381,64 @@ async function hpkeKeySchedule(
   return { key, baseNonce, exporterSecret };
 }
 
+/** The sending device's X25519 key: the private half may be non-extractable. */
+export interface HpkeSender {
+  readonly privateKey: CryptoKey;
+  readonly publicKeyBytes: Uint8Array;
+}
+
+interface HpkeAuthEncapsulation {
+  readonly enc: Uint8Array<ArrayBuffer>;
+  readonly sharedSecret: Uint8Array<ArrayBuffer>;
+}
+
+async function hpkeAuthEncapsulate(
+  recipientPublicKeyBytes: Uint8Array,
+  sender: HpkeSender
+): Promise<HpkeAuthEncapsulation> {
+  const ephemeral = await x25519GenerateKeyPair();
+  const dhE = await x25519SharedSecret(ephemeral.privateKey, recipientPublicKeyBytes);
+  const dhS = await x25519SharedSecret(sender.privateKey, recipientPublicKeyBytes);
+  const kemContext = concatBytes(ephemeral.publicKeyBytes, recipientPublicKeyBytes, sender.publicKeyBytes);
+  const sharedSecret = await hpkeKemExtractAndExpand(concatBytes(dhE, dhS), kemContext);
+  return { enc: ephemeral.publicKeyBytes, sharedSecret };
+}
+
 export async function hpkeAuthSeal(
   plaintext: Uint8Array,
   recipientPublicKeyBytes: Uint8Array,
-  senderPrivateKeyBytes: Uint8Array,
+  sender: HpkeSender,
   info: Uint8Array,
-  aad: Uint8Array = new Uint8Array(0),
-  ephemeralPrivateKeyBytes?: Uint8Array
+  aad: Uint8Array = new Uint8Array(0)
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const senderPrivateKey = await x25519ImportPrivateKey(senderPrivateKeyBytes);
-  const senderPublicKeyBytes = await x25519PublicFromPrivate(senderPrivateKeyBytes);
-  let ephemeralPrivateKey: CryptoKey;
-  let enc: Uint8Array<ArrayBuffer>;
-  if (ephemeralPrivateKeyBytes) {
-    ephemeralPrivateKey = await x25519ImportPrivateKey(ephemeralPrivateKeyBytes);
-    enc = await x25519PublicFromPrivate(ephemeralPrivateKeyBytes);
-  } else {
-    const pair = await x25519GenerateKeyPair();
-    ephemeralPrivateKey = pair.privateKey;
-    enc = pair.publicKeyBytes;
-  }
-  const dhE = await x25519SharedSecret(ephemeralPrivateKey, recipientPublicKeyBytes);
-  const dhS = await x25519SharedSecret(senderPrivateKey, recipientPublicKeyBytes);
-  const kemContext = concatBytes(enc, recipientPublicKeyBytes, senderPublicKeyBytes);
-  const sharedSecret = await hpkeKemExtractAndExpand(concatBytes(dhE, dhS), kemContext);
+  const { enc, sharedSecret } = await hpkeAuthEncapsulate(recipientPublicKeyBytes, sender);
   const { key, baseNonce } = await hpkeKeySchedule(HPKE_MODE_AUTH, sharedSecret, info);
   const ciphertext = await aesGcmSeal(key, baseNonce, plaintext, aad);
   return concatBytes(enc, ciphertext);
+}
+
+/** The sender's side of `hpkeAuthExport`: the encapsulated key and the exported secret for one message. */
+export async function hpkeAuthSenderExport(
+  recipientPublicKeyBytes: Uint8Array,
+  sender: HpkeSender,
+  info: Uint8Array,
+  exportContext: Uint8Array,
+  length = 32
+): Promise<{ readonly enc: Uint8Array<ArrayBuffer>; readonly exporter: Uint8Array<ArrayBuffer> }> {
+  const { enc, sharedSecret } = await hpkeAuthEncapsulate(recipientPublicKeyBytes, sender);
+  try {
+    const schedule = await hpkeKeySchedule(HPKE_MODE_AUTH, sharedSecret, info);
+    try {
+      const exporter = await hpkeLabeledExpand(HPKE_SUITE_ID, schedule.exporterSecret, 'sec', exportContext, length);
+      return { enc, exporter };
+    } finally {
+      schedule.key.fill(0);
+      schedule.baseNonce.fill(0);
+      schedule.exporterSecret.fill(0);
+    }
+  } finally {
+    sharedSecret.fill(0);
+  }
 }
 
 export async function hpkeAuthOpen(
@@ -462,9 +536,10 @@ export async function hpkeBaseOpen(
   return aesGcmOpen(key, baseNonce, ciphertext, aad);
 }
 
-const CLASSICAL_SEALED_SIZE = 32 + 4 + 20 + 4 + 8 + GCM_TAG_SIZE;
-const HYBRID_SEED_CIPHERTEXT_SIZE = 4 + 20 + 4 + 8 + GCM_TAG_SIZE;
-const HYBRID_SEALED_SIZE = 32 + MLKEM_CIPHERTEXT_SIZE + HYBRID_SEED_CIPHERTEXT_SIZE;
+/** What a seal adds to the key chain it carries: its framing, the expiry and the tag, and the encapsulated keys. */
+const SEED_FRAMING_SIZE = 4 + 4 + 8 + GCM_TAG_SIZE;
+const CLASSICAL_SEAL_OVERHEAD = 32 + SEED_FRAMING_SIZE;
+const HYBRID_SEAL_OVERHEAD = 32 + MLKEM_CIPHERTEXT_SIZE + SEED_FRAMING_SIZE;
 
 export async function pairingCommitment(
   senderPublicKey: Uint8Array,
@@ -491,84 +566,42 @@ export async function derivePairingKeys(commitment: Uint8Array): Promise<{
   return { pairingId, requestKey, responseKey };
 }
 
-export async function createPairingRequest(
-  code: string,
-  serverAddress: string,
-  nowSeconds: number,
-  overrideKeyPair?: { readonly privateKey: CryptoKey; readonly publicKeyBytes: Uint8Array<ArrayBuffer> },
-  overrideNonce?: Uint8Array,
-  overrideMlkemSeed?: Uint8Array
-): Promise<PairingRequestState> {
-  const decoded = await decodePairingCode(code);
-  if (!decoded.ok) {
-    throw new Error(`Invalid pairing code: ${decoded.reason}`);
+async function newMlkemKeys(
+  capability: number,
+  overrideSeed?: Uint8Array
+): Promise<{ readonly seed: Uint8Array<ArrayBuffer>; readonly publicKey: Uint8Array<ArrayBuffer> }> {
+  if ((capability & HYBRID_CAPABILITY) === 0 || !(await mlkemWorks())) {
+    return { seed: new Uint8Array(new ArrayBuffer(0)), publicKey: new Uint8Array(new ArrayBuffer(0)) };
   }
-  const commitment = decoded.bytes;
-  const capability = decoded.capability;
-  const { pairingId, requestKey, responseKey } = await derivePairingKeys(commitment);
-  const pair = overrideKeyPair ?? (await x25519GenerateKeyPair());
-  const nonce = overrideNonce ?? randomBytes(GCM_NONCE_SIZE);
-  const mlkemSeed = new Uint8Array(new ArrayBuffer(MLKEM_SEED_SIZE));
-  let mlkemPublic = new Uint8Array(new ArrayBuffer(0));
-  if (capability === HYBRID_CAPABILITY && (await mlkemWorks())) {
-    if (overrideMlkemSeed && overrideMlkemSeed.byteLength === MLKEM_SEED_SIZE) {
-      mlkemSeed.set(overrideMlkemSeed);
-    } else {
-      crypto.getRandomValues(mlkemSeed);
-    }
-    try {
-      mlkemPublic = await mlkemPublicKey(mlkemSeed);
-    } catch (err) {
-      mlkemSeed.fill(0);
-      throw err;
-    }
+  const seed = new Uint8Array(new ArrayBuffer(MLKEM_SEED_SIZE));
+  if (overrideSeed && overrideSeed.byteLength === MLKEM_SEED_SIZE) {
+    seed.set(overrideSeed);
+  } else {
+    crypto.getRandomValues(seed);
   }
-  const hybrid = mlkemPublic.byteLength !== 0;
-  const plaintext = hybrid ? frame(pair.publicKeyBytes, mlkemPublic) : pair.publicKeyBytes;
-  const aadLabel = hybrid ? 'yank-sync/1/pairing-request-pq' : 'yank-sync/1/pairing-request';
-  const aad = frame(utf8Encode(aadLabel), pairingId, utf8Encode(serverAddress));
   try {
-    const ct = await aesGcmSeal(requestKey, nonce, plaintext, aad);
-    const message = concatBytes(new Uint8Array([PROTOCOL_VERSION]), nonce, ct);
-    const requestHash = await sha256(message);
-    const conf = await encodeConfirmation(pairingId, serverAddress, pair.publicKeyBytes, hybrid ? mlkemPublic : undefined);
-    if (!hybrid) {
-      mlkemSeed.fill(0);
-    }
-    return {
-      pairingId,
-      pairingIdHex: hexEncode(pairingId),
-      message,
-      requestHash,
-      confirmation: conf.canonical,
-      confirmationSpaced: conf.spaced,
-      expires: nowSeconds + PAIRING_WINDOW_SECONDS,
-      address: serverAddress,
-      privateKey: pair.privateKey,
-      publicKeyBytes: pair.publicKeyBytes,
-      commitment,
-      capability,
-      mlkemSeed: hybrid ? mlkemSeed : new Uint8Array(new ArrayBuffer(0)),
-      mlkemPublicKey: mlkemPublic,
-      requestKey,
-      responseKey,
-    };
+    return { seed, publicKey: await mlkemPublicKey(seed) };
   } catch (err) {
-    mlkemSeed.fill(0);
+    seed.fill(0);
     throw err;
   }
 }
 
+/**
+ * Opens the seed. `trustedSender` is the existing device's key from the ack the person compared digits for; it
+ * replaces the commitment check when this device made the code, because that code names this device's own key.
+ */
 export async function openPairingResponse(
   responseBytes: Uint8Array,
   request: PairingRequestState,
-  nowSeconds: number
+  nowSeconds: number,
+  trustedSender?: Uint8Array
 ): Promise<Uint8Array<ArrayBuffer>> {
   const mlkemSeed = new Uint8Array(new ArrayBuffer(request.mlkemSeed.byteLength));
   mlkemSeed.set(request.mlkemSeed);
   request.mlkemSeed.fill(0);
   try {
-    return await openPairingResponseWithSeed(responseBytes, request, nowSeconds, mlkemSeed);
+    return await openPairingResponseWithSeed(responseBytes, request, nowSeconds, mlkemSeed, trustedSender);
   } finally {
     mlkemSeed.fill(0);
   }
@@ -578,7 +611,8 @@ async function openPairingResponseWithSeed(
   responseBytes: Uint8Array,
   request: PairingRequestState,
   nowSeconds: number,
-  mlkemSeed: Uint8Array
+  mlkemSeed: Uint8Array,
+  trustedSender: Uint8Array | undefined
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (nowSeconds >= request.expires) {
     throw new Error('Pairing expired');
@@ -606,19 +640,31 @@ async function openPairingResponseWithSeed(
   let random: Uint8Array<ArrayBuffer>;
   let sealed: Uint8Array<ArrayBuffer>;
   try {
-    [senderPublicKey, random, sealed] = unframe(payload, [32, 16, hybrid ? HYBRID_SEALED_SIZE : CLASSICAL_SEALED_SIZE]);
+    [senderPublicKey, random, sealed] = unframeAny(payload, 3);
+    if (
+      senderPublicKey.byteLength !== 32 ||
+      random.byteLength !== 16 ||
+      !isKeyChainSize(sealed.byteLength - (hybrid ? HYBRID_SEAL_OVERHEAD : CLASSICAL_SEAL_OVERHEAD))
+    ) {
+      throw new Error('Invalid pairing response');
+    }
   } catch {
     throw new Error('Sender key does not match pairing code');
   }
-  const computedCommitment = await pairingCommitment(senderPublicKey, random, request.capability);
-  if (!equalBytes(computedCommitment, request.commitment)) {
+  const senderMatches = trustedSender
+    ? equalBytes(senderPublicKey, trustedSender)
+    : equalBytes(await pairingCommitment(senderPublicKey, random, request.capability), request.commitment);
+  if (!senderMatches) {
     throw new Error('Sender key does not match pairing code');
   }
   try {
     const plaintext = hybrid
       ? await openHybridPairingSeed(sealed, senderPublicKey, request, mlkemSeed)
       : await openClassicalPairingSeed(sealed, senderPublicKey, request);
-    const [seed, expiryBytes] = unframe(plaintext, [20, 8]);
+    const [seed, expiryBytes] = unframeAny(plaintext, 2);
+    if (!isKeyChainSize(seed.byteLength) || expiryBytes.byteLength !== 8) {
+      throw new Error('Invalid pairing response');
+    }
     const offerExpiry = readU64be(expiryBytes, 0);
     if (BigInt(nowSeconds) >= offerExpiry) {
       throw new Error('Pairing offer expired');
@@ -629,6 +675,225 @@ async function openPairingResponseWithSeed(
       throw err;
     }
     throw new Error('Sender key does not match pairing code');
+  }
+}
+
+const PAIRING_ACK_SALT = 'yank-sync/1/pairing-ack';
+const MAX_HELLO_PLATFORM_BYTES = 32;
+const MAX_HELLO_NAME_BYTES = 64;
+const THUMBPRINT_SIZE = 32;
+const WRAP_KEY_SIZE = 32;
+const PAIRING_RANDOM_SIZE = 16;
+const BROWSER_DIRECTION_CAPABILITY = 0x04;
+const CHECK_DIGIT_COUNT = 6;
+const CHECK_MODULUS = 1_000_000;
+
+export type PairingHelloState = PairingRequestState & {
+  readonly ackKey: Uint8Array<ArrayBuffer>;
+};
+
+export interface ScanOffer {
+  readonly hello: PairingHelloState;
+  /** The code for `<server address>/pair#<code>`, without separators. */
+  readonly code: string;
+}
+
+interface HelloParams {
+  readonly commitment: Uint8Array<ArrayBuffer>;
+  readonly capability: number;
+  readonly keyPair: { readonly privateKey: CryptoKey; readonly publicKeyBytes: Uint8Array<ArrayBuffer> };
+  /** The seventh hello field of a code that the new device made: the random bytes its code commits to. */
+  readonly random: Uint8Array<ArrayBuffer>;
+  readonly serverAddress: string;
+  readonly nowSeconds: number;
+  readonly thumbprint: Uint8Array;
+  readonly platform: string;
+  readonly name: string;
+  /** The device's long-term X25519 public key for receiving a new account key: the sixth hello field. */
+  readonly wrapKey: Uint8Array;
+}
+
+export async function deriveAckKey(commitment: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  return hkdfDerive(
+    commitment,
+    utf8Encode('yank-sync/1/pairing'),
+    frame(utf8Encode('yank-sync/1/pairing-ack-envelope-key')),
+    32
+  );
+}
+
+async function sealHello(params: HelloParams): Promise<PairingHelloState> {
+  const platformBytes = utf8Encode(params.platform);
+  const nameBytes = utf8Encode(params.name);
+  if (
+    params.thumbprint.byteLength !== THUMBPRINT_SIZE ||
+    params.wrapKey.byteLength !== WRAP_KEY_SIZE ||
+    platformBytes.byteLength < 1 ||
+    platformBytes.byteLength > MAX_HELLO_PLATFORM_BYTES ||
+    nameBytes.byteLength < 1 ||
+    nameBytes.byteLength > MAX_HELLO_NAME_BYTES
+  ) {
+    throw new Error('Invalid device description');
+  }
+  const { pairingId, requestKey, responseKey } = await derivePairingKeys(params.commitment);
+  const ackKey = await deriveAckKey(params.commitment);
+  const { seed: mlkemSeed, publicKey: mlkemPublic } = await newMlkemKeys(params.capability);
+  try {
+    const fields = [params.keyPair.publicKeyBytes, mlkemPublic, params.thumbprint, platformBytes, nameBytes, params.wrapKey];
+    const plaintext = frame(...fields, params.random);
+    const aad = frame(utf8Encode('yank-sync/1/pairing-hello'), pairingId, utf8Encode(params.serverAddress));
+    const nonce = randomBytes(GCM_NONCE_SIZE);
+    const message = concatBytes(new Uint8Array([PROTOCOL_VERSION]), nonce, await aesGcmSeal(requestKey, nonce, plaintext, aad));
+    return {
+      pairingId,
+      pairingIdHex: hexEncode(pairingId),
+      message,
+      requestHash: await sha256(message),
+      expires: params.nowSeconds + PAIRING_WINDOW_SECONDS,
+      address: params.serverAddress,
+      privateKey: params.keyPair.privateKey,
+      publicKeyBytes: params.keyPair.publicKeyBytes,
+      commitment: params.commitment,
+      capability: params.capability,
+      mlkemSeed,
+      mlkemPublicKey: mlkemPublic,
+      requestKey,
+      responseKey,
+      ackKey,
+    };
+  } catch (err) {
+    mlkemSeed.fill(0);
+    throw err;
+  }
+}
+
+/** The new device makes the code, which commits to its own key, and posts its hello for an existing device to scan. */
+export async function createScanOffer(
+  serverAddress: string,
+  nowSeconds: number,
+  thumbprint: Uint8Array,
+  platform: string,
+  name: string,
+  wrapKey: Uint8Array
+): Promise<ScanOffer> {
+  const capability = PAIRING_2_CAPABILITY | BROWSER_DIRECTION_CAPABILITY | ((await mlkemWorks()) ? HYBRID_CAPABILITY : 0);
+  const keyPair = await x25519GenerateKeyPair();
+  const random = randomBytes(PAIRING_RANDOM_SIZE);
+  const commitment = await pairingCommitment(keyPair.publicKeyBytes, random, capability);
+  const hello = await sealHello({
+    commitment,
+    capability,
+    keyPair,
+    random,
+    serverAddress,
+    nowSeconds,
+    thumbprint,
+    platform,
+    name,
+    wrapKey,
+  });
+  const code = (await encodePairingCode(commitment, capability)).replace(/-/g, '');
+  return { hello, code };
+}
+
+export interface PairingAck {
+  readonly digits: string;
+  readonly hostPublicKey: Uint8Array<ArrayBuffer>;
+}
+
+/** The six digits when the message is the existing device's answer to this hello, or null when it is not sealed under the ack key. */
+export async function openPairingAck(
+  messageBytes: Uint8Array,
+  hello: PairingHelloState,
+  nowSeconds: number
+): Promise<PairingAck | null> {
+  if (nowSeconds >= hello.expires) {
+    throw new Error('Pairing expired');
+  }
+  if (messageBytes.byteLength < 1 + GCM_NONCE_SIZE + GCM_TAG_SIZE || messageBytes[0] !== PROTOCOL_VERSION) {
+    return null;
+  }
+  const aad = frame(utf8Encode('yank-sync/1/pairing-ack'), hello.pairingId, utf8Encode(hello.address), hello.requestHash);
+  let payload: Uint8Array<ArrayBuffer>;
+  try {
+    payload = await aesGcmOpen(
+      hello.ackKey,
+      messageBytes.subarray(1, 1 + GCM_NONCE_SIZE),
+      messageBytes.subarray(1 + GCM_NONCE_SIZE),
+      aad
+    );
+  } catch {
+    return null;
+  }
+  let hostPublicKey: Uint8Array<ArrayBuffer>;
+  let mac: Uint8Array<ArrayBuffer>;
+  try {
+    [hostPublicKey, , mac] = unframe(payload, [32, 16, 32]);
+  } catch {
+    throw new Error('Sender key does not match pairing code');
+  }
+  const shared = await x25519SharedSecret(hello.privateKey, hostPublicKey);
+  try {
+    const transcript = pairingTranscript({
+      pairingId: hello.pairingId,
+      address: hello.address,
+      hostPublicKey,
+      guestPublicKey: hello.publicKeyBytes,
+      mlkemPublicKey: hello.mlkemPublicKey,
+      requestHash: hello.requestHash,
+      capability: hello.capability,
+    });
+    const proof = await pairingProof(shared, transcript);
+    if (!equalBytes(proof.mac, mac)) {
+      throw new Error('Sender key does not match pairing code');
+    }
+    return { digits: proof.digits, hostPublicKey };
+  } finally {
+    shared.fill(0);
+  }
+}
+
+export interface PairingTranscriptFields {
+  readonly pairingId: Uint8Array;
+  readonly address: string;
+  readonly hostPublicKey: Uint8Array;
+  readonly guestPublicKey: Uint8Array;
+  readonly mlkemPublicKey: Uint8Array;
+  readonly requestHash: Uint8Array;
+  readonly capability: number;
+}
+
+export function pairingTranscript(fields: PairingTranscriptFields): Uint8Array<ArrayBuffer> {
+  return frame(
+    utf8Encode('yank-sync/1/pairing-transcript'),
+    fields.pairingId,
+    utf8Encode(fields.address),
+    fields.hostPublicKey,
+    fields.guestPublicKey,
+    fields.mlkemPublicKey,
+    fields.requestHash,
+    new Uint8Array([fields.capability])
+  );
+}
+
+/** The keyed proof the host's ack carries and the six digits both devices show, from one key exchange. */
+export async function pairingProof(
+  shared: Uint8Array,
+  transcript: Uint8Array
+): Promise<{ readonly mac: Uint8Array<ArrayBuffer>; readonly digits: string }> {
+  const prk = await hkdfExtract(utf8Encode(PAIRING_ACK_SALT), shared);
+  try {
+    const macKey = await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/pairing-ack-key'), transcript), 32);
+    let mac: Uint8Array<ArrayBuffer>;
+    try {
+      mac = await hkdfExtract(macKey, frame(utf8Encode('yank-sync/1/pairing-ack-mac'), transcript));
+    } finally {
+      macKey.fill(0);
+    }
+    const checkBytes = await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/pairing-check-digits'), transcript), 4);
+    return { mac, digits: String(readU32be(checkBytes) % CHECK_MODULUS).padStart(CHECK_DIGIT_COUNT, '0') };
+  } finally {
+    prk.fill(0);
   }
 }
 
@@ -904,6 +1169,8 @@ export interface OpenedInboxItem {
   readonly sender?: string;
   readonly source?: string;
   readonly kind?: string;
+  /** Set by the browser extension: the item is a page or a note to save, not a clip. */
+  readonly save?: 'page' | 'note';
   readonly receivedAt: number;
   readonly attachments: readonly OpenedInboxAttachment[];
 }
@@ -940,6 +1207,7 @@ export async function openInboxItem(
     readonly sender?: unknown;
     readonly source?: unknown;
     readonly kind?: unknown;
+    readonly save?: unknown;
     readonly receivedAt?: unknown;
     readonly attachments?: unknown;
   };
@@ -968,6 +1236,7 @@ export async function openInboxItem(
     sender: typeof parsed.sender === 'string' ? parsed.sender : undefined,
     source: typeof parsed.source === 'string' ? parsed.source : undefined,
     kind: typeof parsed.kind === 'string' ? parsed.kind : undefined,
+    save: parsed.save === 'page' || parsed.save === 'note' ? parsed.save : undefined,
     receivedAt: parsed.receivedAt,
     attachments,
   };

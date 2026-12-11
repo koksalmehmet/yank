@@ -47,7 +47,14 @@ internal static class Native
     public const int VkShift = 0x10;
     public const int VkSpace = 0x20;
     public const int VkReturn = 0x0D;
+    public const int VkEscape = 0x1B;
     public const int VkV = 0x56;
+    public const int VkC = 0x43;
+    private const uint KeyEventUnicode = 0x0004;
+    private const int TypeBatch = 512;
+    public const int VkLeftWin = 0x5B;
+    public const int VkRightWin = 0x5C;
+    private const int KeyDownBit = 0x8000;
     public const int VkOemComma = 0xBC;
     public const uint KeyEventKeyUp = 0x0002;
     public const uint InputKeyboard = 1;
@@ -66,7 +73,10 @@ internal static class Native
     public const uint EsDisplayRequired = 0x00000002;
     public const int DwmCornerPreference = 33;
     public const int DwmCornerRound = 2;
-    public const int IconSize = 32;
+    public const int IconSize = Mark.TraySize;
+    private const int ChannelMax = 255;
+    private const int PausedMarkPercent = 40;
+    private const int PercentMax = 100;
     private const uint ShgfiIcon = 0x000000100;
     private const uint ShgfiSmallIcon = 0x000000001;
     private const uint ShgfiUseFileAttributes = 0x000000010;
@@ -101,6 +111,25 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern nint GetForegroundWindow();
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetWindowTextW")]
+    private static extern int GetWindowText(nint hwnd, [Out] char[] text, int maxCount);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowTextLengthW")]
+    private static extern int GetWindowTextLength(nint hwnd);
+
+    /// <summary>The title of a window, or empty when it has none.</summary>
+    public static string WindowTitle(nint hwnd)
+    {
+        var length = GetWindowTextLength(hwnd);
+        if (length <= 0)
+        {
+            return "";
+        }
+
+        var buffer = new char[length + 1];
+        return new string(buffer, 0, Math.Max(0, GetWindowText(hwnd, buffer, buffer.Length)));
+    }
+
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
 
@@ -116,6 +145,38 @@ internal static class Native
     [DllImport("kernel32.dll")]
     public static extern bool CloseHandle(nint handle);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessIoCounters(nint process, out IoCounters counters);
+
+    public static ulong? ProcessIoBytes(int processId)
+    {
+        var process = OpenProcess(ProcessQueryLimited, false, (uint)processId);
+        if (process == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            return GetProcessIoCounters(process, out var counters) ? counters.ReadTransferCount + counters.WriteTransferCount + counters.OtherTransferCount : null;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
+
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(nint hwnd);
 
@@ -127,12 +188,6 @@ internal static class Native
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint count, INPUT[] inputs, int size);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
-
-    [DllImport("user32.dll")]
-    private static extern bool ClientToScreen(nint hwnd, ref POINT point);
 
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT point);
@@ -161,8 +216,20 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int key);
 
+    /// <summary>Whether the key is held down right now, whichever window has the focus.</summary>
+    public static bool IsKeyDown(uint key) => (GetAsyncKeyState((int)key) & KeyDownBit) != 0;
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int ellipseWidth, int ellipseHeight);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool Shell_NotifyIcon(uint message, ref NOTIFYICONDATA data);
@@ -290,9 +357,33 @@ internal static class Native
         }
     }
 
-    public static string ForegroundExecutable()
+    public static void ClipRounded(nint hwnd, double radiusDip)
     {
-        var hwnd = GetForegroundWindow();
+        if (!GetWindowRect(hwnd, out var rect))
+        {
+            return;
+        }
+
+        var diameter = DipToPx(radiusDip * 2, GetDpiForWindow(hwnd));
+        var region = CreateRoundRectRgn(0, 0, rect.Right - rect.Left + 1, rect.Bottom - rect.Top + 1, diameter, diameter);
+        if (region == 0)
+        {
+            Log.Write("Window", new InvalidOperationException("The rounded shape could not be made."));
+            return;
+        }
+
+        if (SetWindowRgn(hwnd, region, true) == 0)
+        {
+            DeleteObject(region);
+            Log.Write("Window", new InvalidOperationException("The rounded shape was not applied (" + Marshal.GetLastWin32Error() + ")."));
+        }
+    }
+
+    public static string ForegroundExecutable() => ExecutableOf(GetForegroundWindow());
+
+    /// <summary>The path of the program that owns a window, or empty when it cannot be named.</summary>
+    public static string ExecutableOf(nint hwnd)
+    {
         if (hwnd == 0)
         {
             return "";
@@ -333,35 +424,6 @@ internal static class Native
         }
     }
 
-    public readonly record struct CaretPlace(int X, int Y, bool Known);
-
-    public static CaretPlace ReadCaret()
-    {
-        GetCursorPos(out var cursor);
-        var hwnd = GetForegroundWindow();
-        var thread = hwnd == 0 ? 0 : GetWindowThreadProcessId(hwnd, out _);
-        var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
-        if (thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.hwndCaret == 0)
-        {
-            return new CaretPlace(cursor.X, cursor.Y, false);
-        }
-
-        var width = info.rcCaret.Right - info.rcCaret.Left;
-        var height = info.rcCaret.Bottom - info.rcCaret.Top;
-        if (width <= 0 && height <= 0)
-        {
-            return new CaretPlace(cursor.X, cursor.Y, false);
-        }
-
-        var origin = new POINT { X = info.rcCaret.Left, Y = info.rcCaret.Bottom };
-        if (!ClientToScreen(info.hwndCaret, ref origin))
-        {
-            return new CaretPlace(cursor.X, cursor.Y, false);
-        }
-
-        return new CaretPlace(origin.X, origin.Y, true);
-    }
-
     public readonly record struct WorkArea(int Left, int Top, int Right, int Bottom, uint Dpi);
 
     public static WorkArea WorkAreaAt(int x, int y)
@@ -383,7 +445,12 @@ internal static class Native
         return new WorkArea(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom, dpi);
     }
 
-    public static bool PasteKeystroke(nint target)
+    public static bool PasteKeystroke(nint target) => ControlKeystroke(target, VkV);
+
+    /// <summary>Copies what is selected in the window, by pressing Ctrl+C there.</summary>
+    public static bool CopyKeystroke(nint target) => ControlKeystroke(target, VkC);
+
+    private static bool ControlKeystroke(nint target, int key)
     {
         if (target == 0 || !IsWindow(target))
         {
@@ -404,14 +471,14 @@ internal static class Native
             var inputs = new[]
             {
                 Key(VkControl, false),
-                Key(VkV, false),
-                Key(VkV, true),
+                Key(key, false),
+                Key(key, true),
                 Key(VkControl, true),
             };
             var sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
             if (sent != inputs.Length)
             {
-                throw new InvalidOperationException("The paste keystroke did not land (" + Marshal.GetLastWin32Error() + ").");
+                throw new InvalidOperationException("The keystroke did not land (" + Marshal.GetLastWin32Error() + ").");
             }
 
             return true;
@@ -425,7 +492,73 @@ internal static class Native
         }
     }
 
+    /// <summary>Types text into the window that has the focus, a character at a time, without touching the clipboard.</summary>
+    public static void TypeText(string text)
+    {
+        var inputs = new List<INPUT>(text.Length * 2);
+        foreach (var character in text)
+        {
+            if (character == '\r')
+            {
+                continue;
+            }
+
+            if (character == '\n')
+            {
+                inputs.Add(Key(VkReturn, false));
+                inputs.Add(Key(VkReturn, true));
+                continue;
+            }
+
+            inputs.Add(Character(character, false));
+            inputs.Add(Character(character, true));
+        }
+
+        for (var offset = 0; offset < inputs.Count; offset += TypeBatch)
+        {
+            var batch = inputs.GetRange(offset, Math.Min(TypeBatch, inputs.Count - offset)).ToArray();
+            if (SendInput((uint)batch.Length, batch, Marshal.SizeOf<INPUT>()) != batch.Length)
+            {
+                throw new InvalidOperationException("The text did not land (" + Marshal.GetLastWin32Error() + ").");
+            }
+        }
+    }
+
+    private static INPUT Character(char character, bool up) => new()
+    {
+        type = InputKeyboard,
+        U = new InputUnion
+        {
+            ki = new KEYBDINPUT
+            {
+                wScan = character,
+                dwFlags = KeyEventUnicode | (up ? KeyEventKeyUp : 0),
+            },
+        },
+    };
+
+    /// <summary>Lets go of Shift, Alt and Windows if they are held, so a shortcut that used them does not change the keystroke sent next.</summary>
+    public static void ReleaseModifiers()
+    {
+        var released = new List<INPUT>();
+        foreach (var key in new[] { VkShift, VkMenu, VkLeftWin, VkRightWin })
+        {
+            if ((GetAsyncKeyState(key) & KeyDownBit) != 0)
+            {
+                released.Add(Key(key, true));
+            }
+        }
+
+        if (released.Count > 0 && SendInput((uint)released.Count, released.ToArray(), Marshal.SizeOf<INPUT>()) != released.Count)
+        {
+            throw new InvalidOperationException("The held keys could not be released (" + Marshal.GetLastWin32Error() + ").");
+        }
+    }
+
     public static uint ClipboardSequence() => GetClipboardSequenceNumber();
+
+    /// <summary>Empties the clipboard.</summary>
+    public static void ClearClipboard(nint owner) => WriteClipboard(owner, []);
 
     public static bool ClipboardExcluded(nint owner)
     {
@@ -578,7 +711,7 @@ internal static class Native
         }
     }
 
-    public static nint BrandIcon(int shiftY, bool paused)
+    public static nint BrandIcon(int shiftY, bool paused, bool lightMark, bool recording)
     {
         const int size = IconSize;
         var info = new BITMAPINFO
@@ -602,7 +735,7 @@ internal static class Native
         }
 
         var pixels = new byte[size * size * 4];
-        DrawBrand(pixels, size, shiftY, paused);
+        DrawBrand(pixels, size, shiftY, paused, lightMark, recording);
         Marshal.Copy(pixels, 0, bits, pixels.Length);
         var mask = CreateBitmap(size, size, 1, 1, 0);
         var iconInfo = new ICONINFO { fIcon = true, hbmColor = dib, hbmMask = mask };
@@ -737,53 +870,54 @@ internal static class Native
         return bitmap;
     }
 
-    private static void DrawBrand(byte[] pixels, int size, int shiftY, bool paused)
+    private const int RecordingDotDivisor = 4;
+    private const byte RecordingRed = 0xE5;
+    private const byte RecordingGreen = 0x48;
+    private const byte RecordingBlue = 0x4D;
+
+    private static void DrawBrand(byte[] pixels, int size, int shiftY, bool paused, bool lightMark, bool recording)
     {
-        var left = 4;
-        var top = 4 + shiftY;
-        var right = size - 4;
-        var bottom = size - 4 + shiftY;
+        var alpha = Mark.Alpha(size);
+        var level = (byte)(lightMark ? ChannelMax : 0);
         for (var y = 0; y < size; y++)
         {
+            var sourceY = y - shiftY;
+            if (sourceY < 0 || sourceY >= size)
+            {
+                continue;
+            }
+
             for (var x = 0; x < size; x++)
             {
-                if (x < left || y < top || x >= right || y >= bottom)
+                var opacity = alpha[sourceY * size + x];
+                if (paused)
                 {
-                    continue;
+                    opacity = (byte)(opacity * PausedMarkPercent / PercentMax);
                 }
 
-                var dx = Math.Min(Math.Min(x - left, right - 1 - x), 4);
-                var dy = Math.Min(Math.Min(y - top, bottom - 1 - y), 4);
-                if (dx * dx + dy * dy < 16 && (x < left + 4 || x >= right - 4) && (y < top + 4 || y >= bottom - 4) && dx + dy < 4)
-                {
-                    continue;
-                }
-
-                Set(pixels, size, x, y, 27, 27, 27, 255);
+                var channel = (byte)(level * opacity / ChannelMax);
+                Set(pixels, size, x, y, channel, channel, channel, opacity);
             }
         }
 
-        if (paused)
+        if (recording)
         {
-            Fill(pixels, size, 11, 10 + shiftY, 14, 22 + shiftY, 251, 191, 36, 255);
-            Fill(pixels, size, 18, 10 + shiftY, 21, 22 + shiftY, 251, 191, 36, 255);
-            return;
-        }
-
-        for (var i = 0; i < 10; i++)
-        {
-            Set(pixels, size, 8 + i, 20 + shiftY - i, 251, 191, 36, 255);
-            Set(pixels, size, 9 + i, 20 + shiftY - i, 251, 191, 36, 255);
+            DrawRecordingDot(pixels, size);
         }
     }
 
-    private static void Fill(byte[] pixels, int size, int left, int top, int right, int bottom, byte r, byte g, byte b, byte a)
+    private static void DrawRecordingDot(byte[] pixels, int size)
     {
-        for (var y = top; y < bottom; y++)
+        var radius = size / RecordingDotDivisor;
+        var centre = size - radius - 1;
+        for (var y = centre - radius; y <= centre + radius; y++)
         {
-            for (var x = left; x < right; x++)
+            for (var x = centre - radius; x <= centre + radius; x++)
             {
-                Set(pixels, size, x, y, r, g, b, a);
+                if ((x - centre) * (x - centre) + (y - centre) * (y - centre) <= radius * radius)
+                {
+                    Set(pixels, size, x, y, RecordingRed, RecordingGreen, RecordingBlue, ChannelMax);
+                }
             }
         }
     }
@@ -1021,20 +1155,6 @@ internal static class Native
         public uint dwFlags;
         public uint time;
         public nint dwExtraInfo;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct GUITHREADINFO
-    {
-        public int cbSize;
-        public int flags;
-        public nint hwndActive;
-        public nint hwndFocus;
-        public nint hwndCapture;
-        public nint hwndMenuOwner;
-        public nint hwndMoveSize;
-        public nint hwndCaret;
-        public RECT rcCaret;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -3,47 +3,27 @@
 
 import SwiftUI
 
+/// The short dark pill that confirms an action, such as "Copied".
 struct FeedbackCapsule: View {
     let message: String
     var symbol: String = "checkmark"
     var isError: Bool = false
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
-        HStack(spacing: Space.sm) {
+        HStack(spacing: Space.md) {
             Image(systemName: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(isError ? Color.yankDanger : .primary)
-                .symbolEffect(.bounce, value: !reduceMotion)
+                .font(.system(size: 17, weight: .semibold))
             Text(message)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isError ? Color.yankDanger : .primary)
+                .font(.yank(.body, weight: .semibold))
                 .lineLimit(1)
         }
-        .padding(.horizontal, 16)
-        .frame(height: IOSMetric.copiedCapsuleHeight)
-        .background(capsuleSurface)
-        .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+        .foregroundStyle(isError ? Color.yankLateInk : .yankSurface)
+        .padding(.horizontal, 18)
+        .frame(height: IOSMetric.toastHeight)
+        .background(isError ? Color.yankLateTint : .yankText, in: Capsule())
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 6)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(message)
-    }
-
-    @ViewBuilder private var capsuleSurface: some View {
-        if reduceTransparency {
-            Capsule()
-                .fill(Color.yankRaised)
-                .overlay(Capsule().strokeBorder(Color.yankHairline, lineWidth: Hairline.width))
-        } else if #available(iOS 26.0, *) {
-            Capsule()
-                .fill(Color.yankRaised.opacity(0.72))
-                .glassEffect(.regular, in: .capsule)
-        } else {
-            Capsule()
-                .fill(.regularMaterial)
-                .overlay(Capsule().strokeBorder(Color.yankHairline, lineWidth: Hairline.width))
-        }
     }
 }
 
@@ -81,6 +61,22 @@ enum IOSDeviceWords {
         case .web: "Browser"
         case .other(let raw): raw.isEmpty ? "Device" : raw
         }
+    }
+}
+
+/// The words after clips are deleted, while Undo is still possible.
+enum IOSDeletedClipWords {
+    private static let titleLimit = 40
+
+    /// One clip is named, as on the Mac: Deleted “Invoice total: €1,280.00”.
+    static func message(for items: [ClipboardItem]) -> String {
+        guard items.count == 1, let item = items.first else {
+            return PendingDeletePolicy.deletedMessage(count: items.count)
+        }
+        let title = item.excerpt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !title.isEmpty else { return PendingDeletePolicy.deletedMessage(count: 1) }
+        let shown = title.count > titleLimit ? String(title.prefix(titleLimit)) + "…" : title
+        return "Deleted “\(shown)”"
     }
 }
 
@@ -123,7 +119,7 @@ struct ICloudSignedOutBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            Button("Use Without iCloud", action: onUseWithoutICloud)
+            Button("Use without iCloud", action: onUseWithoutICloud)
             .buttonStyle(.bordered)
             .font(.yank(.footnote, weight: .semibold))
             .frame(minHeight: ControlTarget.touch)

@@ -7,8 +7,7 @@ import SwiftUI
 @MainActor
 enum HubStatusMenu {
     static func make(
-        panel: HubPrimaryPanel?, footer: HubAppFooter, pasteTarget: NSRunningApplication?,
-        shelfCount: Int?, onOpenShelf: @escaping @MainActor () -> Void
+        panel: HubPrimaryPanel?, footer: HubAppFooter, pasteTarget: NSRunningApplication?
     ) -> NSMenu {
         let menu = NSMenu(title: "Yank")
         menu.autoenablesItems = false
@@ -17,39 +16,15 @@ enum HubStatusMenu {
                 menu.addItem(item(YankCommandID.allowSleep.command.menuTitle, action: onAllowSleep))
                 menu.addItem(.separator())
             }
-            let openYank = item(YankCommandID.openYank.command.menuTitle, shortcut: panel.launcherShortcut, action: nil)
-            if let onOpenLauncher = panel.onOpenLauncher {
-                MenuAction.bind(to: openYank) { onOpenLauncher(pasteTarget) }
-            }
+            let openYank = item(YankCommandID.openYank.command.menuTitle, shortcut: panel.openShortcut, action: nil)
+            MenuAction.bind(to: openYank) { panel.onOpen(pasteTarget) }
             menu.addItem(openYank)
-            menu.addItem(item(YankCommandID.clipboardHistory.command.menuTitle, shortcut: panel.clipboardShortcut) {
-                panel.onOpenHistory(pasteTarget)
-            })
-            if let shelfCount {
-                let shelf = YankCommandID.openShelf.command
-                menu.addItem(item("\(shelf.menuTitle) (\(shelfCount))", action: onOpenShelf))
-            }
             menu.addItem(.separator())
-
-            menu.addItem(item(panel.isPaused ? "Resume capture" : "Pause capture", action: panel.onTogglePause))
-
-            let ignore = item("Ignore next copy", action: panel.onIgnoreNextCopy)
-            ignore.state = panel.ignoreNextCopyArmed ? .on : .off
-            menu.addItem(ignore)
-            menu.addItem(.separator())
-
-            let sequence = item(panel.isPasteSequenceActive ? "Cancel paste sequence" : "Start Paste Sequence",
-                                action: panel.onTogglePasteSequence)
-            menu.addItem(sequence)
-            if panel.isPasteSequenceActive && panel.canRepeatPasteSequence {
-                menu.addItem(item("Repeat previous") { panel.onRepeatPasteSequence(pasteTarget) })
-            }
-
+            menu.addItem(item(panel.isPaused ? "Resume" : "Pause", action: panel.onTogglePause))
             if panel.sync.isActive {
                 menu.addItem(.separator())
-                addSync(panel, to: menu)
+                addDevices(panel, to: menu)
             }
-
             menu.addItem(.separator())
             let settings = YankCommandID.settings.command
             menu.addItem(item(settings.menuTitle, key: settings.menuKey, action: panel.onSettings))
@@ -64,32 +39,23 @@ enum HubStatusMenu {
         return menu
     }
 
-    private static func addSync(_ panel: HubPrimaryPanel, to menu: NSMenu) {
+    private static func addDevices(_ panel: HubPrimaryPanel, to menu: NSMenu) {
         let sync = panel.sync
-        switch sync.status {
-        case .syncing:
-            menu.addItem(item(sync.clipsReceived.map(SyncCopy.syncingWithCount) ?? SyncCopy.syncingHeadline))
-        case .healthy(let lastSynced):
-            let synced = item(SyncCopy.syncedText(lastSynced: lastSynced, now: .now), action: panel.onSyncNow)
-            synced.attributedTitle = NSAttributedString(string: synced.title, attributes: [
-                .foregroundColor: NSColor.secondaryLabelColor
-            ])
-            synced.toolTip = SyncCopy.syncNow
-            menu.addItem(synced)
-        case .failed(let message):
-            let problem = item(SyncCopy.problemHeadline)
-            problem.toolTip = [message, SyncCopy.pathHint(for: sync.failureKind)].compactMap { $0 }.joined(separator: "\n")
-            menu.addItem(problem)
-        case .localOnly:
-            break
-        }
-        if sync.waitingCount > 0 { menu.addItem(item(SyncCopy.waitingCount(sync.waitingCount))) }
-        if sync.offersOpenSettings {
-            menu.addItem(item("Open \(YankSettingsPlace.sync.title)", action: panel.onSyncOpenSettings))
-        }
+        let status = item(Self.devicesStatus(sync))
+        status.attributedTitle = NSAttributedString(string: status.title, attributes: [
+            .foregroundColor: NSColor.secondaryLabelColor
+        ])
+        if sync.isFailed { status.toolTip = SyncCopy.pathHint(for: sync.failureKind) }
+        menu.addItem(status)
         if sync.isFailed {
             menu.addItem(item(SyncCopy.tryAgain, action: panel.onSyncNow))
         }
+    }
+
+    private static func devicesStatus(_ sync: HubSyncSummary) -> String {
+        if sync.isSyncing { return "Devices: syncing" }
+        if sync.hasProblem { return "Devices: needs attention" }
+        return "Devices: up to date"
     }
 
     private static func addUpdate(_ footer: HubAppFooter, to menu: NSMenu) {

@@ -558,6 +558,8 @@ func statusMessage(status int, code string) string {
 		return "the inbox is busy; try again later"
 	case status == http.StatusLocked:
 		return "the account is frozen"
+	case status == http.StatusRequestEntityTooLarge && code == "quota-exceeded":
+		return "the account is out of space"
 	case status == http.StatusRequestEntityTooLarge:
 		return "the item is too large"
 	case status == http.StatusUnauthorized:

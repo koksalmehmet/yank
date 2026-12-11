@@ -34,6 +34,8 @@ const EVENT_OFFER_MIME: u16 = 0;
 const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
 const PIPE_READ_TIMEOUT_MS: u64 = 1500;
 const KDE_PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
+const URI_LIST_MIME: &str = "text/uri-list";
+const FILE_URI_PREFIX: &str = "file:";
 
 const CONCEALED_MIMES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
@@ -49,6 +51,8 @@ pub enum WaylandClipboardEvent {
     BackendUnavailable { reason: String },
     Text { text: String, focus: ResolvedFocus },
     Image { bytes: Vec<u8>, focus: ResolvedFocus },
+    /// Files copied in a file manager, as the addresses it offered.
+    Files { uris: Vec<String>, focus: ResolvedFocus },
 }
 
 pub fn spawn_wayland_watcher(
@@ -262,6 +266,22 @@ fn handle_selection(
             return;
         };
         if hint_str.trim().eq_ignore_ascii_case("secret") {
+            return;
+        }
+    }
+
+    if mimes.iter().any(|m| m == URI_LIST_MIME)
+        && let Some(bytes) = receive_mime(stream, offer_id, URI_LIST_MIME, MAX_READ_BYTES)
+    {
+        let uris: Vec<String> = String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_string)
+            .collect();
+        // A copy that lists only web or other addresses is not files: its image or text is read below.
+        if uris.iter().any(|uri| uri.get(..FILE_URI_PREFIX.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(FILE_URI_PREFIX))) {
+            let _ = tx.send(WaylandClipboardEvent::Files { uris, focus });
             return;
         }
     }

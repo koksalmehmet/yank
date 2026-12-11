@@ -2,6 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Yank uses the local network to send text to your paired computers.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_yank._tcp</string>
+	</array>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Fonts/bricolage/BricolageGrotesque-Variable.ttf</string>
+		<string>Fonts/dmsans/DMSans-Variable.ttf</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
@@ -35,10 +46,17 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Yank uses the camera to scan the pairing code shown on your other device.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Yank reads your calendar to name a meeting you record after the event that is on now.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Yank uses the microphone for dictation, meetings and voice memos. If you turn on provider transcription, Yank sends the audio to the provider you configured.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Yank uses Face ID to unlock your clipboard history, snippets, and recovery key.</string>
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>audio</string>
 		<string>remote-notification</string>
 	</array>
 	<key>UILaunchScreen</key>

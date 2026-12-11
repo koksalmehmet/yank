@@ -4,14 +4,29 @@
 import Foundation
 
 public struct SyncLocalItem: Equatable, Sendable {
+    public struct DeferredFile: Equatable, Sendable {
+        let name: String
+        let json: Data
+        let newestChange: Date
+
+        public init(name: String, json: Data, newestChange: Date) {
+            self.name = name
+            self.json = json
+            self.newestChange = newestChange
+        }
+    }
+
     public let id: Data
     public let json: Data
     public let fileNames: Set<String>
     public let newestChange: Date
     public let needsRemoteItemForUpload: Bool
+    let deferredFile: DeferredFile?
+    let sealedNotice: SealedSyncRecord?
 
     public init(id: Data, json: Data, fileNames: Set<String> = [], newestChange: Date,
-                needsRemoteItemForUpload: Bool = false) throws(SyncError) {
+                needsRemoteItemForUpload: Bool = false, deferredFile: DeferredFile? = nil,
+                sealedNotice: SealedSyncRecord? = nil) throws(SyncError) {
         guard id.count == Wire.idSize, newestChange.timeIntervalSinceReferenceDate.isFinite else {
             throw .invalidRecord
         }
@@ -20,6 +35,14 @@ public struct SyncLocalItem: Equatable, Sendable {
         self.fileNames = fileNames
         self.newestChange = newestChange
         self.needsRemoteItemForUpload = needsRemoteItemForUpload
+        self.deferredFile = deferredFile
+        self.sealedNotice = sealedNotice
+    }
+
+    func deferringFile() throws(SyncError) -> Self {
+        guard let deferredFile else { return self }
+        return try Self(id: id, json: deferredFile.json, fileNames: fileNames.subtracting([deferredFile.name]),
+                        newestChange: deferredFile.newestChange, needsRemoteItemForUpload: needsRemoteItemForUpload)
     }
 }
 
@@ -42,12 +65,15 @@ public struct SyncIncomingItem: Sendable {
     public let json: Data
     public let files: [String: SyncFileContent]
     public let unavailableFiles: Set<String>
+    public let noticeOpeningKeyID: Data?
 
-    public init(id: SyncRecordID, envelope: SyncRecordEnvelope, unavailableFiles: Set<String> = []) {
+    public init(id: SyncRecordID, envelope: SyncRecordEnvelope, unavailableFiles: Set<String> = [],
+                noticeOpeningKeyID: Data? = nil) {
         self.id = id.id
         json = envelope.item
         files = envelope.files.mapValues(SyncFileContent.init)
         self.unavailableFiles = unavailableFiles
+        self.noticeOpeningKeyID = noticeOpeningKeyID
     }
 }
 
@@ -72,15 +98,10 @@ public struct SyncRebaseBaseline: Sendable {
     public let acceptedWrite: SyncAcceptedWrite?
 }
 
-public enum SyncRotationDisposition: Sendable {
-    case requireLocal, useServerCopy, omit
-}
-
 public protocol SyncCollectionAdapter: Sendable {
     var collection: RecordCollection { get }
     func localItems() async throws(SyncError) -> [SyncLocalItem]
     func localItem(id: Data) async throws(SyncError) -> SyncLocalItem?
-    func rotationDisposition(for id: Data) async throws(SyncError) -> SyncRotationDisposition
     func itemForUpload(_ item: SyncLocalItem, preserving remote: SyncIncomingItem) async throws(SyncError)
         -> SyncLocalItem
     func newestChange(in item: SyncIncomingItem) async throws(SyncError) -> Date
@@ -91,16 +112,11 @@ public protocol SyncCollectionAdapter: Sendable {
     func fileForUpload(named name: String, in item: SyncLocalItem) async throws(SyncError) -> URL
     func rebase(on items: [SyncIncomingItem], baselines: [Data: SyncRebaseBaseline]) async throws(SyncError)
     func releaseAfterAccountSuccession() async throws(SyncError)
-    func relinquishWrites(for id: Data) async throws(SyncError)
 }
 
 public extension SyncCollectionAdapter {
     func localItem(id: Data) async throws(SyncError) -> SyncLocalItem? {
         try await localItems().first { $0.id == id }
-    }
-
-    func rotationDisposition(for id: Data) async throws(SyncError) -> SyncRotationDisposition {
-        .requireLocal
     }
 
     func itemForUpload(_ item: SyncLocalItem, preserving remote: SyncIncomingItem) async throws(SyncError)
@@ -109,6 +125,4 @@ public extension SyncCollectionAdapter {
     }
 
     func releaseAfterAccountSuccession() async throws(SyncError) {}
-
-    func relinquishWrites(for id: Data) async throws(SyncError) {}
 }

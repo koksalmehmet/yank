@@ -8,26 +8,64 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.thepatientzero.yank.YankApplication
+import com.thepatientzero.yank.data.LinkCleaner
+import com.thepatientzero.yank.data.SaveFileResult
+import com.thepatientzero.yank.data.SavedRecord
+import com.thepatientzero.yank.ui.components.YankButton
+import com.thepatientzero.yank.ui.components.YankSecondaryButton
+import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankRadius
+import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
+import com.thepatientzero.yank.ui.theme.YankType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class ShareReceiverActivity : ComponentActivity() {
     private val app: YankApplication get() = requireNotNull(application as? YankApplication)
+    private var failureTitle by mutableStateOf(SAVE_FAILED_TITLE)
     private var failureMessage by mutableStateOf<String?>(null)
+    private var savedItem by mutableStateOf<ShareOutcome.Done?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,94 +77,92 @@ class ShareReceiverActivity : ComponentActivity() {
         }
 
         setContent {
-            val settings by app.settingsStore.settings.collectAsState()
-            val message = failureMessage
-            if (message != null) {
-                YankTheme(
-                    accent = settings.accent,
-                    useDynamicColor = settings.useDynamicColor,
-                    hapticsEnabled = settings.hapticsEnabled,
-                ) {
+            YankTheme {
+                val message = failureMessage
+                val item = savedItem
+                if (message != null) {
                     AlertDialog(
                         onDismissRequest = { finish() },
-                        title = { Text("Could not save clip") },
+                        title = { Text(failureTitle) },
                         text = { Text(message) },
                         confirmButton = {
-                            TextButton(onClick = { finish() }) {
+                            YankSecondaryButton(onClick = { finish() }) {
                                 Text("Close")
                             }
                         },
+                    )
+                } else if (item != null) {
+                    SavedSheet(
+                        heading = if (item.alreadySaved) "Already in Saved" else "Saved to Yank",
+                        preview = item.name,
+                        canUndo = !item.alreadySaved,
+                        onUndo = { undoSave(item) },
+                        onDone = { finish() },
                     )
                 }
             }
         }
 
-        val callingPkg = referrer?.host?.takeIf { it != packageName }
-        val callingLabel = callingPkg?.let { resolveAppName(it) } ?: "Share sheet"
-
         lifecycleScope.launch {
-            var errorReason = "Nothing to save."
-            val saved = when {
-                mime.startsWith("image/", ignoreCase = true) -> {
-                    val streamUri = readStreamUri(intent)
-                    if (
-                        streamUri == null ||
-                        !ClipboardCapture.isAllowedExternalImageUri(this@ShareReceiverActivity, streamUri, intent.flags)
-                    ) {
-                        Log.w(TAG, "Rejected untrusted or ungranted image share URI")
-                        errorReason = "Could not read the shared image."
-                        false
-                    } else {
-                        when (
-                            val outcome = withContext(Dispatchers.IO) {
-                                ClipboardCapture.readValidatedImageBytes(this@ShareReceiverActivity, streamUri)
-                            }
-                        ) {
-                            is ImageReadOutcome.Success -> {
-                                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-                                app.clipRepository.saveImageClip(
-                                    bytes = outcome.bytes,
-                                    title = subject,
-                                    sourceApp = callingLabel,
-                                    sourcePackage = callingPkg,
-                                    dedupWithLatest = false,
-                                ) != null
-                            }
-                            ImageReadOutcome.TooLarge -> {
-                                errorReason = "Image is too large to save."
-                                false
-                            }
-                            ImageReadOutcome.InvalidOrUnreadable -> {
-                                errorReason = "Could not read the shared image."
-                                false
-                            }
-                        }
-                    }
-                }
-                else -> {
-                    val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-                        ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-                    if (!text.isNullOrBlank()) {
-                        app.clipRepository.saveTextClip(
-                            text = text,
-                            sourceApp = callingLabel,
-                            sourcePackage = callingPkg,
-                            dedupWithLatest = false,
-                        ) != null
-                    } else {
-                        false
-                    }
-                }
+            val outcome = withContext(Dispatchers.IO) { saveShared(intent) }
+            app.syncEngine.requestBackgroundSync()
+            when (outcome) {
+                is ShareOutcome.Failed -> failureMessage = outcome.message
+                is ShareOutcome.Done -> savedItem = outcome
             }
+        }
+    }
 
-            val currentSettings = app.settingsStore.settings.value
-            app.clipRepository.pruneHistory(currentSettings.retention, currentSettings.historyLimit)
-            if (saved) {
+    /** Puts what was shared into Saved: a file, a page for a link, or a note for any other text. */
+    private suspend fun saveShared(intent: Intent): ShareOutcome {
+        val saved = app.clipRepository.saved
+        val streamUri = readStreamUri(intent)
+        if (streamUri != null) {
+            if (!ClipboardCapture.isAllowedExternalFileUri(this, streamUri, intent.flags)) {
+                Log.w(TAG, "Rejected untrusted or ungranted share URI")
+                return ShareOutcome.Failed("Could not read the shared file.")
+            }
+            return when (val result = saved.saveFile(streamUri, SavedRecord.ORIGIN_SHARE, kept = true)) {
+                is SaveFileResult.Saved -> ShareOutcome.Done(result.item.name, result.item.id, alreadySaved = false)
+                is SaveFileResult.AlreadySaved -> ShareOutcome.Done(result.item.name, result.item.id, alreadySaved = true)
+                is SaveFileResult.Failed -> ShareOutcome.Failed(result.message)
+            }
+        }
+        val text = (intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+            ?.trim()
+        if (text.isNullOrEmpty()) return ShareOutcome.Failed("Nothing to save.")
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val linkLine = lines.lastOrNull()?.takeIf { WEB_ADDRESS.matches(it) && lines.size <= MAX_LINES_AROUND_LINK }
+        if (linkLine != null) {
+            val address = LinkCleaner.load(this).clean(linkLine)
+            val title = (intent.getStringExtra(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() }
+                ?: lines.dropLast(1).joinToString(" ").takeIf { it.isNotBlank() })
+            val existing = saved.existingPage(address)
+            val item = saved.savePage(address, title ?: existing?.name ?: address, readableText = null)
+                ?: return ShareOutcome.Failed("Could not save this link.")
+            val application = app
+            application.applicationScope.launch {
+                if (saved.readPage(address, title)) application.syncEngine.requestBackgroundSync()
+            }
+            return ShareOutcome.Done(item.name, item.id, alreadySaved = existing != null)
+        }
+        saved.existingNote(text)?.let { return ShareOutcome.Done(it.name, it.id, alreadySaved = true) }
+        val note = saved.createNote(text) ?: return ShareOutcome.Failed("This text is too long for a note.")
+        return ShareOutcome.Done(note.name, note.id, alreadySaved = false)
+    }
+
+    private fun undoSave(item: ShareOutcome.Done) {
+        lifecycleScope.launch {
+            try {
+                app.clipRepository.saved.delete(item.id)
                 app.syncEngine.requestBackgroundSync()
-                Toast.makeText(this@ShareReceiverActivity, "Saved to Yank", Toast.LENGTH_SHORT).show()
                 finish()
-            } else {
-                failureMessage = errorReason
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not undo the save: ${error.message}", error)
+                failureTitle = UNDO_FAILED_TITLE
+                failureMessage = error.message ?: "The item is still in Saved."
             }
         }
     }
@@ -140,17 +176,102 @@ class ShareReceiverActivity : ComponentActivity() {
         }
     }
 
-    private fun resolveAppName(pkg: String): String? {
-        return try {
-            val info = packageManager.getApplicationInfo(pkg, 0)
-            packageManager.getApplicationLabel(info).toString()
-        } catch (error: Exception) {
-            Log.w(TAG, "Unable to resolve calling app name for $pkg: ${error.message}")
-            null
-        }
-    }
-
     companion object {
         private const val TAG = "YankShareReceiver"
+        private const val MAX_LINES_AROUND_LINK = 3
+        private const val SAVE_FAILED_TITLE = "Could not save"
+        private val WEB_ADDRESS = Regex("^https?://\\S+$", RegexOption.IGNORE_CASE)
+        private const val UNDO_FAILED_TITLE = "Could not undo"
+    }
+}
+
+/** What sharing came to: an item in Saved, or the reason there is none. */
+private sealed interface ShareOutcome {
+    data class Done(val name: String, val id: String, val alreadySaved: Boolean) : ShareOutcome
+
+    data class Failed(val message: String) : ShareOutcome
+}
+
+private const val SHEET_DISMISS_MS = 5_000L
+private const val SCRIM_ALPHA = 0.2f
+private val CHECK_BADGE = 28.dp
+private val CHECK_ICON = 16.dp
+
+@Composable
+private fun SavedSheet(
+    heading: String,
+    preview: String,
+    canUndo: Boolean,
+    onUndo: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val colors = LocalYankColors.current
+    LaunchedEffect(Unit) {
+        delay(SHEET_DISMISS_MS)
+        onDone()
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = SCRIM_ALPHA))
+                .clickable(onClick = onDone),
+        )
+        Surface(
+            shape = RoundedCornerShape(topStart = YankRadius.block, topEnd = YankRadius.block),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(YankSpace.s5),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(CHECK_BADGE)
+                            .clip(CircleShape)
+                            .background(colors.success),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = null,
+                            tint = colors.onSuccess,
+                            modifier = Modifier.size(CHECK_ICON),
+                        )
+                    }
+                    Text(
+                        text = heading,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+                Text(
+                    text = preview,
+                    fontSize = YankType.body,
+                    color = colors.text2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = YankSpace.s3),
+                )
+                Spacer(modifier = Modifier.height(YankSpace.s5))
+                Row(horizontalArrangement = Arrangement.spacedBy(YankSpace.s2)) {
+                    if (canUndo) {
+                        YankSecondaryButton(onClick = onUndo, modifier = Modifier.weight(1f)) {
+                            Text("Undo")
+                        }
+                    }
+                    YankButton(onClick = onDone, modifier = Modifier.weight(1f)) {
+                        Text("Done")
+                    }
+                }
+            }
+        }
     }
 }

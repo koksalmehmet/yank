@@ -18,13 +18,22 @@ import androidx.work.WorkManager
 import com.thepatientzero.yank.BuildConfig
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipRepository
+import com.thepatientzero.yank.data.NoticeEntity
 import com.thepatientzero.yank.data.PendingFileRemovalEntity
+import com.thepatientzero.yank.data.QuicklinkEntity
+import com.thepatientzero.yank.data.RetentionPeriod
+import com.thepatientzero.yank.data.SavedFields
+import com.thepatientzero.yank.data.SavedFileStore
+import com.thepatientzero.yank.data.SavedRecord
+import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.StagedUploadEntity
 import com.thepatientzero.yank.data.StoredSyncConfig
 import com.thepatientzero.yank.data.SyncDeviceEntity
 import com.thepatientzero.yank.data.SyncSeedVault
 import com.thepatientzero.yank.data.YankDatabase
+import com.thepatientzero.yank.data.characterCount
+import com.thepatientzero.yank.data.takeCharacters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -48,32 +58,39 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-enum class ShareExpiryOption(
-    val label: String,
-    val limitsDescription: String,
-    val oneView: Boolean,
-    val durationSeconds: Long,
-) {
-    ONE_VIEW("One view", "Opens once · expires in 7 days", true, 7L * 86_400L),
-    ONE_DAY("1 day", "Multiple views · expires in 1 day", false, 86_400L),
-    SEVEN_DAYS("7 days", "Multiple views · expires in 7 days", false, 7L * 86_400L),
-}
+/** How typed text left this phone: straight to the computer over the network, with the next sync, or not at all because sync is off. */
+enum class TypedTextPath { Network, NextSync, NotSent }
+
+/** A share link: it opens once and stops working at [expiresAtSeconds], in seconds since 1970. */
+data class ShareLink(val url: String, val expiresAtSeconds: Long, val idHex: String)
 
 sealed interface PairingApprovalResult {
     data object NoMatchingRequest : PairingApprovalResult
     data object WaitingForDevice : PairingApprovalResult
     data class Paired(val deviceName: String) : PairingApprovalResult
+}
+
+/** A device asking to join through this phone's code. */
+data class PairingCandidate(val id: String, val name: String, val platform: String)
+
+/** How far a phone that scanned a code has come. */
+sealed interface PairingJoinProgress {
+    data object Waiting : PairingJoinProgress
+
+    /** The other device answered and proved itself; the person compares these six digits with the ones it shows. */
+    data class Check(val digits: String) : PairingJoinProgress
+    data object Joined : PairingJoinProgress
 }
 
 class PairingExpiredException(message: String = "Pairing code expired. Start again.") : Exception(message)
@@ -83,6 +100,14 @@ data class SyncDeviceEntry(
     val name: String,
     val platform: String,
     val isCurrentDevice: Boolean,
+    /** True when idHex is the server's id for the device, so the server can end it. */
+    val canRemove: Boolean = false,
+    /** When the server last saw the device, in seconds since 1970; 0 when unknown. */
+    val lastSeenAtSeconds: Long = 0L,
+    /** When the device was added, in seconds since 1970; 0 when unknown. */
+    val createdAtSeconds: Long = 0L,
+    /** The device cannot take a new account key, so removing another device makes it pair again. */
+    val needsPairAgain: Boolean = false,
 )
 
 data class SyncUiState(
@@ -95,15 +120,31 @@ data class SyncUiState(
     val lastSyncedAtMs: Long = 0L,
     val statusText: String = "Off",
     val errorMessage: String? = null,
+    /** True when the server says this phone is no longer in the account; the only way on is to turn sync off. */
+    val accountRemoved: Boolean = false,
     val pendingRecoveryKey: String? = null,
+    /** The account's recovery key as the server reports it; null when it is not known or the server cannot change it. */
+    val recovery: RecoveryStatus? = null,
     val devices: List<SyncDeviceEntry> = emptyList(),
 )
+
+/**
+ * What the server says about the recovery key. [separate] is false for an account whose recovery key is still its
+ * account key. [savedAtSeconds] is when the server stored it, in seconds since 1970, or 0.
+ */
+data class RecoveryStatus(val separate: Boolean, val savedAtSeconds: Long)
+
+/** The device list with the facts that come with it. */
+private class DeviceListing(val devices: List<SyncDeviceEntry>, val recovery: RecoveryStatus?)
 
 private data class ActiveOutgoingPairing(
     val offer: PairingOffer,
     val approvedRequestHashBase64: String? = null,
     val approvedResponseBytes: ByteArray? = null,
     val responseSent: Boolean = false,
+    val hellos: List<PairingHello> = emptyList(),
+    val ackedHelloId: String? = null,
+    val ackDigits: String? = null,
 )
 
 private data class PreparedClipUpload(
@@ -159,18 +200,26 @@ class SyncEngine(
     private val context: Context,
     private val database: YankDatabase,
     private val repository: ClipRepository,
+    private val settingsStore: SettingsStore,
     private val vault: SyncSeedVault,
     private val http: SyncHttpClient = SyncHttpClient(vault, deviceName = { repository.deviceName }),
 ) {
     private val clipDao = database.clipDao()
     private val snippetDao = database.snippetDao()
+    private val quicklinkDao = database.quicklinkDao()
     private val deviceDao = database.syncDeviceDao()
     private val stagedUploadDao = database.stagedUploadDao()
     private val pendingFileRemovalDao = database.pendingFileRemovalDao()
+    private val savedItemDao = database.savedItemDao()
+    private val noticeDao = database.noticeDao()
+    private val savedSync = SavedCollectionSync(this, database, http, SavedFileStore(context.filesDir))
+    private val noticesSync = NoticesCollectionSync(this, database, http)
+    private val lan = LanTypeOn(context)
     private val syncMutex = Mutex()
     private val pairingMutex = Mutex()
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
+    private val keyChain = SyncKeyChain(http, vault)
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<SyncUiState> = _state.asStateFlow()
@@ -180,7 +229,11 @@ class SyncEngine(
     private val pairingJoinGeneration = AtomicLong(0L)
     private val reportedUnopenableInboxIds = HashSet<String>()
     @Volatile
-    private var serverEndedAccount = false
+    private var serverEndedAccount = vault.isRetired()
+
+    /** True when the server turned a write away because the account is full, during the sync that is running. */
+    @Volatile
+    private var serverOutOfSpace = false
 
     private fun initialState(): SyncUiState {
         val webClient = vault.loadWebClientAddress()
@@ -193,13 +246,13 @@ class SyncEngine(
             accountIdShort = config.accountIdHex.take(8),
             lastSyncedAtMs = config.lastSyncedAtMs,
             statusText = if (config.lastSyncedAtMs > 0L) "Synced" else "Connected",
-            pendingRecoveryKey = if (!config.recoveryKeyConfirmed) {
-                SyncCrypto.encodeRecoveryKey(config.accountKeys.seed)
-            } else {
-                null
-            },
+            pendingRecoveryKey = pendingRecoveryText(config),
+            accountRemoved = vault.isRetired(),
         )
     }
+
+    private fun pendingRecoveryText(config: StoredSyncConfig): String? =
+        if (config.recoveryKeyConfirmed) null else config.pendingRecovery?.let(SyncCrypto::encodeRecoveryKey)
 
     suspend fun loadPersistedDevices() {
         val config = vault.loadConfig() ?: return
@@ -207,12 +260,93 @@ class SyncEngine(
         _state.value = _state.value.copy(devices = devices)
     }
 
+    /** Reads the account's device list from the server. Offline it shows the names other devices synced, which cannot be removed. */
+    suspend fun refreshDevices() {
+        val started = vault.beginAccountWork() ?: return
+        withContext(AccountGenerationElement(started.second)) {
+            _state.value = _state.value.withListing(loadDeviceEntries(started.first))
+        }
+    }
+
+    /**
+     * Removes one device and changes the account key, so the removed device cannot sign in again. The other
+     * devices keep working and collect the new key at their next sync. Returns the names of devices that could
+     * not take the new key and must pair again. The recovery key is replaced too, and the new one waits for the person in the state.
+     */
+    suspend fun removeDevice(deviceId: String): List<String> = syncMutex.withLock {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        withContext(AccountGenerationElement(started.second)) {
+            val config = started.first
+            check(http.getInfo(config.serverAddress).rotatesKeys) { REMOVAL_NEEDS_NEWER_SERVER }
+            val toPairAgain = try {
+                keyChain.removeDevice(config, deviceId)
+            } catch (error: SyncHttpException) {
+                throw IllegalStateException(removalFailureMessage(error), error)
+            }
+            val changed = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
+            _state.value = _state.value.copy(pendingRecoveryKey = pendingRecoveryText(changed))
+                .withListing(loadDeviceEntries(changed))
+            toPairAgain
+        }
+    }
+
+    /**
+     * Makes a new recovery key, or the first separate one for an account that still uses its account key. The old
+     * one stops working at once. The new key waits for the person in the state, where the save screen shows it.
+     */
+    suspend fun makeNewRecoveryKey() = syncMutex.withLock {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        withContext(AccountGenerationElement(started.second)) {
+            val config = started.first
+            check(http.getInfo(config.serverAddress).rotatesKeys) { RECOVERY_NEEDS_NEWER_SERVER }
+            try {
+                keyChain.renewRecovery(config)
+            } catch (error: SyncHttpException) {
+                throw IllegalStateException(recoveryFailureMessage(error), error)
+            }
+            val changed = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
+            _state.value = _state.value.copy(pendingRecoveryKey = pendingRecoveryText(changed))
+                .withListing(loadDeviceEntries(changed))
+        }
+    }
+
+    private fun recoveryFailureMessage(error: SyncHttpException): String =
+        if (error.statusCode == STATUS_CONFLICT) RECOVERY_CHANGED_ELSEWHERE else syncFailureMessage(error)
+
+    private fun SyncUiState.withListing(listing: DeviceListing): SyncUiState =
+        copy(devices = listing.devices, recovery = listing.recovery)
+
+    private fun removalFailureMessage(error: SyncHttpException): String = when (error.errorCode) {
+        "epoch-mismatch" -> "Another device changed the account key at the same time. Try again."
+        "recovery-required" -> "This account has no recovery key yet. Make one first, then try again."
+        "devices-mismatch" -> "The device list changed while Yank was working. Try again."
+        "current-device" -> "This device cannot remove itself."
+        else -> syncFailureMessage(error)
+    }
+
     fun isConnected(): Boolean = vault.loadConfig() != null
 
     fun parseAddress(raw: String): SyncServerAddress =
         SyncServerAddress.parse(raw, allowEmulatorHost = BuildConfig.DEBUG)
 
-    suspend fun createAccount(rawAddress: String, enrolToken: String): String = syncMutex.withLock {
+    /** Sets up the first device of a server from its single-use invite link, so nothing is typed. */
+    suspend fun createAccountFromInvite(link: SyncInviteLink): String {
+        check(vault.loadConfig() == null) { "This device already has an account." }
+        // The headers go out with the request itself, so they are saved first and dropped again if no account results.
+        if (link.headers.isNotEmpty()) commitRequestHeaders(link.serverAddress, link.headers)
+        val recoveryKey = try {
+            createAccount(link.serverAddress, link.token)
+        } catch (error: Exception) {
+            if (link.headers.isNotEmpty() && vault.loadConfig() == null) vault.clearRequestHeaders()
+            throw error
+        }
+        link.webClientAddress?.let { address ->
+            updateWebClientAddress(address)?.let { problem -> Log.w(TAG, "Ignored the web address of the invite: $problem") }
+        }
+        return recoveryKey
+    }
+
+    private suspend fun createAccount(rawAddress: String, enrolToken: String): String = syncMutex.withLock {
         val address = parseAddress(rawAddress).canonical
         val token = enrolToken.trim()
         require(token.isNotEmpty()) { "Enter the enrolment token." }
@@ -273,15 +407,15 @@ class SyncEngine(
             if (error is SyncHttpException && error.errorCode == "oidc-required") {
                 throw IllegalStateException("This server requires a separate sign-in.")
             }
-            if (error is SyncHttpException && error.statusCode == 410) {
-                throw IllegalStateException("This account moved. Pair again to continue.")
-            }
             throw error
         }
 
         adoptOfflineClipsIntoAccount(keys.accountHeader)
 
-        val recoveryKey = SyncCrypto.encodeRecoveryKey(keys.seed)
+        // On a server that changes the key on removal the recovery key is its own secret; on an older one it is the account key.
+        val created = vault.loadConfig() ?: throw IllegalStateException("Could not save the account key before creating it.")
+        val recoveryBytes = if (info.rotatesKeys) keyChain.establishRecovery(created) else null
+        val recoveryKey = SyncCrypto.encodeRecoveryKey(recoveryBytes ?: keys.seed)
         _state.value = SyncUiState(
             connected = true,
             serverAddress = address,
@@ -299,9 +433,12 @@ class SyncEngine(
 
     suspend fun recoverAccount(rawAddress: String, recoveryKeyInput: String) = syncMutex.withLock {
         val address = parseAddress(rawAddress).canonical
-        val seed = SyncCrypto.decodeRecoveryKey(recoveryKeyInput)
+        val typed = SyncCrypto.decodeRecoveryKey(recoveryKeyInput)
+        // A recovery key that is its own secret opens the chain on the server; an older account's key is the chain.
+        val recovered = if (http.getInfo(address).rotatesKeys) keyChain.recoveredChain(address, typed) else null
+        val seed = recovered?.chain ?: typed
         val keys = SyncCrypto.deriveAccountKeys(seed)
-        signInAndCheckMarker(address, keys)
+        signInAndCheckMarker(address, keys, recovered?.authorityKey)
         serverEndedAccount = false
 
         vault.saveAccount(
@@ -335,33 +472,53 @@ class SyncEngine(
     suspend fun startPairingJoin(rawAddress: String, pairingCode: String): PairingRequestState {
         val address = parseAddress(rawAddress).canonical
         val now = System.currentTimeMillis() / 1000L
-        val request = SyncCrypto.createPairingRequest(pairingCode, address, now)
+        val (_, capability) = SyncCrypto.decodePairingCode(pairingCode)
+        require(!SyncCrypto.isScannedCode(capability)) { SCANNED_CODE_ON_NEW_DEVICE }
+        val request = if (SyncCrypto.isPairing2(capability)) {
+            SyncCrypto.createPairingHello(
+                code = pairingCode,
+                serverAddress = address,
+                nowSeconds = now,
+                thumbprint = http.deviceKeyThumbprint(address),
+                platform = PLATFORM_ANDROID,
+                name = SyncCrypto.deviceLabel(repository.deviceName),
+                wrapKey = vault.wrapKeys().publicKey,
+            )
+        } else {
+            SyncCrypto.createPairingRequest(pairingCode, address, now)
+        }
         http.postPairingRequest(address, request.pairingIdHex, request.message)
         return request
     }
 
-    suspend fun pollPairingJoin(request: PairingRequestState, generation: Long): Boolean = syncMutex.withLock {
-        if (generation != pairingJoinGeneration.get()) return false
+    suspend fun pollPairingJoin(request: PairingRequestState, generation: Long): PairingJoinProgress = syncMutex.withLock {
+        if (generation != pairingJoinGeneration.get()) return PairingJoinProgress.Waiting
         val nowBefore = System.currentTimeMillis() / 1000L
         if (nowBefore >= request.expiresAt) {
             throw PairingExpiredException("Pairing code expired. Ask for a new code.")
         }
         val responses = http.fetchPairingMessages(request.serverAddress, request.pairingIdHex, "response")
-        if (generation != pairingJoinGeneration.get()) return false
+        if (generation != pairingJoinGeneration.get()) return PairingJoinProgress.Waiting
         val nowAfter = System.currentTimeMillis() / 1000L
         if (nowAfter >= request.expiresAt) {
             throw PairingExpiredException("Pairing code expired. Ask for a new code.")
         }
-        if (responses.isEmpty()) return false
-        if (responses.size > 1) {
-            throw SyncCryptoException("Multiple pairing responses received")
+        if (responses.isEmpty()) return PairingJoinProgress.Waiting
+        val seedMessage = if (SyncCrypto.isPairing2(request.capability)) {
+            val digits = SyncCrypto.openPairingAck(request, responses) ?: return PairingJoinProgress.Waiting
+            if (responses.size < PAIRING_2_RESPONSES) return PairingJoinProgress.Check(digits)
+            if (responses.size > PAIRING_2_RESPONSES) throw SyncCryptoException("Multiple pairing responses received")
+            responses.last()
+        } else {
+            if (responses.size > 1) throw SyncCryptoException("Multiple pairing responses received")
+            responses.first()
         }
-        val seed = SyncCrypto.openPairingResponse(responses.first(), request, nowAfter)
+        val seed = SyncCrypto.openPairingResponse(seedMessage, request, nowAfter)
         val keys = SyncCrypto.deriveAccountKeys(seed)
         signInAndCheckMarker(request.serverAddress, keys)
         currentCoroutineContext().ensureActive()
         val requestHashB64 = Base64.getEncoder().encodeToString(request.requestHash)
-        if (generation != pairingJoinGeneration.get()) return false
+        if (generation != pairingJoinGeneration.get()) return PairingJoinProgress.Waiting
         serverEndedAccount = false
 
         vault.saveAccount(
@@ -383,13 +540,28 @@ class SyncEngine(
             statusText = "Paired",
         )
         runSyncUnlocked()
-        true
+        PairingJoinProgress.Joined
     }
 
     suspend fun startPairingOffer(): PairingOffer = pairingMutex.withLock {
         val config = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
         val now = System.currentTimeMillis() / 1000L
-        val offer = SyncCrypto.createPairingOffer(config.serverAddress, now)
+        val pairing2 = FEATURE_PAIRING_2 in http.getInfo(config.serverAddress).features
+        val offer = SyncCrypto.createPairingOffer(config.serverAddress, now, pairing2)
+        val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
+        if (vault.isPairingCodeClaimed(pairingIdHex, now)) {
+            throw IllegalStateException("This pairing code was already used.")
+        }
+        activeOutgoingPairing = ActiveOutgoingPairing(offer = offer)
+        offer
+    }
+
+    /** An existing device scanned the code a new device shows: wait for that device's hello and compare digits. */
+    suspend fun startScannedPairing(link: SyncPairingLink): PairingOffer = pairingMutex.withLock {
+        val config = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
+        require(link.serverAddress == config.serverAddress) { SCANNED_CODE_OTHER_SERVER }
+        val now = System.currentTimeMillis() / 1000L
+        val offer = SyncCrypto.createScannedOffer(link.pairingCode, config.serverAddress, now)
         val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
         if (vault.isPairingCodeClaimed(pairingIdHex, now)) {
             throw IllegalStateException("This pairing code was already used.")
@@ -455,31 +627,172 @@ class SyncEngine(
             }
             val selected = matches.firstOrNull() ?: return PairingApprovalResult.NoMatchingRequest
             val (raw, opened) = selected
-            val requestHash = SyncCrypto.sha256(raw)
-            val requestHashB64 = Base64.getEncoder().encodeToString(requestHash)
-            val response = SyncCrypto.createPairingResponse(
-                offer,
-                config.accountKeys.seed,
-                opened.recipientPublicKey,
-                opened.mlkemPublicKey,
-                requestHash,
+            postApprovedResponse(
+                base = ActiveOutgoingPairing(offer = offer),
+                config = config,
+                generation = generation,
+                requestHash = SyncCrypto.sha256(raw),
+                recipientPublicKey = opened.recipientPublicKey,
+                mlkemPublicKey = opened.mlkemPublicKey,
             )
-            if (!vault.claimPairingCode(pairingIdHex, offer.expiresAt, nowAfterFetch)) {
-                activeOutgoingPairing = null
-                throw IllegalStateException("This pairing code was already used or has expired.")
-            }
-            activeOutgoingPairing = ActiveOutgoingPairing(
-                offer = offer,
-                approvedRequestHashBase64 = requestHashB64,
-                approvedResponseBytes = response,
-                responseSent = false,
-            )
-            withContext(AccountGenerationElement(generation)) {
-                http.postPairingResponse(offer.serverAddress, pairingIdHex, response)
-            }
-            activeOutgoingPairing = activeOutgoingPairing?.copy(responseSent = true)
-            PairingApprovalResult.WaitingForDevice
         }
+
+    /** The devices that asked to join through a pairing 2 code, as hellos this phone could open. */
+    suspend fun pollPairingCandidates(offer: PairingOffer): List<PairingCandidate> = pairingMutex.withLock {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        val active = requireActivePairing(offer)
+        val messages = withContext(AccountGenerationElement(started.second)) {
+            http.fetchPairingMessages(offer.serverAddress, SyncCrypto.hexEncode(offer.pairingKeys.pairingId), "request")
+        }
+        val hellos = LinkedHashMap<String, PairingHello>()
+        for (raw in messages) {
+            try {
+                val hello = SyncCrypto.openPairingHello(offer, raw)
+                hellos.putIfAbsent(SyncCrypto.hexEncode(hello.requestHash), hello)
+            } catch (error: SyncCryptoException) {
+                Log.w(TAG, "Skipping unreadable pairing hello: ${error.message}")
+            }
+        }
+        activeOutgoingPairing = active.copy(hellos = hellos.values.toList())
+        hellos.map { (id, hello) -> PairingCandidate(id, hello.name, hello.platform) }
+    }
+
+    /**
+     * Answers the device the person picked and returns the six digits to show. A code gets one answer, so
+     * a second device is refused; asking again for the same device returns the same digits.
+     */
+    suspend fun showPairingCheck(offer: PairingOffer, candidateId: String): String = pairingMutex.withLock {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        val active = requireActivePairing(offer)
+        val answered = active.ackedHelloId
+        if (answered != null) {
+            if (answered != candidateId) throw IllegalStateException(ANOTHER_DEVICE_ANSWERED)
+            return checkNotNull(active.ackDigits)
+        }
+        val hello = active.hellos.firstOrNull { SyncCrypto.hexEncode(it.requestHash) == candidateId }
+            ?: throw IllegalStateException("That device is no longer asking.")
+        val ack = SyncCrypto.createPairingAck(offer, hello)
+        withContext(AccountGenerationElement(started.second)) {
+            http.postPairingResponse(offer.serverAddress, SyncCrypto.hexEncode(offer.pairingKeys.pairingId), ack.message)
+        }
+        activeOutgoingPairing = active.copy(ackedHelloId = candidateId, ackDigits = ack.digits)
+        ack.digits
+    }
+
+    /** The person saw the same digits on both devices: admit the new device's key and send it the account seed. */
+    suspend fun approvePairingCandidate(offer: PairingOffer, candidateId: String): PairingApprovalResult =
+        pairingMutex.withLock {
+            val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+            val active = requireActivePairing(offer)
+            if (active.ackedHelloId != candidateId) throw IllegalStateException("Check the number on both devices first.")
+            val hello = active.hellos.first { SyncCrypto.hexEncode(it.requestHash) == candidateId }
+            val saved = active.approvedResponseBytes
+            if (saved != null) {
+                if (!active.responseSent) {
+                    withContext(AccountGenerationElement(started.second)) {
+                        http.postPairingResponse(offer.serverAddress, SyncCrypto.hexEncode(offer.pairingKeys.pairingId), saved)
+                    }
+                    activeOutgoingPairing = active.copy(responseSent = true)
+                }
+                return PairingApprovalResult.WaitingForDevice
+            }
+            // The new device gets this device's chain and a mac under its data key, so both must be the newest.
+            val config = syncMutex.withLock {
+                withContext(AccountGenerationElement(started.second)) {
+                    if (http.getInfo(started.first.serverAddress).rotatesKeys) keyChain.ensureCurrent(started.first) else started.first
+                }
+            }
+            claimPairingCode(offer)
+            val kind = if (hello.platform == PLATFORM_WEB) SERVER_KIND_BROWSER else SERVER_KIND_APP
+            val mac = SyncCrypto.deviceMac(
+                dataKey = config.accountKeys.dataKey,
+                accountId = config.accountKeys.accountId,
+                thumbprint = hello.thumbprint,
+                wrapKey = hello.wrapKey,
+                name = hello.name,
+                kind = kind,
+            )
+            withContext(AccountGenerationElement(started.second)) {
+                http.approveDevice(
+                    serverAddress = config.serverAddress,
+                    keys = config.accountKeys,
+                    thumbprint = hello.thumbprint,
+                    name = hello.name,
+                    kind = kind,
+                    requestHash = hello.requestHash,
+                    wrapKey = hello.wrapKey,
+                    mac = mac,
+                )
+            }
+            postApprovedResponse(
+                base = active,
+                config = config,
+                generation = started.second,
+                requestHash = hello.requestHash,
+                recipientPublicKey = hello.publicKey,
+                mlkemPublicKey = hello.mlkemPublicKey,
+                codeClaimed = true,
+            )
+        }
+
+    /** Records the code as used, so that no second device can be admitted through it. */
+    private fun claimPairingCode(offer: PairingOffer) {
+        val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
+        if (!vault.claimPairingCode(pairingIdHex, offer.expiresAt, System.currentTimeMillis() / 1000L)) {
+            activeOutgoingPairing = null
+            throw IllegalStateException("This pairing code was already used or has expired.")
+        }
+    }
+
+    private fun requireActivePairing(offer: PairingOffer): ActiveOutgoingPairing {
+        val active = activeOutgoingPairing
+        if (active == null ||
+            !active.offer.pairingKeys.pairingId.contentEquals(offer.pairingKeys.pairingId)
+        ) {
+            throw IllegalStateException("Pairing session is no longer active.")
+        }
+        if (System.currentTimeMillis() / 1000L >= offer.expiresAt) {
+            activeOutgoingPairing = null
+            throw PairingExpiredException("Pairing code expired. Start again.")
+        }
+        return active
+    }
+
+    /**
+     * Seals the account seed for the device behind [requestHash], marks the code used unless [codeClaimed] says it
+     * already was, and posts the answer.
+     */
+    private suspend fun postApprovedResponse(
+        base: ActiveOutgoingPairing,
+        config: StoredSyncConfig,
+        generation: Long,
+        requestHash: ByteArray,
+        recipientPublicKey: ByteArray,
+        mlkemPublicKey: ByteArray,
+        codeClaimed: Boolean = false,
+    ): PairingApprovalResult {
+        val offer = base.offer
+        val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
+        val response = SyncCrypto.createPairingResponse(
+            offer,
+            config.accountKeys.seed,
+            recipientPublicKey,
+            mlkemPublicKey,
+            requestHash,
+        )
+        if (!codeClaimed) claimPairingCode(offer)
+        val approved = base.copy(
+            approvedRequestHashBase64 = Base64.getEncoder().encodeToString(requestHash),
+            approvedResponseBytes = response,
+            responseSent = false,
+        )
+        activeOutgoingPairing = approved
+        withContext(AccountGenerationElement(generation)) {
+            http.postPairingResponse(offer.serverAddress, pairingIdHex, response)
+        }
+        activeOutgoingPairing = approved.copy(responseSent = true)
+        return PairingApprovalResult.WaitingForDevice
+    }
 
     suspend fun pollPairingOfferCompletion(offer: PairingOffer): PairingApprovalResult = pairingMutex.withLock {
         val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
@@ -530,36 +843,6 @@ class SyncEngine(
         _state.value = _state.value.copy(pendingRecoveryKey = null)
     }
 
-    suspend fun importLocalClipsToCurrentAccount(): Int = syncMutex.withLock {
-        val config = vault.loadConfig() ?: return 0
-        val accountId = config.accountIdHex
-        val importedCount = withContext(Dispatchers.IO) {
-            database.withTransaction {
-                val outside = clipDao.getLiveClipsOutsideAccount(accountId)
-                for (clip in outside) {
-                    clipDao.upsert(
-                        clip.copy(
-                            syncAccountId = accountId,
-                            syncPosition = 0L,
-                            dirty = true,
-                            localRevision = clip.localRevision + 1L,
-                            rejectedRevision = null,
-                            rejectedMaxRecordBytes = 0L,
-                            rejectedMaxFileBytes = 0L,
-                            fileDescriptorJson = null,
-                            remoteClipJson = null,
-                        ),
-                    )
-                }
-                outside.size
-            }
-        }
-        if (importedCount > 0) {
-            requestBackgroundSync()
-        }
-        importedCount
-    }
-
     suspend fun clearHistoryAcrossDevices() {
         val clearAtMs = System.currentTimeMillis()
         repository.clearAllHistory(clearAtMs)
@@ -594,47 +877,23 @@ class SyncEngine(
                 database.withTransaction {
                     clipDao.deleteTombstonesForAccount(oldAccountId)
                     clipDao.clearSyncMetadataForLiveAccountClips(oldAccountId)
-                    snippetDao.deleteForAccount(oldAccountId)
+                    snippetDao.detachFromAccount(oldAccountId)
+                    quicklinkDao.detachFromAccount(oldAccountId)
+                    savedItemDao.detachFromAccount(oldAccountId)
+                    noticeDao.deleteForAccount(oldAccountId)
                     deviceDao.deleteForAccount(oldAccountId)
                     stagedUploadDao.deleteForAccount(oldAccountId)
                     pendingFileRemovalDao.deleteForAccount(oldAccountId)
                 }
             }
         }
+        settingsStore.forgetSyncedSettings()
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK_NAME)
         _state.value = SyncUiState(webClientAddress = vault.loadWebClientAddress())
         revokeCancelled?.let { throw it }
     }
 
-    fun requestHeaderNames(rawAddress: String): List<String> = visibleRequestHeaders(rawAddress).map { it.name }
-
-    fun requestHeaderAt(rawAddress: String, index: Int): SyncRequestHeader? =
-        visibleRequestHeaders(rawAddress).getOrNull(index)
-
-    fun addRequestHeader(rawAddress: String, name: String, value: String) {
-        val address = canonicalHeaderAddress(rawAddress)
-        val headers = draftRequestHeaders(address)
-        headers.add(SyncRequestHeader(name.trim(), value))
-        commitRequestHeaders(address, headers)
-    }
-
-    fun replaceRequestHeader(rawAddress: String, index: Int, name: String, value: String) {
-        val address = canonicalHeaderAddress(rawAddress)
-        val headers = draftRequestHeaders(address)
-        if (index !in headers.indices) throw IllegalArgumentException("That header is no longer there.")
-        headers[index] = SyncRequestHeader(name.trim(), value)
-        commitRequestHeaders(address, headers)
-    }
-
-    fun removeRequestHeader(rawAddress: String, index: Int) {
-        val address = canonicalHeaderAddress(rawAddress)
-        val headers = draftRequestHeaders(address)
-        if (index !in headers.indices) return
-        headers.removeAt(index)
-        commitRequestHeaders(address, headers)
-    }
-
-    fun updateWebClientAddress(raw: String): String? {
+    private fun updateWebClientAddress(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             vault.saveWebClientAddress("")
@@ -659,19 +918,17 @@ class SyncEngine(
 
     suspend fun createShareLink(
         clip: ClipEntity,
-        option: ShareExpiryOption,
         shouldContinue: () -> Boolean = { true },
-    ): String {
+    ): ShareLink {
         if (!shouldContinue()) throw IllegalStateException("Unlock Yank to share clips.")
         val started = vault.beginAccountWork()
             ?: throw IllegalStateException("Set up sync first to create share links.")
         val config = started.first
         return withContext(AccountGenerationElement(started.second)) {
-        val clientOrigin = vault.loadWebClientAddress().trim()
-        if (clientOrigin.isEmpty()) {
-            throw IllegalStateException("Set a web client address in Sync settings before sharing links.")
-        }
-        if (isApiHostCoveredByClient(clientOrigin, config.serverAddress)) {
+        // The server answers for the web client when the invite named no other address.
+        val clientAddress = vault.loadWebClientAddress().trim()
+        val clientOrigin = clientAddress.ifEmpty { config.serverAddress }
+        if (clientAddress.isNotEmpty() && isApiHostCoveredByClient(clientAddress, config.serverAddress)) {
             throw IllegalStateException(SEPARATE_WEB_CLIENT_HOST_ERROR)
         }
         val payloadJson = if (clip.type == ClipRepository.TYPE_IMAGE && clip.imageFilename != null) {
@@ -706,14 +963,14 @@ class SyncEngine(
 
         if (!shouldContinue()) throw IllegalStateException("Unlock Yank to share clips.")
         val sealed = SyncCrypto.sealShare(payloadJson.toByteArray(Charsets.UTF_8))
-        val expiresAt = (System.currentTimeMillis() / 1000L) + option.durationSeconds
+        val expiresAt = (System.currentTimeMillis() / 1000L) + SHARE_LINK_LIFETIME_SECONDS
         http.createShare(
             serverAddress = config.serverAddress,
             keys = config.accountKeys,
             idHex = sealed.idHex,
             ciphertext = sealed.ciphertext,
             expiresAtSeconds = expiresAt,
-            oneView = option.oneView,
+            oneView = true,
         )
         if (!shouldContinue()) {
             withContext(kotlinx.coroutines.NonCancellable) {
@@ -725,7 +982,17 @@ class SyncEngine(
         }
         val serverOrigin = stripDefaultPort(config.serverAddress)
         val encodedServer = java.net.URLEncoder.encode(serverOrigin, Charsets.UTF_8.name()).replace("+", "%20")
-        "${stripDefaultPort(clientOrigin)}/#/s/$encodedServer/${sealed.idHex}/${sealed.keyFragment}"
+        ShareLink("${stripDefaultPort(clientOrigin)}/#/s/$encodedServer/${sealed.idHex}/${sealed.keyFragment}", expiresAt, sealed.idHex)
+        }
+    }
+
+    /** Takes a link back from the server when it could not be copied, so no link is left that nobody holds. */
+    suspend fun deleteShareLink(link: ShareLink) {
+        val started = vault.beginAccountWork() ?: return
+        val config = started.first
+        withContext(AccountGenerationElement(started.second) + kotlinx.coroutines.NonCancellable) {
+            runCatching { http.deleteShare(config.serverAddress, config.accountKeys, link.idHex) }
+                .onFailure { Log.w(TAG, "Could not delete a share link that was not copied: ${it.message}") }
         }
     }
 
@@ -797,6 +1064,41 @@ class SyncEngine(
 
     suspend fun syncNow(): Result<Unit> = syncMutex.withLock {
         runCatching { runSyncUnlocked() }
+    }
+
+    fun startLanBrowse() = lan.acquire()
+
+    fun stopLanBrowse() = lan.release()
+
+    /**
+     * Sends [text] to be typed on the computer [deviceIdHex]. When the computer is on the local network and takes it there, that
+     * is all. Otherwise it is a notice that goes with the next sync and runs out after five minutes, with the same id either
+     * way. [TypedTextPath.NotSent] when sync is off.
+     */
+    suspend fun sendTypedText(deviceIdHex: String, text: String): TypedTextPath {
+        val config = vault.loadConfig() ?: return TypedTextPath.NotSent
+        val now = System.currentTimeMillis()
+        val notice = NoticeEntity(
+            id = SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH)),
+            syncAccountId = config.accountIdHex,
+            deletedAtMs = null,
+            type = NoticeEntity.TYPE_TYPED_TEXT,
+            fromDevice = config.deviceIdHex,
+            toDevice = deviceIdHex,
+            createdAtMs = now,
+            expiresAtMs = now + NoticeEntity.TYPED_TEXT_LIFETIME_MS,
+            title = null,
+            body = null,
+            text = text.takeCharacters(NoticeEntity.MAX_TEXT),
+            detailJson = null,
+            syncPosition = 0L,
+            dirty = true,
+            shown = true,
+        )
+        if (lan.send(config, deviceIdHex, notice.id) { noticesSync.seal(config, notice) }) return TypedTextPath.Network
+        noticesSync.create(config, notice)
+        requestBackgroundSync()
+        return TypedTextPath.NextSync
     }
 
     fun requestBackgroundSync() {
@@ -871,9 +1173,15 @@ class SyncEngine(
             errorMessage = null,
         )
         try {
+            withContext(Dispatchers.IO) { removeStalePartialDownloads() }
             val info = http.getInfo(config.serverAddress)
             if (1 !in info.versions) {
                 throw IllegalStateException("This version of Yank cannot sync with your server.")
+            }
+
+            if (info.rotatesKeys) {
+                if (keyChain.maintain(config)) config = vault.loadConfig() ?: return@withContext
+                _state.value = _state.value.copy(pendingRecoveryKey = pendingRecoveryText(config))
             }
 
             if (config.pendingMarkerWrite) {
@@ -895,6 +1203,7 @@ class SyncEngine(
             }
 
             val unavailable = mutableSetOf<String>()
+            serverOutOfSpace = false
             var hadRecordIssues = false
             var reportedUnopenable = false
             val nowMs = System.currentTimeMillis()
@@ -926,6 +1235,15 @@ class SyncEngine(
                 applyClearHistoryBoundary(config.accountIdHex, config.pendingClearHistoryAtMs)
             }
 
+            if (pushSettingsReportingIssue(config)) hadRecordIssues = true
+
+            repository.migrateProtectedClipsToSaved()
+            if (pushDirtySaved(config, info)) hadRecordIssues = true
+            if (savedSync.pushDirty(config, info)) hadRecordIssues = true
+            noticesSync.deleteExpired(config, System.currentTimeMillis())
+            if (noticesSync.pushDirty(config, info)) hadRecordIssues = true
+            showNotices(config)
+
             val pushIssues = pushDirtyClips(config, info, unavailable)
             if (pushIssues) hadRecordIssues = true
 
@@ -940,24 +1258,27 @@ class SyncEngine(
 
             val syncedAt = System.currentTimeMillis()
             vault.updateLastSyncedAt(syncedAt)
-            val devices = readDeviceEntries(config)
+            val listing = loadDeviceEntries(config)
             serverEndedAccount = false
+            if (vault.isRetired()) vault.clearRetired()
             val notices = ArrayList<String>(2)
             if (reportedUnopenable) notices.add(InboxNeedsAnotherDeviceException.MESSAGE)
+            if (serverOutOfSpace) notices.add(OUT_OF_SPACE_MESSAGE)
             if (hadRecordIssues) notices.add("Some records could not sync. Yank will try again.")
             _state.value = _state.value.copy(
                 isSyncing = false,
                 lastSyncedAtMs = syncedAt,
                 statusText = if (hadRecordIssues) "Sync problem" else "Synced just now",
                 errorMessage = notices.joinToString("\n").ifEmpty { null },
-                devices = devices,
-            )
+                accountRemoved = false,
+            ).withListing(listing)
         } catch (cancelled: CancellationException) {
             _state.value = _state.value.copy(isSyncing = false)
             throw cancelled
         } catch (error: Exception) {
-            if (error is SyncHttpException && (error.accountGone || error.statusCode == 410)) {
+            if (error is SyncHttpException && error.accountGone) {
                 serverEndedAccount = true
+                vault.retire()
             }
             Log.w(TAG, "Sync failed: ${error.message}", error)
             vault.markNeedsInventory(true)
@@ -965,6 +1286,7 @@ class SyncEngine(
                 isSyncing = false,
                 statusText = "Sync problem",
                 errorMessage = syncFailureMessage(error),
+                accountRemoved = serverEndedAccount,
             )
             throw error
         }
@@ -1034,15 +1356,12 @@ class SyncEngine(
         }
     }
 
-    private suspend fun signInAndCheckMarker(address: String, keys: AccountKeys) {
+    private suspend fun signInAndCheckMarker(address: String, keys: AccountKeys, recoveryAuthorityKey: ByteArray? = null) {
         try {
-            http.signIn(address, keys)
+            http.signIn(address, keys, recoveryAuthorityKey)
         } catch (error: SyncHttpException) {
             if (error.errorCode == "oidc-required") {
                 throw IllegalStateException("This server requires a separate sign-in.")
-            }
-            if (error.statusCode == 410) {
-                throw IllegalStateException("This account moved. Pair again to continue.")
             }
             if (error.statusCode == 400 && error.errorCode == "invalid_grant" && !error.accountGone) {
                 throw IllegalStateException("No account was found for this key on this server.")
@@ -1055,9 +1374,6 @@ class SyncEngine(
             withContext(Dispatchers.IO) { vault.deleteGrant(keys.accountHeader) }
             if (error is SyncHttpException && error.errorCode == "oidc-required") {
                 throw IllegalStateException("This server requires a separate sign-in.")
-            }
-            if (error is SyncHttpException && error.statusCode == 410) {
-                throw IllegalStateException("This account moved. Pair again to continue.")
             }
             if (error is SyncHttpException && error.statusCode == 401) {
                 throw IllegalStateException("This device is no longer authorised.")
@@ -1079,11 +1395,10 @@ class SyncEngine(
     }
 
     private fun openAndValidateMarker(record: RemoteRecord, keys: AccountKeys) {
-        val plain = SyncCrypto.openRecord(
+        val plain = SyncCrypto.openRecordForAccount(
             writeSalt = SyncCrypto.base64UrlDecode(record.salt),
             ciphertext = SyncCrypto.base64UrlDecode(record.ciphertext),
-            accountId = keys.accountId,
-            dataKey = keys.dataKey,
+            keys = keys,
             collection = COLLECTION_ACCOUNT,
             recordId = SyncCrypto.FIXED_RECORD_ID,
         )
@@ -1117,13 +1432,13 @@ class SyncEngine(
     private suspend fun registerOwnDevice(config: StoredSyncConfig, requestHash: ByteArray?) {
         val deviceIdBytes = vault.deviceIdBytes()
         val deviceIdHex = SyncCrypto.hexEncode(deviceIdBytes)
-        val nowSeconds = System.currentTimeMillis() / 1000L
+        val nowMillis = System.currentTimeMillis()
         val stdBase64 = Base64.getEncoder()
         val requestHashB64 = requestHash?.let { stdBase64.encodeToString(it) }
         val existing = deviceDao.getById(config.accountIdHex, deviceIdHex)
-        val nameChangedAt = maxOf(nowSeconds, (existing?.nameChangedAt ?: 0L) + 1L)
-        val platformChangedAt = maxOf(nowSeconds, (existing?.platformChangedAt ?: 0L) + 1L)
-        val requestHashChangedAt = maxOf(nowSeconds, (existing?.requestHashChangedAt ?: 0L) + 1L)
+        val nameChangedAt = maxOf(nowMillis, (existing?.nameChangedAt?.let(::deviceClockMillis) ?: 0L) + 1L)
+        val platformChangedAt = maxOf(nowMillis, (existing?.platformChangedAt?.let(::deviceClockMillis) ?: 0L) + 1L)
+        val requestHashChangedAt = maxOf(nowMillis, (existing?.requestHashChangedAt?.let(::deviceClockMillis) ?: 0L) + 1L)
 
         val deviceObj = JsonObject(
             mapOf(
@@ -1131,7 +1446,7 @@ class SyncEngine(
                 "id" to JsonPrimitive(stdBase64.encodeToString(deviceIdBytes)),
                 "name" to JsonObject(mapOf("value" to JsonPrimitive(repository.deviceName), "changedAt" to JsonPrimitive(nameChangedAt))),
                 "platform" to JsonObject(mapOf("value" to JsonPrimitive("android"), "changedAt" to JsonPrimitive(platformChangedAt))),
-                "pushHandle" to JsonObject(mapOf("value" to JsonNull, "changedAt" to JsonPrimitive(nowSeconds))),
+                "pushHandle" to JsonObject(mapOf("value" to JsonNull, "changedAt" to JsonPrimitive(nowMillis))),
                 "requestHash" to JsonObject(
                     mapOf(
                         "value" to (requestHashB64?.let { JsonPrimitive(it) } ?: JsonNull),
@@ -1220,12 +1535,7 @@ class SyncEngine(
         while (true) {
             val page = http.listRecords(config.serverAddress, config.accountKeys, after = cursor, limit = 100)
             for (entry in page.records) {
-                if (entry.collection != COLLECTION_CLIPS &&
-                    entry.collection != COLLECTION_SNIPPETS &&
-                    entry.collection != COLLECTION_DEVICES
-                ) {
-                    continue
-                }
+                if (entry.collection !in SYNCED_COLLECTIONS) continue
                 if (!needsInventoryFetch(config, entry)) continue
                 val recordKey = "${entry.collection}/${entry.id}"
                 try {
@@ -1278,6 +1588,13 @@ class SyncEngine(
                 val local = snippetDao.getById(entry.id) ?: return true
                 local.syncAccountId != config.accountIdHex || local.syncPosition < entry.position
             }
+            COLLECTION_QUICKLINKS -> {
+                val local = quicklinkDao.getById(entry.id) ?: return true
+                local.syncAccountId != config.accountIdHex || local.syncPosition < entry.position
+            }
+            COLLECTION_SAVED -> savedSync.needsFetch(config, entry)
+            COLLECTION_NOTICES -> noticesSync.needsFetch(config, entry)
+            COLLECTION_SETTINGS -> settingsStore.syncedSettingsPosition < entry.position
             COLLECTION_DEVICES -> {
                 val local = deviceDao.getById(config.accountIdHex, entry.id) ?: return true
                 local.syncPosition < entry.position
@@ -1321,18 +1638,13 @@ class SyncEngine(
         return hadIssues to inboxCount
     }
 
-    private suspend fun applyRemoteRecord(
+    internal suspend fun applyRemoteRecord(
         config: StoredSyncConfig,
         info: ServerInfo,
         remote: RemoteRecord,
     ): Boolean {
         if (remote.collection == COLLECTION_ACCOUNT) return true
-        if (remote.collection != COLLECTION_CLIPS &&
-            remote.collection != COLLECTION_SNIPPETS &&
-            remote.collection != COLLECTION_DEVICES
-        ) {
-            return true
-        }
+        if (remote.collection !in SYNCED_COLLECTIONS) return true
         val plain = try {
             val recordId = SyncCrypto.hexDecode(remote.id)
             val ciphertext = SyncCrypto.base64UrlDecode(remote.ciphertext)
@@ -1340,11 +1652,10 @@ class SyncEngine(
                 Log.w(TAG, "Record ${remote.collection}/${remote.id} exceeds maxRecordBytes")
                 return false
             }
-            SyncCrypto.openRecord(
+            SyncCrypto.openRecordForAccount(
                 writeSalt = SyncCrypto.base64UrlDecode(remote.salt),
                 ciphertext = ciphertext,
-                accountId = config.accountKeys.accountId,
-                dataKey = config.accountKeys.dataKey,
+                keys = config.accountKeys,
                 collection = remote.collection,
                 recordId = recordId,
             )
@@ -1369,6 +1680,19 @@ class SyncEngine(
                 COLLECTION_CLIPS -> mergeRemoteClip(config, info, remote.id, remote.position, item, filesObj)
                 COLLECTION_SNIPPETS -> {
                     mergeRemoteSnippet(config.accountIdHex, remote.id, remote.position, item)
+                    true
+                }
+                COLLECTION_QUICKLINKS -> {
+                    mergeRemoteQuicklink(config.accountIdHex, remote.id, remote.position, item)
+                    true
+                }
+                COLLECTION_SAVED -> savedSync.mergeRemote(config, info, remote.id, remote.position, item, filesObj)
+                COLLECTION_NOTICES -> {
+                    noticesSync.mergeRemote(config, remote.id, remote.position, item)
+                    true
+                }
+                COLLECTION_SETTINGS -> {
+                    mergeRemoteSettings(remote.position, item)
                     true
                 }
                 COLLECTION_DEVICES -> {
@@ -1671,6 +1995,9 @@ class SyncEngine(
                     mergedClipMap["isTruncated"] = JsonPrimitive(winningCapture.isTruncated)
                     mergedClipMap["aiTags"] = JsonArray(mergedAiTags.map { JsonPrimitive(it) })
                     mergedClipMap["deviceOrigin"] = JsonPrimitive(winningCapture.deviceOrigin)
+                    if (winningCapture.deviceOrigin.isNotBlank()) {
+                        mergedClipMap["deviceName"] = JsonPrimitive(winningCapture.deviceOrigin)
+                    }
                     mergedClipMap["annotationClocks"] = JsonObject(
                         mapOf(
                             "pinnedAt" to JsonPrimitive(mergedPinnedAt),
@@ -1779,55 +2106,218 @@ class SyncEngine(
         item: JsonObject,
     ) {
         val createdAt = item["createdAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
-        val nameField = item["name"]?.jsonObject ?: return
-        val textField = item["text"]?.jsonObject ?: return
-        val deletedField = item["deleted"]?.jsonObject
-        val keywordField = item["keyword"]?.jsonObject
-
-        val remoteName = nameField["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val remoteNameAt = nameField["changedAt"]?.jsonPrimitive?.longOrNull ?: createdAt
-        val remoteText = textField["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val remoteTextAt = textField["changedAt"]?.jsonPrimitive?.longOrNull ?: createdAt
-        val remoteKeyword = keywordField?.get("value")?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
-        val remoteKeywordAt = keywordField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: createdAt
-        val remoteDeleted = deletedField?.get("value")?.jsonPrimitive?.booleanOrNull ?: false
-        val remoteDeletedAt = deletedField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: createdAt
-
+        val (remoteText, remoteTextAt) = remoteStringField(item, "text", createdAt) ?: return
         database.withTransaction {
-            val existing = snippetDao.getById(idHex)?.takeIf { it.syncAccountId == accountId }
-            val (name, nameAt) = mergeStringField(existing?.name, existing?.nameChangedAtMs, remoteName, remoteNameAt)
-            val (text, textAt) = mergeStringField(existing?.text, existing?.textChangedAtMs, remoteText, remoteTextAt)
-            val (keyword, keywordAt) = mergeNullableStringField(
-                existing?.keyword,
-                existing?.keywordChangedAtMs,
-                remoteKeyword,
-                remoteKeywordAt,
-            )
-            val (deleted, deletedAt) = mergeBoolField(
-                localValue = existing?.deleted,
-                localClock = existing?.deletedChangedAtMs,
-                localModified = existing?.deletedChangedAtMs,
-                remoteValue = remoteDeleted,
-                remoteClock = remoteDeletedAt,
-                remoteModified = remoteDeletedAt,
-            )
+            val existing = snippetDao.getById(idHex)?.takeIf { it.syncAccountId == accountId || it.syncAccountId.isEmpty() }
+            val saved = mergeSavedFields(existing, item, createdAt) ?: return@withTransaction
+            val (text, textAt) = mergeStringField(existing?.text, existing?.textChangedAtMs, remoteText.orEmpty(), remoteTextAt)
             snippetDao.upsert(
                 SnippetEntity(
                     id = idHex,
                     syncAccountId = accountId,
-                    name = name,
-                    nameChangedAtMs = nameAt,
-                    keyword = keyword,
-                    keywordChangedAtMs = keywordAt,
+                    name = saved.name,
+                    nameChangedAtMs = saved.nameChangedAtMs,
+                    keyword = saved.keyword,
+                    keywordChangedAtMs = saved.keywordChangedAtMs,
+                    group = saved.group,
+                    groupChangedAtMs = saved.groupChangedAtMs,
                     text = text,
                     textChangedAtMs = textAt,
                     createdAtMs = minOf(existing?.createdAtMs ?: createdAt, createdAt),
-                    deleted = deleted,
-                    deletedChangedAtMs = deletedAt,
+                    deleted = saved.deleted,
+                    deletedChangedAtMs = saved.deletedChangedAtMs,
                     syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
+                    dirty = existing?.dirty == true,
                 ),
             )
         }
+    }
+
+    private suspend fun mergeRemoteQuicklink(
+        accountId: String,
+        idHex: String,
+        position: Long,
+        item: JsonObject,
+    ) {
+        val createdAt = item["createdAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+        val (remoteAddress, remoteAddressAt) = remoteStringField(item, "address", createdAt) ?: return
+        database.withTransaction {
+            val existing = quicklinkDao.getById(idHex)?.takeIf { it.syncAccountId == accountId || it.syncAccountId.isEmpty() }
+            val saved = mergeSavedFields(existing, item, createdAt) ?: return@withTransaction
+            val (address, addressAt) = mergeStringField(
+                existing?.address,
+                existing?.addressChangedAtMs,
+                remoteAddress.orEmpty(),
+                remoteAddressAt,
+            )
+            quicklinkDao.upsert(
+                QuicklinkEntity(
+                    id = idHex,
+                    syncAccountId = accountId,
+                    name = saved.name,
+                    nameChangedAtMs = saved.nameChangedAtMs,
+                    keyword = saved.keyword,
+                    keywordChangedAtMs = saved.keywordChangedAtMs,
+                    group = saved.group,
+                    groupChangedAtMs = saved.groupChangedAtMs,
+                    address = address,
+                    addressChangedAtMs = addressAt,
+                    createdAtMs = minOf(existing?.createdAtMs ?: createdAt, createdAt),
+                    deleted = saved.deleted,
+                    deletedChangedAtMs = saved.deletedChangedAtMs,
+                    syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
+                    dirty = existing?.dirty == true,
+                ),
+            )
+        }
+    }
+
+    /** Merges the fields a text item and a link share. Null when the item has no name. */
+    private fun mergeSavedFields(existing: SavedFields?, item: JsonObject, createdAt: Long): MergedSavedFields? {
+        val (remoteName, remoteNameAt) = remoteStringField(item, "name", createdAt) ?: return null
+        val (remoteKeyword, remoteKeywordAt) = remoteStringField(item, "keyword", createdAt) ?: (null to createdAt)
+        val (remoteGroup, remoteGroupAt) = remoteStringField(item, "group", createdAt) ?: (null to createdAt)
+        val (remoteDeleted, remoteDeletedAt) = remoteDeletedField(item, createdAt)
+        val (name, nameAt) = mergeStringField(existing?.name, existing?.nameChangedAtMs, remoteName.orEmpty(), remoteNameAt)
+        val (keyword, keywordAt) = mergeNullableStringField(
+            existing?.keyword,
+            existing?.keywordChangedAtMs,
+            remoteKeyword,
+            remoteKeywordAt,
+        )
+        val (group, groupAt) = mergeNullableStringField(
+            existing?.group,
+            existing?.groupChangedAtMs,
+            remoteGroup,
+            remoteGroupAt,
+        )
+        val (deleted, deletedAt) = mergeBoolField(
+            localValue = existing?.deleted,
+            localClock = existing?.deletedChangedAtMs,
+            localModified = existing?.deletedChangedAtMs,
+            remoteValue = remoteDeleted,
+            remoteClock = remoteDeletedAt,
+            remoteModified = remoteDeletedAt,
+        )
+        return MergedSavedFields(name, nameAt, keyword, keywordAt, group, groupAt, deleted, deletedAt)
+    }
+
+    private class MergedSavedFields(
+        val name: String,
+        val nameChangedAtMs: Long,
+        val keyword: String?,
+        val keywordChangedAtMs: Long,
+        val group: String?,
+        val groupChangedAtMs: Long,
+        val deleted: Boolean,
+        val deletedChangedAtMs: Long,
+    )
+
+    /** Reads a field object of an item. An absent object is null; a null or missing value is a null string. */
+    private fun remoteStringField(item: JsonObject, key: String, fallbackClock: Long): Pair<String?, Long>? {
+        val field = item[key]?.jsonObject ?: return null
+        val value = field["value"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+        return value to (field["changedAt"]?.jsonPrimitive?.longOrNull ?: fallbackClock)
+    }
+
+    private fun remoteDeletedField(item: JsonObject, fallbackClock: Long): Pair<Boolean, Long> {
+        val field = item["deleted"]?.jsonObject
+        return (field?.get("value")?.jsonPrimitive?.booleanOrNull ?: false) to
+            (field?.get("changedAt")?.jsonPrimitive?.longOrNull ?: fallbackClock)
+    }
+
+    private fun mergeRemoteSettings(position: Long, item: JsonObject) {
+        // An absent or zero stamp is no opinion about retention: the other fields still merge.
+        val updatedAt = item["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+        val remote = RetentionPeriod.fromSyncedWindow(
+            minutes = item["retentionMinutes"]?.jsonPrimitive?.longOrNull,
+            days = item["retentionDays"]?.jsonPrimitive?.longOrNull,
+        )
+        if (remote != null && updatedAt > settingsStore.settings.value.retentionChosenAtMs) {
+            settingsStore.applySyncedRetention(remote, updatedAt)
+        }
+        settingsStore.applySyncedFields(item)
+        settingsStore.rememberSyncedSettings(position, json.encodeToString(JsonObject.serializer(), item))
+    }
+
+    private suspend fun pushSettingsReportingIssue(config: StoredSyncConfig): Boolean {
+        return try {
+            pushSettings(config)
+            false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: SyncHttpException) {
+            if (isFatalSyncHttpError(error)) throw error
+            Log.w(TAG, "Could not publish the settings: ${error.message}")
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not publish the settings: ${error.message}")
+            true
+        }
+    }
+
+    /**
+     * Publishes "Keep clips for" and the other settings fields that the person chose after what the record on the
+     * server holds. A phone that never chose the retention publishes the largest history limit, a zero stamp and no
+     * retention keys, which every reader takes as no opinion.
+     */
+    private suspend fun pushSettings(config: StoredSyncConfig) {
+        repeat(SETTINGS_PUSH_ATTEMPTS) {
+            val local = settingsStore.settings.value
+            val remoteItem = parseJsonObjectOrEmpty(settingsStore.syncedSettingsItemJson)
+            val remoteUpdatedAt = remoteItem["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            val publishRetention = local.retentionChosenAtMs > 0L && local.retentionChosenAtMs > remoteUpdatedAt
+            val newerFields = settingsStore.syncedFields.all().filterKeys { key ->
+                settingsStore.syncedFields.beatsRemote(key, remoteItem[key] as? JsonObject)
+            }
+            if (!publishRetention && newerFields.isEmpty()) return
+            val published = linkedMapOf<String, JsonElement>()
+            published.putAll(remoteItem)
+            if (publishRetention) {
+                published["historyLimit"] = JsonPrimitive(PUBLISHED_HISTORY_LIMIT)
+                published["retentionMinutes"] = JsonPrimitive(local.retention.minutes)
+                published["retentionDays"] = JsonPrimitive(local.retention.days)
+                published["updatedAt"] = JsonPrimitive(local.retentionChosenAtMs)
+            } else if ("updatedAt" !in published) {
+                published["historyLimit"] = JsonPrimitive(PUBLISHED_HISTORY_LIMIT)
+                published["updatedAt"] = JsonPrimitive(0L)
+            }
+            published.putAll(newerFields)
+            val item = JsonObject(published)
+            val envelope = JsonObject(
+                mapOf(
+                    "v" to JsonPrimitive(1),
+                    "files" to JsonObject(emptyMap()),
+                    "item" to item,
+                ),
+            )
+            val sealed = SyncCrypto.sealRecord(
+                jsonBytes = canonicalJson(envelope).toByteArray(Charsets.UTF_8),
+                accountId = config.accountKeys.accountId,
+                dataKey = config.accountKeys.dataKey,
+                collection = COLLECTION_SETTINGS,
+                recordId = SyncCrypto.FIXED_RECORD_ID,
+            )
+            try {
+                val position = http.putRecord(
+                    config.serverAddress,
+                    config.accountKeys,
+                    COLLECTION_SETTINGS,
+                    SyncCrypto.FIXED_RECORD_ID_HEX,
+                    sealed.writeSalt,
+                    sealed.ciphertext,
+                    settingsStore.syncedSettingsPosition.takeIf { it > 0L },
+                )
+                settingsStore.rememberSyncedSettings(position, json.encodeToString(JsonObject.serializer(), item))
+                return
+            } catch (conflict: SyncHttpException) {
+                if (conflict.statusCode != 412) throw conflict
+                val current = conflict.conflictRecord
+                    ?: http.getRecord(config.serverAddress, config.accountKeys, COLLECTION_SETTINGS, SyncCrypto.FIXED_RECORD_ID_HEX)
+                applyRemoteRecord(config, ServerInfo(), current)
+            }
+        }
+        throw IllegalStateException("Could not publish the settings after repeated conflicts.")
     }
 
     private suspend fun mergeRemoteDevice(
@@ -1841,26 +2331,31 @@ class SyncEngine(
         val requestHashField = item["requestHash"]?.jsonObject
 
         val remoteName = nameField["value"]?.jsonPrimitive?.contentOrNull ?: return
-        val remoteNameAt = nameField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+        val remoteNameAt = deviceClockMillis(nameField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L)
         val remotePlatform = platformField["value"]?.jsonPrimitive?.contentOrNull ?: "unknown"
-        val remotePlatformAt = platformField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+        val remotePlatformAt = deviceClockMillis(platformField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L)
         val remoteRequestHash = requestHashField?.get("value")?.let {
             if (it is JsonNull) null else it.jsonPrimitive.contentOrNull
         }
-        val remoteRequestHashAt = requestHashField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: 0L
+        val remoteRequestHashAt = deviceClockMillis(requestHashField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: 0L)
 
         database.withTransaction {
             val existing = deviceDao.getById(accountId, idHex)
-            val (name, nameAt) = mergeStringField(existing?.name, existing?.nameChangedAt, remoteName, remoteNameAt)
+            val (name, nameAt) = mergeStringField(
+                existing?.name,
+                existing?.nameChangedAt?.let(::deviceClockMillis),
+                remoteName,
+                remoteNameAt,
+            )
             val (platform, platformAt) = mergeStringField(
                 existing?.platform,
-                existing?.platformChangedAt,
+                existing?.platformChangedAt?.let(::deviceClockMillis),
                 remotePlatform,
                 remotePlatformAt,
             )
             val (requestHash, requestHashAt) = mergeNullableStringField(
                 existing?.requestHashBase64,
-                existing?.requestHashChangedAt,
+                existing?.requestHashChangedAt?.let(::deviceClockMillis),
                 remoteRequestHash,
                 remoteRequestHashAt,
             )
@@ -1878,6 +2373,32 @@ class SyncEngine(
                 ),
             )
         }
+    }
+
+    private suspend fun loadDeviceEntries(config: StoredSyncConfig): DeviceListing {
+        val (rotatesKeys, listed) = try {
+            http.getInfo(config.serverAddress).rotatesKeys to http.listDevices(config.serverAddress, config.accountKeys)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not read the device list: ${error.message}")
+            return DeviceListing(readDeviceEntries(config), _state.value.recovery)
+        }
+        val platformsByName = deviceDao.getDevicesForAccount(config.accountIdHex).associate { it.name to it.platform }
+        val entries = listed.devices.map { device ->
+            SyncDeviceEntry(
+                idHex = device.id,
+                name = device.name,
+                platform = if (device.kind == SERVER_KIND_BROWSER) PLATFORM_WEB else platformsByName[device.name].orEmpty(),
+                isCurrentDevice = device.current,
+                canRemove = !device.current && rotatesKeys,
+                lastSeenAtSeconds = device.lastSeenAt,
+                createdAtSeconds = device.createdAt,
+                needsPairAgain = rotatesKeys && !device.current && device.wrapKey == null,
+            )
+        }
+        val recovery = RecoveryStatus(separate = listed.recovery, savedAtSeconds = listed.recoverySetAt).takeIf { rotatesKeys }
+        return DeviceListing(entries, recovery)
     }
 
     private suspend fun readDeviceEntries(config: StoredSyncConfig): List<SyncDeviceEntry> {
@@ -1905,6 +2426,9 @@ class SyncEngine(
                         http.deleteInboxItem(config.serverAddress, config.accountKeys, wire.id)
                     } else if (outcome == InboxImportOutcome.ALREADY_PRESENT) {
                         http.deleteInboxItem(config.serverAddress, config.accountKeys, wire.id)
+                    } else if (outcome == InboxImportOutcome.NEVER_IMPORTABLE) {
+                        Log.w(TAG, "Inbox item ${wire.id} can never be imported on this device; deleting it from the server")
+                        http.deleteInboxItem(config.serverAddress, config.accountKeys, wire.id)
                     } else if (outcome == InboxImportOutcome.NEEDS_ANOTHER_DEVICE) {
                         if (reportedUnopenableInboxIds.add(wire.id)) {
                             reportedUnopenable = true
@@ -1928,15 +2452,23 @@ class SyncEngine(
 
     private data class InboxImportPass(val imported: Int, val reportedUnopenable: Boolean)
 
-    private enum class InboxImportOutcome { IMPORTED, ALREADY_PRESENT, SKIPPED, NEEDS_ANOTHER_DEVICE }
+    /**
+     * What came of one inbox item. [NEVER_IMPORTABLE] is an item no retry can import (it does not open, parse or fit, or its
+     * `save` is refused): it is deleted from the server. [SKIPPED] waits for something that can change, such as the network.
+     */
+    private enum class InboxImportOutcome { IMPORTED, ALREADY_PRESENT, NEVER_IMPORTABLE, SKIPPED, NEEDS_ANOTHER_DEVICE }
 
     private suspend fun importSingleInboxItem(
         config: StoredSyncConfig,
         info: ServerInfo,
         wire: InboxItemWire,
     ): InboxImportOutcome {
-        val itemIdBytes = SyncCrypto.hexDecode(wire.id)
-        if (itemIdBytes.size != SyncCrypto.ID_LENGTH) return InboxImportOutcome.SKIPPED
+        val itemIdBytes = try {
+            SyncCrypto.hexDecode(wire.id)
+        } catch (_: SyncCryptoException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        }
+        if (itemIdBytes.size != SyncCrypto.ID_LENGTH) return InboxImportOutcome.NEVER_IMPORTABLE
 
         val plain = try {
             SyncCrypto.openInboxItem(
@@ -1949,13 +2481,26 @@ class SyncEngine(
             )
         } catch (_: InboxNeedsAnotherDeviceException) {
             return InboxImportOutcome.NEEDS_ANOTHER_DEVICE
+        } catch (_: SyncCryptoException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        } catch (_: GeneralSecurityException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
         }
-        val obj = json.parseToJsonElement(String(plain, Charsets.UTF_8)).jsonObject
-        val clips = buildInboxClips(itemIdBytes, wire.receivedAt, obj, wire.source, wire.kind)
-        if (clips.isEmpty()) {
-            Log.w(TAG, "Inbox item ${wire.id} could not be imported and was left queued")
-            return InboxImportOutcome.SKIPPED
+        val obj = try {
+            json.parseToJsonElement(String(plain, Charsets.UTF_8)).jsonObject
+        } catch (_: SerializationException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        } catch (_: IllegalArgumentException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
         }
+        if (obj["save"].let { it != null && it !is JsonNull }) return importInboxSave(config, info, wire, obj)
+        val clips = try {
+            buildInboxClips(itemIdBytes, wire.receivedAt, obj, wire.source, wire.kind)
+        } catch (_: IllegalArgumentException) {
+            // A field that is not a plain value (`"text": {}`) cannot be read, and no retry changes that.
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        }
+        if (clips.isEmpty()) return InboxImportOutcome.NEVER_IMPORTABLE
 
         var anyCreated = false
         for (prepared in clips) {
@@ -1964,16 +2509,14 @@ class SyncEngine(
             var writeSent = false
             try {
                 if (prepared.textFileBytes != null) {
-                    val desc = uploadInboxBufferAsFile(config, info, prepared.textFileBytes)
-                    val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(desc.id))
-                    filesMap["text"] = descriptorToJson(desc)
-                    uploadedFileIds.add(fileIdHex)
+                    val desc = uploadInboxBufferAsFile(config, info, prepared.idHex, "text", prepared.textFileBytes)
+                    filesMap["text"] = desc
+                    uploadedFileIds.add(stagedFileIdHex(desc))
                 }
                 if (prepared.imageFileBytes != null) {
-                    val desc = uploadInboxBufferAsFile(config, info, prepared.imageFileBytes)
-                    val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(desc.id))
-                    filesMap["image"] = descriptorToJson(desc)
-                    uploadedFileIds.add(fileIdHex)
+                    val desc = uploadInboxBufferAsFile(config, info, prepared.idHex, "image", prepared.imageFileBytes)
+                    filesMap["image"] = desc
+                    uploadedFileIds.add(stagedFileIdHex(desc))
                 }
 
                 val envelope = JsonObject(
@@ -1992,7 +2535,7 @@ class SyncEngine(
                 )
                 if (sealed.ciphertext.size.toLong() > info.maxRecordBytes) {
                     cleanupUploadedInboxFiles(config, uploadedFileIds)
-                    return InboxImportOutcome.SKIPPED
+                    return InboxImportOutcome.NEVER_IMPORTABLE
                 }
                 writeSent = true
                 when (
@@ -2006,6 +2549,7 @@ class SyncEngine(
                 ) {
                     is InboxRecordCommit.Created -> {
                         anyCreated = true
+                        forgetStagedInboxUploads(config, prepared.idHex)
                         try {
                             saveImportedInboxClipLocally(
                                 config.accountIdHex,
@@ -2024,6 +2568,7 @@ class SyncEngine(
                         }
                     }
                     is InboxRecordCommit.AlreadyPresent -> {
+                        forgetStagedInboxUploads(config, prepared.idHex)
                         val existing = commit.existing
                         if (existing != null) {
                             try {
@@ -2046,12 +2591,14 @@ class SyncEngine(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: SyncHttpException) {
-                if (!writeSent) {
+                val tooLarge = error.statusCode == TOO_LARGE_STATUS && error.errorCode == TOO_LARGE_CODE
+                if (!writeSent || tooLarge) {
                     cleanupUploadedInboxFiles(config, uploadedFileIds)
                 }
                 if (isFatalSyncHttpError(error)) throw error
                 Log.w(TAG, "Inbox clip ${prepared.idHex} failed: ${error.message}", error)
-                return InboxImportOutcome.SKIPPED
+                // A full account (quota-exceeded) clears when space is freed, so only an item the server calls too large is given up.
+                return if (tooLarge) InboxImportOutcome.NEVER_IMPORTABLE else InboxImportOutcome.SKIPPED
             } catch (error: Exception) {
                 if (!writeSent) {
                     cleanupUploadedInboxFiles(config, uploadedFileIds)
@@ -2066,6 +2613,97 @@ class SyncEngine(
             }
         }
         return if (anyCreated) InboxImportOutcome.IMPORTED else InboxImportOutcome.ALREADY_PRESENT
+    }
+
+    /**
+     * Imports a webhook item that carries `save` into Saved instead of the clips, as `docs/SYNC-PROTOCOL.md` section 10 says:
+     * a `page` (the address, the title, and the readable text as a `page.txt` attachment) or a `note`. The Saved record takes
+     * the inbox item's id. The inbox item is deleted only once the record is on the server, so a failed upload leaves it queued.
+     */
+    private suspend fun importInboxSave(
+        config: StoredSyncConfig,
+        info: ServerInfo,
+        wire: InboxItemWire,
+        obj: JsonObject,
+    ): InboxImportOutcome {
+        val request = try {
+            readInboxSave(wire, obj)
+        } catch (_: IllegalArgumentException) {
+            // A field that is not a plain value (`"text": {}`) cannot be read, and no retry changes that.
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        } ?: return InboxImportOutcome.NEVER_IMPORTABLE
+        val saved = repository.saved
+        try {
+            var local = saved.get(wire.id)
+            if (local == null) {
+                local = if (request.isNote) {
+                    saved.createNote(cutToBytes(request.text, SavedRecord.MAX_NOTE_BYTES), id = wire.id)
+                } else {
+                    if (saved.existingPage(request.text) != null) return InboxImportOutcome.ALREADY_PRESENT
+                    saved.savePage(request.text, request.title, request.pageText, id = wire.id)
+                }
+                if (local == null) return InboxImportOutcome.SKIPPED
+            }
+            if (!local.dirty) return InboxImportOutcome.ALREADY_PRESENT
+            savedSync.pushDirty(config, info)
+            val after = saved.get(wire.id)
+            return if (after != null && !after.dirty) InboxImportOutcome.IMPORTED else InboxImportOutcome.SKIPPED
+        } catch (error: IllegalArgumentException) {
+            // The repository refused for a reason that may pass, so the item stays queued.
+            Log.w(TAG, "Saving inbox item ${wire.id} failed: ${error.message}")
+            return InboxImportOutcome.SKIPPED
+        }
+    }
+
+    /**
+     * What a `save` item asks for: a note, or a page whose [text] is the trimmed address. Null when the item is not a valid
+     * one. Throws [IllegalArgumentException] when a field is not a plain value.
+     */
+    private class InboxSaveRequest(val isNote: Boolean, val text: String, val title: String, val pageText: String?)
+
+    private fun readInboxSave(wire: InboxItemWire, obj: JsonObject): InboxSaveRequest? {
+        val kind = wire.kind?.trim()?.takeIf { it.isNotEmpty() } ?: jsonStringOrNull(obj, "kind").orEmpty()
+        val save = jsonStringOrNull(obj, "save")
+        val text = jsonStringOrNull(obj, "text").orEmpty()
+        val attachments = (obj["attachments"] as? JsonArray)?.toList().orEmpty()
+        val invalid = (obj["v"] as? JsonPrimitive)?.intOrNull != 1 || kind == "agent" || kind == "email" || text.isBlank() ||
+            (save != "page" && save != "note") || (save == "note" && attachments.isNotEmpty()) || attachments.size > 1
+        if (invalid) return null
+        if (save == "note") return InboxSaveRequest(isNote = true, text = text, title = "", pageText = null)
+        val address = text.trim()
+        if (address.characterCount() > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return null
+        // Readable text that is not the page text file, cannot be read or is too big is left out: the page is kept by
+        // its address alone.
+        val pageText = (attachments.firstOrNull() as? JsonObject)
+            ?.takeIf { jsonStringOrNull(it, "name") == PAGE_TEXT_ATTACHMENT }
+            ?.let { fields ->
+                try {
+                    SyncCrypto.base64UrlDecode(jsonStringOrNull(fields, "data").orEmpty())
+                } catch (_: SyncCryptoException) {
+                    null
+                }
+            }
+            ?.takeIf { it.size <= SavedRecord.MAX_PAGE_TEXT_BYTES }
+            ?.toString(Charsets.UTF_8)
+        return InboxSaveRequest(isNote = false, text = address, title = jsonStringOrNull(obj, "title").orEmpty(), pageText = pageText)
+    }
+
+    private fun cutToBytes(text: String, maxBytes: Int): String {
+        var bytes = 0
+        var index = 0
+        while (index < text.length) {
+            val codePoint = text.codePointAt(index)
+            val size = when {
+                codePoint < ONE_BYTE_LIMIT -> 1
+                codePoint < TWO_BYTE_LIMIT -> 2
+                codePoint < THREE_BYTE_LIMIT -> 3
+                else -> 4
+            }
+            if (bytes + size > maxBytes) break
+            bytes += size
+            index += Character.charCount(codePoint)
+        }
+        return text.substring(0, index)
     }
 
     private fun buildInboxClips(
@@ -2272,26 +2910,29 @@ class SyncEngine(
     private suspend fun uploadInboxBufferAsFile(
         config: StoredSyncConfig,
         info: ServerInfo,
+        clipIdHex: String,
+        fieldName: String,
         bytes: ByteArray,
-    ): FileDescriptor {
-        val sealedSize = SyncCrypto.sealedFileSize(bytes.size.toLong())
-        if (sealedSize > info.maxFileBytes) {
-            throw SyncHttpException(statusCode = 413, errorCode = "too-large")
-        }
+    ): JsonObject {
         val plainTemp = File(repository.stagingDirectory(), "inbox_plain_${UUID.randomUUID()}.tmp")
-        val sealedTemp = File(repository.stagingDirectory(), "inbox_sealed_${UUID.randomUUID()}.tmp")
         try {
             withContext(Dispatchers.IO) { plainTemp.writeBytes(bytes) }
-            val descriptor = withContext(Dispatchers.IO) {
-                SyncCrypto.sealFileStreaming(plainTemp, sealedTemp)
-            }
-            val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(descriptor.id))
-            http.uploadFile(config.serverAddress, config.accountKeys, fileIdHex, sealedTemp)
-            return descriptor
+            return ensureFileDescriptorForUpload(config, info, clipIdHex, fieldName, plainTemp, existingDescObj = null)
         } finally {
             plainTemp.delete()
-            sealedTemp.delete()
         }
+    }
+
+    private fun stagedFileIdHex(descriptor: JsonObject): String {
+        val id = parseFileDescriptor(descriptor)?.id ?: throw SyncCryptoException("Invalid file descriptor")
+        return SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(id))
+    }
+
+    private suspend fun forgetStagedInboxUploads(config: StoredSyncConfig, clipIdHex: String) {
+        for (entry in stagedUploadDao.getForClip(config.accountIdHex, clipIdHex)) {
+            stagedSealedFile(entry.fileIdHex).delete()
+        }
+        stagedUploadDao.deleteForClip(config.accountIdHex, clipIdHex)
     }
 
     private sealed class InboxRecordCommit {
@@ -2421,11 +3062,10 @@ class SyncEngine(
         record: RemoteRecord,
     ): Set<String>? {
         return try {
-            val plain = SyncCrypto.openRecord(
+            val plain = SyncCrypto.openRecordForAccount(
                 writeSalt = SyncCrypto.base64UrlDecode(record.salt),
                 ciphertext = SyncCrypto.base64UrlDecode(record.ciphertext),
-                accountId = config.accountKeys.accountId,
-                dataKey = config.accountKeys.dataKey,
+                keys = config.accountKeys,
                 collection = COLLECTION_CLIPS,
                 recordId = idBytes,
             )
@@ -2455,6 +3095,11 @@ class SyncEngine(
     }
 
     private suspend fun cleanupUploadedInboxFiles(config: StoredSyncConfig, fileIds: List<String>) {
+        if (fileIds.isEmpty()) return
+        for (entry in stagedUploadDao.getForAccount(config.accountIdHex).filter { it.fileIdHex in fileIds }) {
+            stagedSealedFile(entry.fileIdHex).delete()
+            stagedUploadDao.deleteField(config.accountIdHex, entry.clipId, entry.fieldName)
+        }
         for (fileIdHex in fileIds) {
             try {
                 http.deleteFile(config.serverAddress, config.accountKeys, fileIdHex)
@@ -2518,6 +3163,134 @@ class SyncEngine(
         clipDao.upsert(entity)
     }
 
+    /** Uploads the Saved items that were made or changed here, text items and links. True when one did not go. */
+    private suspend fun pushDirtySaved(config: StoredSyncConfig, info: ServerInfo): Boolean {
+        val accountId = config.accountIdHex
+        database.withTransaction {
+            snippetDao.adoptLocal(accountId)
+            quicklinkDao.adoptLocal(accountId)
+        }
+        var hadIssues = false
+        for (snippet in snippetDao.getDirtyForAccount(accountId)) {
+            if (!pushSavedItem(config, info, COLLECTION_SNIPPETS, snippet.id) { snippetDao.getById(snippet.id) }) hadIssues = true
+        }
+        for (link in quicklinkDao.getDirtyForAccount(accountId)) {
+            if (!pushSavedItem(config, info, COLLECTION_QUICKLINKS, link.id) { quicklinkDao.getById(link.id) }) hadIssues = true
+        }
+        return hadIssues
+    }
+
+    /**
+     * Writes one Saved item. When another device wrote it first, the server's copy is merged in and the write is tried
+     * again. False when it did not go; the next sync tries again.
+     */
+    private suspend fun pushSavedItem(
+        config: StoredSyncConfig,
+        info: ServerInfo,
+        collection: String,
+        idHex: String,
+        load: suspend () -> SavedFields?,
+    ): Boolean {
+        try {
+            repeat(SAVED_PUSH_ATTEMPTS) {
+                val local = load() ?: return true
+                if (!local.dirty) return true
+                val sealed = SyncCrypto.sealRecord(
+                    jsonBytes = canonicalJson(savedEnvelope(local)).toByteArray(Charsets.UTF_8),
+                    accountId = config.accountKeys.accountId,
+                    dataKey = config.accountKeys.dataKey,
+                    collection = collection,
+                    recordId = SyncCrypto.hexDecode(idHex),
+                )
+                if (sealed.ciphertext.size.toLong() > info.maxRecordBytes) {
+                    Log.w(TAG, "Saved item $collection/$idHex is larger than the server takes")
+                    return false
+                }
+                try {
+                    val position = http.putRecord(
+                        serverAddress = config.serverAddress,
+                        keys = config.accountKeys,
+                        collection = collection,
+                        idHex = idHex,
+                        writeSalt = sealed.writeSalt,
+                        ciphertext = sealed.ciphertext,
+                        basedOnPosition = local.syncPosition.takeIf { it > 0L },
+                    )
+                    markSavedUploaded(local, position)
+                    return true
+                } catch (conflict: SyncHttpException) {
+                    if (recordWriteDisposition(conflict.statusCode) != RecordWriteDisposition.CONFLICT) throw conflict
+                    val current = conflict.conflictRecord
+                        ?: http.getRecord(config.serverAddress, config.accountKeys, collection, idHex)
+                    if (!applyRemoteRecord(config, info, current)) return false
+                }
+            }
+            return false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: SyncHttpException) {
+            if (isFatalSyncHttpError(error)) throw error
+            noteUploadFailure(error)
+            Log.w(TAG, "Saved upload failed for $collection/$idHex: ${error.message}")
+            return false
+        } catch (error: Exception) {
+            Log.w(TAG, "Saved upload failed for $collection/$idHex: ${error.message}")
+            return false
+        }
+    }
+
+    /** The record of a Saved item: every field with its change time. Text items hold `text`, links hold `address`. */
+    private fun savedEnvelope(item: SavedFields): JsonObject {
+        fun field(value: String?, changedAt: Long) = JsonObject(
+            mapOf(
+                "value" to (value?.let { JsonPrimitive(it) } ?: JsonNull),
+                "changedAt" to JsonPrimitive(changedAt),
+            ),
+        )
+        val fields = linkedMapOf<String, JsonElement>(
+            "name" to field(item.name, item.nameChangedAtMs),
+            "keyword" to field(item.keyword, item.keywordChangedAtMs),
+            "group" to field(item.group, item.groupChangedAtMs),
+            "deleted" to JsonObject(
+                mapOf("value" to JsonPrimitive(item.deleted), "changedAt" to JsonPrimitive(item.deletedChangedAtMs)),
+            ),
+        )
+        when (item) {
+            is SnippetEntity -> {
+                fields["createdAt"] = JsonPrimitive(item.createdAtMs)
+                fields["text"] = field(item.text, item.textChangedAtMs)
+            }
+            is QuicklinkEntity -> {
+                fields["createdAt"] = JsonPrimitive(item.createdAtMs)
+                fields["address"] = field(item.address, item.addressChangedAtMs)
+            }
+        }
+        return JsonObject(
+            mapOf(
+                "v" to JsonPrimitive(1),
+                "files" to JsonObject(emptyMap()),
+                "item" to JsonObject(fields),
+            ),
+        )
+    }
+
+    /** Notes the position of an uploaded item, and clears its mark unless it changed again meanwhile. */
+    private suspend fun markSavedUploaded(sent: SavedFields, position: Long) {
+        database.withTransaction {
+            when (sent) {
+                is SnippetEntity -> {
+                    val latest = snippetDao.getById(sent.id) ?: return@withTransaction
+                    snippetDao.upsert(latest.copy(syncPosition = position, dirty = latest != sent))
+                }
+                is QuicklinkEntity -> {
+                    val latest = quicklinkDao.getById(sent.id) ?: return@withTransaction
+                    quicklinkDao.upsert(latest.copy(syncPosition = position, dirty = latest != sent))
+                }
+                else -> Unit
+            }
+        }
+    }
+
     private suspend fun pushDirtyClips(
         config: StoredSyncConfig,
         info: ServerInfo,
@@ -2539,7 +3312,8 @@ class SyncEngine(
                 throw cancelled
             } catch (error: SyncHttpException) {
                 if (isFatalSyncHttpError(error)) throw error
-                if (error.statusCode == 413) {
+                noteUploadFailure(error)
+                if (error.statusCode == 413 && error.errorCode != QUOTA_EXCEEDED_CODE) {
                     markClipRejectedForLimits(clip.id, clip.localRevision, info)
                 }
                 Log.w(TAG, "Clip upload failed for ${clip.id}: ${error.message}")
@@ -2761,6 +3535,7 @@ class SyncEngine(
         if ("aiTags" !in liveClipMap) liveClipMap["aiTags"] = JsonArray(emptyList())
         liveClipMap["modifiedAt"] = JsonPrimitive(clip.modifiedAtMs)
         liveClipMap["deviceOrigin"] = JsonPrimitive(clip.deviceOrigin)
+        if (clip.deviceOrigin.isNotBlank()) liveClipMap["deviceName"] = JsonPrimitive(clip.deviceOrigin)
         liveClipMap["annotationClocks"] = JsonObject(
             mapOf(
                 "pinnedAt" to JsonPrimitive(clip.pinnedAtMs),
@@ -2807,7 +3582,7 @@ class SyncEngine(
         )
     }
 
-    private suspend fun ensureFileDescriptorForUpload(
+    internal suspend fun ensureFileDescriptorForUpload(
         config: StoredSyncConfig,
         info: ServerInfo,
         clipId: String,
@@ -2841,8 +3616,9 @@ class SyncEngine(
                 return stagedDescObj
             }
             val sealedFile = stagedSealedFile(staged.fileIdHex)
+            if (info.resumableUpload && (!sealedFile.exists() || sealedFile.length() != sealedSize)) resealStagedFile(staged, stagedDescObj, localFile, sealedFile)
             if (sealedFile.exists() && sealedFile.length() == sealedSize) {
-                http.uploadFile(config.serverAddress, config.accountKeys, staged.fileIdHex, sealedFile)
+                uploadSealedFile(config, info, staged.fileIdHex, sealedFile)
                 stagedUploadDao.upsert(staged.copy(uploaded = true))
                 sealedFile.delete()
                 return stagedDescObj
@@ -2854,6 +3630,8 @@ class SyncEngine(
             stagedSealedFile(staged.fileIdHex).delete()
             if (staged.uploaded) {
                 pendingFileRemovalDao.insert(PendingFileRemovalEntity(config.accountIdHex, staged.fileIdHex))
+            } else if (info.resumableUpload) {
+                abandonPendingUpload(config, staged.fileIdHex)
             }
             stagedUploadDao.deleteField(config.accountIdHex, clipId, fieldName)
         }
@@ -2876,10 +3654,40 @@ class SyncEngine(
             uploaded = false,
         )
         stagedUploadDao.upsert(newStaged)
-        http.uploadFile(config.serverAddress, config.accountKeys, fileIdHex, sealedFile)
+        uploadSealedFile(config, info, fileIdHex, sealedFile)
         stagedUploadDao.upsert(newStaged.copy(uploaded = true))
         sealedFile.delete()
         return descObj
+    }
+
+    private suspend fun uploadSealedFile(config: StoredSyncConfig, info: ServerInfo, fileIdHex: String, sealedFile: File) {
+        if (info.resumableUpload) {
+            http.uploadFileResumable(config.serverAddress, config.accountKeys, fileIdHex, sealedFile)
+        } else {
+            http.uploadFile(config.serverAddress, config.accountKeys, fileIdHex, sealedFile)
+        }
+    }
+
+    private suspend fun resealStagedFile(staged: StagedUploadEntity, descriptorObj: JsonObject, plainFile: File, sealedFile: File) {
+        val descriptor = parseFileDescriptor(descriptorObj) ?: return
+        withContext(Dispatchers.IO) {
+            SyncCrypto.sealFileStreaming(
+                plainFile = plainFile,
+                sealedOutFile = sealedFile,
+                fileId = SyncCrypto.hexDecode(staged.fileIdHex),
+                fileKey = SyncCrypto.base64UrlDecode(descriptor.key),
+            )
+        }
+    }
+
+    private suspend fun abandonPendingUpload(config: StoredSyncConfig, fileIdHex: String) {
+        try {
+            http.abandonUpload(config.serverAddress, config.accountKeys, fileIdHex)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: IOException) {
+            Log.w(TAG, "Could not drop the pending upload $fileIdHex: ${error.message}")
+        }
     }
 
     private suspend fun deleteRemovedFiles(config: StoredSyncConfig) {
@@ -2899,7 +3707,7 @@ class SyncEngine(
         }
     }
 
-    private suspend fun downloadAndOpenFileToTemp(
+    internal suspend fun downloadAndOpenFileToTemp(
         config: StoredSyncConfig,
         info: ServerInfo,
         descriptor: FileDescriptor,
@@ -2913,8 +3721,11 @@ class SyncEngine(
             throw SyncHttpException(statusCode = 413, errorCode = "too-large")
         }
         val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(descriptor.id))
-        val sealedTemp = File(repository.stagingDirectory(), "dl_sealed_${UUID.randomUUID()}.tmp")
+        // The sealed part keeps a fixed name so a download that broke off carries on where it stopped.
+        val sealedTemp = File(repository.stagingDirectory(), "$PARTIAL_DOWNLOAD_PREFIX$fileIdHex$PARTIAL_DOWNLOAD_SUFFIX")
+        if (sealedTemp.isFile && isStalePartialDownload(sealedTemp)) sealedTemp.delete()
         val plainTemp = File(repository.stagingDirectory(), "dl_plain_${UUID.randomUUID()}.tmp")
+        var opened = false
         try {
             http.downloadFileTo(
                 serverAddress = config.serverAddress,
@@ -2931,12 +3742,14 @@ class SyncEngine(
                     maxPlainBytes = maxPlainBytes,
                 )
             }
+            opened = true
             return plainTemp
         } catch (error: Exception) {
             plainTemp.delete()
             throw error
         } finally {
-            sealedTemp.delete()
+            // A part that downloaded but did not open is not worth resuming; a part cut short by the network is.
+            if (opened || sealedTemp.length() >= expectedSealedSize) sealedTemp.delete()
         }
     }
 
@@ -2948,7 +3761,17 @@ class SyncEngine(
         }
     }
 
-    private fun stagedSealedFile(fileIdHex: String): File =
+    private fun isStalePartialDownload(part: File): Boolean =
+        System.currentTimeMillis() - part.lastModified() > PARTIAL_DOWNLOAD_MAX_AGE_MS
+
+    /** Removes half-downloaded files nobody came back for, such as those of a file the server no longer has. */
+    private fun removeStalePartialDownloads() {
+        repository.stagingDirectory().listFiles { file ->
+            file.name.startsWith(PARTIAL_DOWNLOAD_PREFIX) && file.name.endsWith(PARTIAL_DOWNLOAD_SUFFIX) && isStalePartialDownload(file)
+        }?.forEach { it.delete() }
+    }
+
+    internal fun stagedSealedFile(fileIdHex: String): File =
         File(repository.stagingDirectory(), "staged_$fileIdHex.bin")
 
     private fun shouldDownloadRemoteCapture(local: ClipEntity?, remote: ParsedClipRecord): Boolean {
@@ -2985,7 +3808,9 @@ class SyncEngine(
         val tags = (clipObj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
         val textContent = clipObj["textContent"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
         val sourceApp = clipObj["sourceApp"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
-        val deviceOrigin = clipObj["deviceOrigin"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val deviceOrigin = (clipObj["deviceName"] ?: clipObj["deviceOrigin"])
+            ?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
+            .orEmpty()
         val hasTextFile = clipObj["hasTextFile"]?.jsonPrimitive?.booleanOrNull ?: false
         val hasImageFile = clipObj["hasImageFile"]?.jsonPrimitive?.booleanOrNull ?: false
         val hasRichFile = clipObj["hasRichFile"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -3181,6 +4006,13 @@ class SyncEngine(
         return left.size > right.size
     }
 
+    /**
+     * A device record's change time is in milliseconds. Records written before that rule hold seconds; a
+     * value below the limit cannot be a millisecond time of this century, so it is read as seconds.
+     */
+    private fun deviceClockMillis(clock: Long): Long =
+        if (clock < DEVICE_CLOCK_SECONDS_LIMIT) clock * MILLIS_PER_SECOND else clock
+
     private fun mergeStringField(
         localValue: String?,
         localClock: Long?,
@@ -3244,28 +4076,8 @@ class SyncEngine(
             accountIdShort = keys.accountHeader.take(8),
             statusText = "Sync problem",
             errorMessage = syncFailureMessage(error),
-            pendingRecoveryKey = SyncCrypto.encodeRecoveryKey(keys.seed),
+            pendingRecoveryKey = vault.loadConfig()?.let(::pendingRecoveryText) ?: SyncCrypto.encodeRecoveryKey(keys.seed),
         )
-    }
-
-    private fun visibleRequestHeaders(rawAddress: String): List<SyncRequestHeader> {
-        val address = runCatching { canonicalHeaderAddress(rawAddress) }.getOrNull() ?: return emptyList()
-        return draftRequestHeaders(address)
-    }
-
-    private fun draftRequestHeaders(address: String): MutableList<SyncRequestHeader> {
-        val stored = vault.loadRequestHeaders() ?: return mutableListOf()
-        if (stored.first != address) return mutableListOf()
-        return stored.second.toMutableList()
-    }
-
-    private fun canonicalHeaderAddress(rawAddress: String): String {
-        val address = parseAddress(rawAddress).canonical
-        val connected = vault.loadConfig()?.serverAddress
-        if (connected != null && connected != address) {
-            throw IllegalArgumentException("Disconnect before changing server headers.")
-        }
-        return address
     }
 
     private fun commitRequestHeaders(address: String, headers: List<SyncRequestHeader>) {
@@ -3275,19 +4087,44 @@ class SyncEngine(
 
     private fun syncFailureMessage(error: Exception): String = when (error) {
         is SyncHttpException -> when {
-            error.accountGone || error.statusCode == 410 -> "This account moved. Pair again to continue."
+            error.accountGone -> "This phone is no longer in the account. Pair again to continue."
             error.errorCode == "oidc-required" -> "This server requires a separate sign-in."
-            error.statusCode == 423 -> "Paused while another device changes the key."
+            error.errorCode == DEVICE_NOT_APPROVED_CODE -> DEVICE_NOT_APPROVED_MESSAGE
             error.statusCode == 401 -> "This device is no longer authorised."
+            error.errorCode == QUOTA_EXCEEDED_CODE -> OUT_OF_SPACE_MESSAGE
             else -> "Sync error (${error.errorCode})"
         }
         else -> error.message ?: "Can't reach the server"
     }
 
-    private fun isFatalSyncHttpError(error: SyncHttpException): Boolean {
+    /** Remembers that the server turned a write away because the account is full, to say so when the sync ends. */
+    internal fun noteUploadFailure(error: SyncHttpException) {
+        if (error.errorCode == QUOTA_EXCEEDED_CODE) serverOutOfSpace = true
+    }
+
+    /**
+     * Fetches a file of a Saved item that sync left on the server, such as a large file, when the person opens it.
+     * Throws when sync is off or the server cannot be reached.
+     */
+    suspend fun downloadSavedFile(idHex: String, name: String) {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        withContext(AccountGenerationElement(started.second)) {
+            val config = started.first
+            savedSync.download(config, http.getInfo(config.serverAddress), idHex, name)
+        }
+    }
+
+    /** Puts the notices from other devices that are still current on the screen, once each. */
+    private suspend fun showNotices(config: StoredSyncConfig) {
+        for (notice in noticesSync.toShow(config, System.currentTimeMillis())) {
+            if (NoticeNotifier.show(context, notice)) noticesSync.markShown(notice)
+        }
+    }
+
+    internal fun isFatalSyncHttpError(error: SyncHttpException): Boolean {
         return error.accountGone ||
             (error.statusCode == 400 && error.errorCode in setOf("invalid_grant", "invalid_dpop_proof", "use_dpop_nonce")) ||
-            error.statusCode in setOf(401, 403, 410, 423, 429) ||
+            error.statusCode in setOf(401, 403, 429) ||
             error.statusCode >= 500
     }
 
@@ -3313,7 +4150,7 @@ class SyncEngine(
         }.toSet()
     }
 
-    private fun parseFileDescriptor(obj: JsonObject?): FileDescriptor? {
+    internal fun parseFileDescriptor(obj: JsonObject?): FileDescriptor? {
         if (obj == null) return null
         val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return null
         val key = obj["key"]?.jsonPrimitive?.contentOrNull ?: return null
@@ -3336,12 +4173,57 @@ class SyncEngine(
     companion object {
         private const val TAG = "YankSyncEngine"
         private const val COLLECTION_ACCOUNT = "account"
+        private const val SAVED_PUSH_ATTEMPTS = 3
         private const val COLLECTION_CLIPS = "clips"
         private const val COLLECTION_SNIPPETS = "snippets"
+        private const val COLLECTION_QUICKLINKS = "quicklinks"
+        private const val COLLECTION_SETTINGS = "settings"
+        private const val STATUS_CONFLICT = 409
+        private const val RECOVERY_NEEDS_NEWER_SERVER = "This server cannot make a new recovery key. Update it first."
+        private const val RECOVERY_CHANGED_ELSEWHERE = "Another device changed the recovery key at the same time. Try again."
+        private const val REMOVAL_NEEDS_NEWER_SERVER = "This server cannot change the account key. Update it to remove a device."
+        private const val DEVICE_CLOCK_SECONDS_LIMIT = 100_000_000_000L
+        private const val MILLIS_PER_SECOND = 1000L
+        private const val BYTE_MASK = 0xFF
+        private const val PLATFORM_ANDROID = "android"
+        private const val PAIRING_2_RESPONSES = 2
+        private const val SCANNED_CODE_ON_NEW_DEVICE = "Scan this code with Yank on a device that is already set up."
+        private const val SCANNED_CODE_OTHER_SERVER = "That code is for a different server."
+        private const val ANOTHER_DEVICE_ANSWERED = "Another device is already being added. Start again with a new code."
+        private const val SERVER_KIND_BROWSER = "browser"
+        private const val SERVER_KIND_APP = "app"
+        private const val PLATFORM_WEB = "web"
+        private const val SETTINGS_PUSH_ATTEMPTS = 3
+
+        /** The server's answer to a write that is bigger than it takes. Nothing is stored. */
+        const val TOO_LARGE_STATUS = 413
+        const val TOO_LARGE_CODE = "too-large"
+
+        /** The server's answer to a write when the account is full. */
+        const val QUOTA_EXCEEDED_CODE = "quota-exceeded"
+        const val OUT_OF_SPACE_MESSAGE = "Your server is out of space."
+
+        /** The largest history limit older readers know. They read "Keep clips for" from the retention fields. */
+        private const val PUBLISHED_HISTORY_LIMIT = 1000
         private const val COLLECTION_DEVICES = "devices"
+        private const val PARTIAL_DOWNLOAD_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+        private const val PARTIAL_DOWNLOAD_PREFIX = "dl_sealed_"
+        private const val PARTIAL_DOWNLOAD_SUFFIX = ".part"
+        private const val COLLECTION_SAVED = SavedCollectionSync.COLLECTION
+        private const val COLLECTION_NOTICES = NoticesCollectionSync.COLLECTION
+        private val SYNCED_COLLECTIONS = setOf(
+            COLLECTION_CLIPS,
+            COLLECTION_SNIPPETS,
+            COLLECTION_QUICKLINKS,
+            COLLECTION_SAVED,
+            COLLECTION_NOTICES,
+            COLLECTION_SETTINGS,
+            COLLECTION_DEVICES,
+        )
         private const val PERIODIC_WORK_NAME = "yank_periodic_sync"
         private const val IMMEDIATE_WORK_NAME = "yank_immediate_sync"
         private const val STATUS_WAITING_FOR_BACKGROUND_SYNC = "Waiting for background sync"
+        private const val SHARE_LINK_LIFETIME_SECONDS = 7L * 24L * 60L * 60L
         private const val SEND_KEY_PREFIX = "yank-send-key-1:"
         private const val SEND_KEY_V2_PREFIX = "yank-send-key-2:"
         private const val UNCERTAIN_INBOX_RECORD_WRITE_ATTEMPTS = 3
@@ -3350,6 +4232,10 @@ class SyncEngine(
         private const val MAX_IMAGE_BLOB_BYTES = 32L * 1024L * 1024L
         private const val MAX_TEXT_BLOB_BYTES = 16L * 1024L * 1024L
         private const val INBOX_TEXT_LIMIT_BYTES = 1 shl 20
+        private const val PAGE_TEXT_ATTACHMENT = "page.txt"
+        private const val ONE_BYTE_LIMIT = 0x80
+        private const val TWO_BYTE_LIMIT = 0x800
+        private const val THREE_BYTE_LIMIT = 0x10000
         private const val INBOX_TITLE_LIMIT_BYTES = 1024
         private const val INBOX_NAME_LIMIT_BYTES = 64
         private const val INBOX_SENDER_LIMIT_BYTES = 256
@@ -3370,6 +4256,17 @@ class SyncEngine(
             val apiHost = normalizedHost(serverAddress)
             if (clientHost.isEmpty() || apiHost.isEmpty()) return false
             return apiHost == clientHost || apiHost.endsWith(".$clientHost")
+        }
+
+        /** Whether [left] sorts after [right] by its UTF-8 bytes, the tie-break of every record merge. */
+        fun utf8Greater(left: String, right: String): Boolean {
+            val a = left.toByteArray(Charsets.UTF_8)
+            val b = right.toByteArray(Charsets.UTF_8)
+            for (i in 0 until minOf(a.size, b.size)) {
+                val difference = (a[i].toInt() and BYTE_MASK) - (b[i].toInt() and BYTE_MASK)
+                if (difference != 0) return difference > 0
+            }
+            return a.size > b.size
         }
 
         fun canonicalJson(element: JsonElement): String {

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Component, ElementRef, EventEmitter, HostListener, Output, ViewEncapsulation, afterRenderEffect, inject, input, signal, viewChild } from '@angular/core';
-import { Router, RouterLink, RouterLinkActive } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
+import { BrandMarkComponent } from './brand-mark.component';
+import { RecordingBannerComponent } from './recording-banner.component';
 import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
 import { LibraryStoreService } from '../services/library-store.service';
@@ -11,7 +13,7 @@ import { ServerConfigService } from '../services/server-config.service';
 @Component({
   selector: 'yank-topbar',
   standalone: true,
-  imports: [RouterLink, RouterLinkActive],
+  imports: [BrandMarkComponent, RecordingBannerComponent, RouterLink],
   encapsulation: ViewEncapsulation.None,
   template: `
     <header class="topbar">
@@ -24,35 +26,32 @@ import { ServerConfigService } from '../services/server-config.service';
         </button>
       }
 
-      <div class="topbar-left" [class.desktop-only-nav]="mobileBackLabel()">
-        <a class="brand" routerLink="/history">
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M14.75 7H16a2.75 2.75 0 0 1 2.75 2.75V16A2.75 2.75 0 0 1 16 18.75H9.75A2.75 2.75 0 0 1 7 16v-1.25" />
-            <rect x="1.25" y="1.25" width="12" height="12" rx="3" />
-            <path d="M10 10 4.75 4.75m0 0h4m-4 0v4" stroke="var(--brand-arrow)" stroke-width="2" />
-          </svg>
-          <span class="wordmark">Yank<span class="dot">.</span></span>
-        </a>
-        <nav class="topbar-nav" aria-label="Primary">
-          <a class="nav-link" routerLink="/history" routerLinkActive="active" ariaCurrentWhenActive="page">History</a>
-          <a class="nav-link" routerLink="/libraries" routerLinkActive="active" ariaCurrentWhenActive="page">Libraries</a>
-          <a class="nav-link" routerLink="/devices" routerLinkActive="active" ariaCurrentWhenActive="page">Devices</a>
-        </nav>
-      </div>
+      <a class="brand" routerLink="/history" [class.desktop-only-nav]="mobileBackLabel()" aria-label="Yank">
+        <yank-mark />
+        <span class="identity-text">
+          <span class="brand-name">Yank</span>
+          <span class="brand-word">Trail</span>
+        </span>
+      </a>
+
+      <ng-content select="[slot-search]" />
+      <span class="topbar-spacer"></span>
+      <ng-content select="[slot-tabs]" />
 
       <button
         #accountTrigger
         type="button"
-        class="account-trigger"
+        class="avatar"
         [class.open]="menuOpen()"
+        aria-label="Account"
         aria-haspopup="menu"
         [attr.aria-expanded]="menuOpen()"
         (click)="toggleMenu($event)"
         (keydown.arrowdown)="openMenu($event)"
         (keydown.arrowup)="openMenu($event)">
-        <span>Account</span>
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="8" r="3.5" />
+          <path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" />
         </svg>
       </button>
 
@@ -63,10 +62,14 @@ import { ServerConfigService } from '../services/server-config.service';
             <div class="menu-server" aria-hidden="true" [title]="serverOrigin() ?? ''">{{ serverHost() }}</div>
             <div class="menu-sep" role="separator"></div>
           }
-          <button #signOutItem type="button" class="menu-item danger" role="menuitem" tabindex="-1" (click)="signOut()">Sign out</button>
+          <a #devicesItem class="menu-item" role="menuitem" tabindex="-1" routerLink="/devices" (click)="menuOpen.set(false)">Devices</a>
+          <a class="menu-item" role="menuitem" tabindex="-1" routerLink="/settings" (click)="menuOpen.set(false)">Settings</a>
+          <button type="button" class="menu-item" role="menuitem" tabindex="-1" (click)="signOut()">Sign out</button>
         </div>
       }
     </header>
+
+    <yank-recording-banner />
 
     @if (!isHistoryRoute() && clips.deleteError(); as delErr) {
       <div class="inline-banner" role="alert">
@@ -78,7 +81,7 @@ import { ServerConfigService } from '../services/server-config.service';
     @if (clips.pendingDeletes().length > 0) {
       <div class="undo-bar" role="status" aria-live="polite">
         <span class="undo-text">{{ undoDeleteLabel() }}</span>
-        <button type="button" class="btn primary compact" (click)="undoPendingDeletes()">Undo</button>
+        <button type="button" class="btn primary" (click)="undoPendingDeletes()">Undo</button>
       </div>
     }
 
@@ -101,11 +104,11 @@ export class TopbarComponent {
 
   readonly menuOpen = signal(false);
   private readonly accountTrigger = viewChild.required<ElementRef<HTMLButtonElement>>('accountTrigger');
-  private readonly signOutItem = viewChild<ElementRef<HTMLButtonElement>>('signOutItem');
+  private readonly firstItem = viewChild<ElementRef<HTMLElement>>('devicesItem');
 
   constructor() {
     afterRenderEffect({
-      write: () => this.signOutItem()?.nativeElement.focus(),
+      write: () => this.firstItem()?.nativeElement.focus(),
     });
   }
 
@@ -131,9 +134,25 @@ export class TopbarComponent {
       this.menuOpen.set(false);
     } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();
-      this.signOutItem()?.nativeElement.focus();
+      this.moveMenuFocus(event);
     }
     event.stopPropagation();
+  }
+
+  private moveMenuFocus(event: KeyboardEvent): void {
+    const menu = event.currentTarget;
+    if (!(menu instanceof HTMLElement)) {
+      return;
+    }
+    const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    const current = items.findIndex((item) => item === document.activeElement);
+    const last = items.length - 1;
+    const next =
+      event.key === 'Home' ? 0
+      : event.key === 'End' ? last
+      : event.key === 'ArrowDown' ? Math.min(current + 1, last)
+      : Math.max(current - 1, 0);
+    items[next]?.focus();
   }
 
   @HostListener('document:click')
@@ -187,8 +206,8 @@ export class TopbarComponent {
   }
 
   undoDeleteLabel(): string {
-    const count = this.clips.pendingDeletes().length;
-    return count > 1 ? `${count} clips deleted` : 'Clip deleted';
+    const pending = this.clips.pendingDeletes();
+    return pending.length === 1 ? `Deleted “${pending[0].clip.title}”` : `${pending.length} clips deleted`;
   }
 
   undoPendingDeletes(): void {

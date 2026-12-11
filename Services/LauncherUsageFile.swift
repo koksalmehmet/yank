@@ -34,26 +34,10 @@ struct LauncherUsageFile {
         try save(usage, named: "usage.json")
     }
 
-    func loadAliases() throws -> LauncherAliases {
-        let aliases = try load(LauncherAliases.self, named: "aliases.json") ?? LauncherAliases()
-        guard aliases.version == LauncherAliases.currentVersion else {
-            throw CocoaError(.fileReadUnknown)
-        }
-        return aliases
-    }
-
-    func saveAliases(_ aliases: LauncherAliases) throws {
-        try save(aliases, named: "aliases.json")
-    }
-
     func loadNote() throws -> String {
         guard let data = try loadData(named: "note.txt") else { return "" }
         guard let note = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
         return note
-    }
-
-    func saveNote(_ text: String) throws {
-        try saveData(Data(text.utf8), named: "note.txt")
     }
 
     private func load<Value: Decodable>(_ type: Value.Type, named name: String) throws -> Value? {

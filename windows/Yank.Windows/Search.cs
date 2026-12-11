@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Yank.Core;
 
 namespace Yank.Windows;
@@ -9,97 +11,180 @@ internal sealed class Library
 {
     public required IReadOnlyList<ClipSummary> Clips { get; init; }
     public required IReadOnlyList<SnippetRecord> Snippets { get; init; }
+    public required IReadOnlyList<SavedRecord> Items { get; init; }
     public required IReadOnlyList<IndexedApp> Apps { get; init; }
     public required IReadOnlyList<IndexedFile> Files { get; init; }
     public required IReadOnlyDictionary<string, UsageRecord> Usage { get; init; }
-    public required string AppSort { get; init; }
-    public required IReadOnlyDictionary<string, string> Tops { get; init; }
-    public required IReadOnlyDictionary<string, string> Aliases { get; init; }
+    public required IReadOnlyDictionary<string, string> DeviceNames { get; init; }
+    public required string LocalDevice { get; init; }
+
+    /// <summary>The agent the person chose to ask, or empty when none is chosen.</summary>
+    public string AskAgent { get; init; } = "";
+
+    /// <summary>How many coding agents are running, for the Keep awake row. Zero when none is or it is not known yet.</summary>
+    public int AgentSessions { get; init; }
+
+    /// <summary>How many minutes each saved page takes to read, by the item's id, for the pages measured so far.</summary>
+    public IReadOnlyDictionary<string, int> PageMinutes { get; init; } = new Dictionary<string, int>();
+
+    /// <summary>The morning digest while it has not been dismissed, or null.</summary>
+    public DigestCard? Digest { get; init; }
+
+    public bool MeetingRunning { get; init; }
+
+    public bool VoiceMemoRunning { get; init; }
 }
 
-internal static class LauncherSearch
+internal static class SavedText
 {
+    public const string QueryBlank = "{query}";
+
+    public static bool HasQueryBlank(string body) => body.Contains(QueryBlank, StringComparison.Ordinal);
+
+    /// A link is one word with a scheme and "://" that forms an address. Anything else is text.
+    public static SavedKind KindOf(string content)
+    {
+        var trimmed = content.Trim();
+        var isAddress = trimmed.Contains("://", StringComparison.Ordinal)
+            && !trimmed.Any(char.IsWhiteSpace)
+            && Uri.TryCreate(trimmed.Replace(QueryBlank, "query", StringComparison.Ordinal), UriKind.Absolute, out _);
+        return isAddress ? SavedKind.Link : SavedKind.Text;
+    }
+
+    /// A link always opens. Text items written before links existed that hold a web address with a blank open too.
+    public static bool Opens(SnippetRecord item) =>
+        item.Kind == SavedKind.Link || (HasQueryBlank(item.Body) && IsWebAddress(item.Body));
+
+    public static bool IsWebAddress(string text) =>
+        text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || text.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+
+    public static string Fill(string body, string query, bool forAddress) =>
+        body.Replace(QueryBlank, forAddress ? Uri.EscapeDataString(query) : query, StringComparison.Ordinal);
+}
+
+internal static class PanelSearch
+{
+    private const string OtherDevice = "Another device";
+
+    public const string SectionRecent = "Recent";
+    public const string SectionSaved = "Saved";
+    public const string SectionMorning = "This morning";
+    private const string MeetingCommandId = "meeting";
+    private const string LiveMeetingTitle = "Show live transcript";
+    private const string VoiceMemoCommandId = "voiceMemo";
+    private const string StopVoiceMemoTitle = "Stop voice memo";
+    public const string SectionAppsAndFiles = "Apps and files";
+    public const string SectionKeepAwake = "Keep awake";
+    public const string SectionCommands = "Commands";
+
+    private const int SearchableNoteCharacters = 2000;
+    private const int ShortHexDigits = 3;
+    private const int SecondsPerMinute = 60;
+    private const int SecondsPerHour = 3600;
+    private const int SecondsPerDay = 86_400;
+    private const long MillisecondsThreshold = 10_000_000_000;
+
+    private static readonly Regex HexColour = new(@"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$", RegexOptions.CultureInvariant);
+    private static readonly Regex ShellLine = new(@"^(?:\$ )?(?:git|npm|npx|pnpm|yarn|dotnet|cargo|go|docker|kubectl|ssh|cd|ls|sudo|curl|brew|pip|python|node)\s", RegexOptions.CultureInvariant);
+
     public static IReadOnlyList<Entry> Query(Library library, string text)
     {
-        var (mode, remainder) = QueryPrefix.Parse(text);
-        return mode switch
-        {
-            QueryMode.Snippets => Snippets(library, remainder),
-            QueryMode.Emoji => Emoji(remainder),
-            QueryMode.Calculator => Calculation(remainder),
-            QueryMode.Commands => Commands(library, remainder, empty: false),
-            _ => Mixed(library, text.Trim()),
-        };
+        var query = text.Trim();
+        return query.Length == 0 ? Empty(library) : Mixed(library, query);
     }
 
     private static IReadOnlyList<Entry> Mixed(Library library, string query)
     {
-        if (query.Length == 0)
-        {
-            return Empty(library);
-        }
-
         var pool = Pool(library);
         var ranked = Ranking.Order(query, pool.Select(Rank).ToList());
         var byId = IndexById(pool);
         var entries = ranked.Select(item => byId[item.Id]).ToList();
+        ApplyKeyword(library, query, entries);
+
+        var result = new List<Entry>();
         if (Calculator.TryEvaluate(query, out var formatted))
         {
-            entries.Insert(0, CalcEntry(query, formatted));
+            result.Add(CalcEntry(query, formatted));
         }
 
-        ApplyAlias(library, query, entries);
-        ApplyTop(library, query, entries);
-        if (entries.Count == 0)
+        var order = new List<string> { SectionRecent, SectionSaved, SectionAppsAndFiles, SectionKeepAwake, SectionCommands };
+        if (entries.Count > 0)
         {
-            return [Web(query)];
+            var lead = SectionOf(entries[0]);
+            order.Remove(lead);
+            order.Insert(0, lead);
         }
 
-        var top = entries[0];
-        top.Section = "";
-        var result = new List<Entry> { top };
-        AppendGroup(result, entries, ResultGroup.Clips, "Clips", top.Id);
-        AppendGroup(result, entries, ResultGroup.Files, "Files", top.Id);
-        AppendGroup(result, entries, ResultGroup.Snippets, "Snippets", top.Id);
-        AppendGroup(result, entries, ResultGroup.Applications, "Applications", top.Id);
-        AppendGroup(result, entries, ResultGroup.Commands, "Commands", top.Id);
-        var web = Web(query);
-        web.DividerBefore = true;
-        result.Add(web);
+        foreach (var section in order)
+        {
+            var matched = entries.Where(entry => SectionOf(entry) == section).Take(Metrics.GroupCap).ToList();
+            if (section == SectionCommands)
+            {
+                if (library.AskAgent.Length > 0)
+                {
+                    matched.Add(Ask(library.AskAgent, query));
+                    if (library.Items.Any(static item => !item.IsFileClip && item.Kind != SavedRecord.KindFile))
+                    {
+                        matched.Add(AskLibrary(library.AskAgent, query));
+                    }
+                }
+
+                matched.Add(Web(query));
+            }
+
+            Stamp(result, matched, section);
+        }
+
         return result;
     }
 
     private static IReadOnlyList<Entry> Empty(Library library)
     {
         var result = new List<Entry>();
-        var suggestions = library.Clips.Where(clip => !clip.Pinned).OrderByDescending(clip => clip.Changed).Take(Metrics.EmptySuggestions).Select(clip => FromClip(library, clip)).ToList();
-        Stamp(result, suggestions, "Suggestions");
-        var pinned = library.Clips.Where(clip => clip.Pinned).OrderByDescending(clip => clip.Changed).Select(clip => FromClip(library, clip)).ToList();
-        Stamp(result, pinned, "Pinned");
-        Stamp(result, Commands(library, "", empty: true).ToList(), "Commands");
-        Stamp(result, SortApps(library).Take(Metrics.EmptyApps).ToList(), "Applications");
+        if (library.Digest is { } digest)
+        {
+            Stamp(result, DigestEntries(digest), SectionMorning);
+        }
 
+        var recent = library.Clips
+            .Where(clip => !clip.Pinned)
+            .Select(clip => (When: clip.Changed, Entry: FromClip(library, clip)))
+            .Concat(library.Items.Where(item => item.IsFileClip).Select(item => (When: item.CreatedAt, Entry: FromSaved(library, item))))
+            .OrderByDescending(static pair => pair.When)
+            .Take(Metrics.EmptyRecent)
+            .Select(static pair => pair.Entry)
+            .ToList();
+        Stamp(result, recent, SectionRecent);
+        var saved = library.Clips
+            .Where(clip => clip.Pinned)
+            .OrderByDescending(clip => clip.Changed)
+            .Select(clip => FromClip(library, clip))
+            .Concat(library.Snippets
+                .Select(snippet => FromSnippet(library, snippet, ""))
+                .Concat(library.Items.Where(item => !item.IsFileClip).Select(item => FromSaved(library, item)))
+                .OrderBy(entry => entry.Title, StringComparer.CurrentCultureIgnoreCase))
+            .Take(Metrics.EmptySaved)
+            .ToList();
+        Stamp(result, saved, SectionSaved);
         return result;
     }
 
+    private static string SectionOf(Entry entry) => entry.Group switch
+    {
+        ResultGroup.Clips => entry.Pinned ? SectionSaved : SectionRecent,
+        ResultGroup.Snippets => SectionSaved,
+        ResultGroup.Files or ResultGroup.Applications => SectionAppsAndFiles,
+        _ when entry.Kind == EntryKind.Command && CommandCatalog.IsKeepAwake(entry.Payload) => SectionKeepAwake,
+        _ => SectionCommands,
+    };
+
     private static void Stamp(List<Entry> result, List<Entry> entries, string section)
     {
-        if (entries.Count == 0)
-        {
-            return;
-        }
-
         foreach (var entry in entries)
         {
             entry.Section = section;
             result.Add(entry);
         }
-    }
-
-    private static void AppendGroup(List<Entry> result, List<Entry> entries, ResultGroup group, string section, string skipId)
-    {
-        var matched = entries.Where(entry => entry.Group == group && entry.Id != skipId).Take(Metrics.GroupCap).ToList();
-        Stamp(result, matched, section);
     }
 
     private static List<Entry> Pool(Library library)
@@ -117,7 +202,12 @@ internal static class LauncherSearch
 
         foreach (var snippet in library.Snippets)
         {
-            items.Add(FromSnippet(library, snippet));
+            items.Add(FromSnippet(library, snippet, ""));
+        }
+
+        foreach (var item in library.Items)
+        {
+            items.Add(FromSaved(library, item));
         }
 
         foreach (var app in library.Apps)
@@ -125,7 +215,7 @@ internal static class LauncherSearch
             items.Add(FromApp(library, app));
         }
 
-        foreach (var command in CommandCatalog.For(CommandPlaces.Launcher))
+        foreach (var command in CommandCatalog.Searchable)
         {
             items.Add(FromCommand(library, command));
         }
@@ -144,59 +234,6 @@ internal static class LauncherSearch
         return byId;
     }
 
-    private static IReadOnlyList<Entry> Snippets(Library library, string remainder)
-    {
-        var entries = library.Snippets.Select(snippet => FromSnippet(library, snippet)).ToList();
-        if (remainder.Length == 0)
-        {
-            foreach (var entry in entries)
-            {
-                entry.Section = "Snippets";
-            }
-
-            return entries;
-        }
-
-        return Ranked(remainder, entries, "Snippets");
-    }
-
-    private static IReadOnlyList<Entry> Commands(Library library, string remainder, bool empty)
-    {
-        var entries = CommandCatalog.For(CommandPlaces.Launcher).Select(command => FromCommand(library, command)).ToList();
-        if (empty || remainder.Length == 0)
-        {
-            if (!empty)
-            {
-                foreach (var entry in entries)
-                {
-                    entry.Section = "Commands";
-                }
-            }
-
-            return empty ? entries.Take(Metrics.EmptyApps).ToList() : entries;
-        }
-
-        return Ranked(remainder, entries, "Commands");
-    }
-
-    private static IReadOnlyList<Entry> Emoji(string remainder)
-    {
-        return EmojiCatalog.Match(remainder, Metrics.EmojiCap).Select(entry => new Entry
-        {
-            Id = "emoji:" + entry.Glyph,
-            Kind = EntryKind.Emoji,
-            Group = ResultGroup.Snippets,
-            Title = entry.Glyph + "  " + entry.Name,
-            Payload = entry.Glyph,
-            Section = "Emoji",
-        }).ToList();
-    }
-
-    private static IReadOnlyList<Entry> Calculation(string remainder)
-    {
-        return Calculator.TryEvaluate(remainder, out var formatted) ? [CalcEntry(remainder, formatted)] : [];
-    }
-
     private static Entry CalcEntry(string expression, string formatted) => new()
     {
         Id = "calc:" + expression,
@@ -204,7 +241,84 @@ internal static class LauncherSearch
         Group = ResultGroup.Commands,
         Title = formatted,
         Detail = expression,
+        Icon = RowIcon.Command,
         Payload = formatted,
+    };
+
+    private static Entry Ask(string agent, string query) => new()
+    {
+        Id = "ask:" + query,
+        Kind = EntryKind.Ask,
+        Group = ResultGroup.Commands,
+        Title = "Ask " + agent + " “" + query + "”",
+        Detail = "Sent to " + agent + " on this PC",
+        Icon = RowIcon.Command,
+        Payload = query,
+    };
+
+    /// <summary>The digest as rows, worded as on the Mac: each agent run that ended in the last day with its time, then the meetings with open to-dos with their day.</summary>
+    private static List<Entry> DigestEntries(DigestCard digest)
+    {
+        var rows = digest.Runs.Select((run, index) => DigestRow("overnight:" + index.ToString(CultureInfo.InvariantCulture), run.Title, DigestTime(run.At))).ToList();
+        foreach (var meeting in digest.Meetings)
+        {
+            var count = meeting.Todos.Count;
+            var noun = count == 1 ? "open to-do" : "open to-dos";
+            var name = meeting.Name.Length > 0 ? meeting.Name : "a meeting";
+            rows.Add(DigestRow("todos:" + meeting.Name + ":" + meeting.When.ToString(CultureInfo.InvariantCulture), count.ToString(CultureInfo.InvariantCulture) + " " + noun + " for you from " + name, DigestDay(meeting.When)));
+        }
+
+        rows.AddRange(digest.Resurfaced.Select(static saved => new Entry
+        {
+            Id = "resurfaced:" + saved.Id,
+            Kind = EntryKind.Saved,
+            Group = ResultGroup.Snippets,
+            Title = saved.Name,
+            Detail = ResurfaceWords(saved.Reason),
+            Icon = saved.Kind switch
+            {
+                SavedRecord.KindPage => RowIcon.Link,
+                SavedRecord.KindFile => RowIcon.File,
+                SavedRecord.KindVoice => RowIcon.Voice,
+                _ => RowIcon.Text,
+            },
+            Payload = saved.Id,
+        }));
+        return rows;
+    }
+
+    internal static string ResurfaceWords(ResurfaceReason reason) => reason switch
+    {
+        ResurfaceReason.Related => "Related to what you copied",
+        ResurfaceReason.Day => "Saved yesterday",
+        _ => "Saved last week",
+    };
+
+    internal static string DigestTime(long milliseconds) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString("t", CultureInfo.CurrentCulture);
+
+    private static string DigestDay(long milliseconds) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString("ddd", CultureInfo.CurrentCulture);
+
+    private static Entry DigestRow(string id, string title, string detail) => new()
+    {
+        Id = "digest:" + id,
+        Kind = EntryKind.Digest,
+        Group = ResultGroup.Commands,
+        Title = title,
+        Detail = detail,
+        Icon = RowIcon.Text,
+    };
+
+    private static Entry AskLibrary(string agent, string query) => new()
+    {
+        Id = "askLibrary:" + query,
+        Kind = EntryKind.AskLibrary,
+        Group = ResultGroup.Commands,
+        Title = "Ask my library “" + query + "”",
+        Detail = "The best matches in Saved go to " + agent + " on this PC",
+        Icon = RowIcon.Command,
+        Payload = query,
     };
 
     private static Entry Web(string query) => new()
@@ -212,125 +326,81 @@ internal static class LauncherSearch
         Id = "web:" + query,
         Kind = EntryKind.Web,
         Group = ResultGroup.Web,
-        Title = "Search the web for \"" + query + "\"",
+        Title = "Search the web for “" + query + "”",
+        Icon = RowIcon.Globe,
         Payload = query,
     };
 
-    private static List<Entry> Ranked(string query, List<Entry> entries, string section)
+    // A Saved keyword, with or without the leading ";", puts that item first; the rest of the text fills its {query} blank.
+    private static void ApplyKeyword(Library library, string query, List<Entry> entries)
     {
-        var order = Ranking.Order(query, entries.Select(Rank).ToList());
-        var byId = IndexById(entries);
-        var result = new List<Entry>();
-        foreach (var item in order.Take(Metrics.GroupCap))
-        {
-            var entry = byId[item.Id];
-            entry.Section = section;
-            result.Add(entry);
-        }
-
-        return result;
-    }
-
-    private static List<Entry> SortApps(Library library)
-    {
-        var entries = library.Apps.Select(app => FromApp(library, app)).ToList();
-        entries.Sort((left, right) => library.AppSort switch
-        {
-            "name" => string.Compare(left.Title, right.Title, StringComparison.CurrentCultureIgnoreCase),
-            "recent" => right.LastUsed.CompareTo(left.LastUsed),
-            _ => right.Usage.CompareTo(left.Usage) is var usage && usage != 0
-                ? usage
-                : string.Compare(left.Title, right.Title, StringComparison.CurrentCultureIgnoreCase),
-        });
-        return entries;
-    }
-
-    private static void ApplyTop(Library library, string query, List<Entry> entries)
-    {
-        if (!library.Tops.TryGetValue(Fold(query), out var id))
+        var parts = query.TrimStart(';').Split(' ', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
         {
             return;
         }
 
-        var index = entries.FindIndex(entry => entry.Id == id);
-        if (index > 0)
-        {
-            var entry = entries[index];
-            entries.RemoveAt(index);
-            entries.Insert(0, entry);
-        }
-    }
-
-    private static void ApplyAlias(Library library, string query, List<Entry> entries)
-    {
-        if (!library.Aliases.TryGetValue(Fold(query), out var id) || entries.Any(entry => entry.Id == id))
+        var snippet = library.Snippets.FirstOrDefault(item => item.Keyword.Length > 0 && string.Equals(item.Keyword, parts[0], StringComparison.OrdinalIgnoreCase));
+        var saved = snippet is null
+            ? library.Items.FirstOrDefault(item => item.Keyword is { Length: > 0 } keyword && string.Equals(keyword, parts[0], StringComparison.OrdinalIgnoreCase))
+            : null;
+        var entry = snippet is not null
+            ? FromSnippet(library, snippet, parts.Length > 1 ? parts[1] : "")
+            : saved is not null ? FromSaved(library, saved) : null;
+        if (entry is null)
         {
             return;
         }
 
-        var entry = Find(library, id);
-        if (entry is not null)
-        {
-            entries.Insert(0, entry);
-        }
+        entries.RemoveAll(existing => existing.Id == entry.Id);
+        entries.Insert(0, entry);
     }
 
-    internal static Entry? Find(Library library, string id)
+    private static Entry FromClip(Library library, ClipSummary clip)
     {
-        if (id.StartsWith("clip:", StringComparison.Ordinal))
-        {
-            var clip = library.Clips.FirstOrDefault(item => item.Id == id["clip:".Length..]);
-            return clip is null ? null : FromClip(library, clip);
-        }
-
-        if (id.StartsWith("file:", StringComparison.Ordinal))
-        {
-            var file = library.Files.FirstOrDefault(item => item.Path == id["file:".Length..]);
-            return file is null ? null : FromFile(library, file);
-        }
-
-        if (id.StartsWith("app:", StringComparison.Ordinal))
-        {
-            var app = library.Apps.FirstOrDefault(item => item.Path == id["app:".Length..]);
-            return app is null ? null : FromApp(library, app);
-        }
-
-        if (id.StartsWith("snippet:", StringComparison.Ordinal))
-        {
-            var snippet = library.Snippets.FirstOrDefault(item => item.Id == id["snippet:".Length..]);
-            return snippet is null ? null : FromSnippet(library, snippet);
-        }
-
-        if (id.StartsWith("command:", StringComparison.Ordinal))
-        {
-            var command = CommandCatalog.Find(id["command:".Length..]);
-            return command is null ? null : FromCommand(library, command);
-        }
-
-        return null;
-    }
-
-    private static Entry FromClip(Library library, ClipSummary clip) => ClipEntry(clip, library.Usage);
-
-    internal static Entry ClipEntry(ClipSummary clip, IReadOnlyDictionary<string, UsageRecord> usageByKey)
-    {
-        var usage = usageByKey.TryGetValue("clip:" + clip.Id, out var found) ? found : null;
+        var usage = Use(library, "clip:" + clip.Id);
         var title = string.IsNullOrWhiteSpace(clip.Title) ? TextCapturePlan.FirstLine(clip.Body, Metrics.TitleLimit) : clip.Title;
+        var colour = clip.Kind == "text" ? HexColour.Match(clip.Body.Trim()) : Match.Empty;
         return new Entry
         {
             Id = "clip:" + clip.Id,
             Kind = EntryKind.Clip,
             Group = ResultGroup.Clips,
             Title = title,
-            Detail = ClipDetail(clip),
-            IconPath = clip.Kind == "files" ? clip.FilePath : clip.SourceApp,
-            Directory = false,
+            Detail = ClipMeta(library, clip),
+            Icon = ClipIcon(clip, colour.Success),
+            Swatch = colour.Success ? SwatchDigits(colour.Value) : "",
+            IconPath = clip.Kind == "files" ? clip.FilePath : "",
             Payload = clip.Id,
             Pinned = clip.Pinned,
             Keywords = [clip.Body, clip.SearchIndex ?? "", clip.SourceApp, clip.Kind],
             Usage = usage?.Weight ?? 0,
             LastUsed = usage?.LastUsed ?? clip.Changed,
         };
+    }
+
+    private static RowIcon ClipIcon(ClipSummary clip, bool isColour)
+    {
+        if (isColour)
+        {
+            return RowIcon.Swatch;
+        }
+
+        return clip.Kind switch
+        {
+            "link" => RowIcon.Link,
+            "image" => RowIcon.Image,
+            "files" => RowIcon.File,
+            _ => ShellLine.IsMatch(clip.Body.Trim()) && !clip.Body.Contains('\n') ? RowIcon.Code : RowIcon.Text,
+        };
+    }
+
+    private static string SwatchDigits(string hex)
+    {
+        var digits = hex[1..];
+        return digits.Length == ShortHexDigits
+            ? string.Concat(digits.Select(digit => new string(digit, 2)))
+            : digits[..6];
     }
 
     private static Entry FromFile(Library library, IndexedFile file)
@@ -352,7 +422,7 @@ internal static class LauncherSearch
         };
     }
 
-    private static Entry FromSnippet(Library library, SnippetRecord snippet)
+    private static Entry FromSnippet(Library library, SnippetRecord snippet, string argument)
     {
         var usage = Use(library, "snippet:" + snippet.Id);
         return new Entry
@@ -360,14 +430,51 @@ internal static class LauncherSearch
             Id = "snippet:" + snippet.Id,
             Kind = EntryKind.Snippet,
             Group = ResultGroup.Snippets,
-            Title = snippet.Name,
-            Detail = string.IsNullOrEmpty(snippet.Keyword) ? "" : ";" + snippet.Keyword,
+            Title = argument.Length > 0 ? SavedText.Fill(snippet.Name, argument, forAddress: false) : snippet.Name,
+            Icon = SavedText.Opens(snippet) ? RowIcon.Globe : RowIcon.Text,
+            Keyword = string.IsNullOrEmpty(snippet.Keyword) ? "" : ";" + snippet.Keyword,
+            Argument = argument,
             Payload = snippet.Id,
-            Keywords = [snippet.Keyword, snippet.Body],
+            Keywords = [snippet.Keyword, snippet.Group, snippet.Body],
             Usage = usage?.Weight ?? 0,
             LastUsed = usage?.LastUsed ?? 0,
         };
     }
+
+    private static Entry FromSaved(Library library, SavedRecord item)
+    {
+        var usage = Use(library, "saved:" + item.Id);
+        return new Entry
+        {
+            Id = "saved:" + item.Id,
+            Kind = EntryKind.Saved,
+            Group = item.IsFileClip ? ResultGroup.Clips : ResultGroup.Snippets,
+            Title = item.DisplayName,
+            Detail = SavedMeta(library, item),
+            Icon = item.Kind switch
+            {
+                SavedRecord.KindPage => RowIcon.Link,
+                SavedRecord.KindFile => RowIcon.File,
+                SavedRecord.KindVoice => RowIcon.Voice,
+                _ => RowIcon.Text,
+            },
+            Keyword = item.Keyword is { Length: > 0 } keyword ? ";" + keyword : "",
+            Payload = item.Id,
+            Keywords = [item.Keyword ?? "", item.Group ?? "", item.Address ?? "", item.FileName ?? "", TextLimits.Cut(item.NoteText, SearchableNoteCharacters), TextLimits.Cut(item.Transcript ?? "", SearchableNoteCharacters)],
+            Usage = usage?.Weight ?? 0,
+            LastUsed = usage?.LastUsed ?? item.NewestChange,
+        };
+    }
+
+    /// <summary>The words under a saved item's name, as on the Mac. A file clip, which sits with the recent clips, also says how long ago it came.</summary>
+    private static string SavedMeta(Library library, SavedRecord item)
+    {
+        var words = SavedWords.Detail(item, library.PageMinutes.TryGetValue(item.Id, out var minutes) ? minutes : null);
+        return !item.IsFileClip ? words : words.Length > 0 ? Ago(item.CreatedAt) + " · " + words : Ago(item.CreatedAt);
+    }
+
+    private static string AgentSessionsWords(int sessions) =>
+        sessions == 0 ? "" : sessions.ToString(CultureInfo.InvariantCulture) + (sessions == 1 ? " session" : " sessions");
 
     private static Entry FromApp(Library library, IndexedApp app)
     {
@@ -393,10 +500,14 @@ internal static class LauncherSearch
             Id = "command:" + command.Id,
             Kind = EntryKind.Command,
             Group = ResultGroup.Commands,
-            Title = command.Title,
-            Detail = command.Shortcut,
+            Title = command.Id == MeetingCommandId && library.MeetingRunning
+                ? LiveMeetingTitle
+                : command.Id == VoiceMemoCommandId && library.VoiceMemoRunning ? StopVoiceMemoTitle : command.PanelTitle ?? command.Title,
+            Detail = command.Id == CommandCatalog.KeepAwakeForAgentsId ? AgentSessionsWords(library.AgentSessions) : command.Shortcut,
+            Verb = CommandCatalog.IsKeepAwake(command.Id) && command.Id != CommandCatalog.AllowSleepId ? "Start" : "",
+            Icon = RowIcon.Command,
             Payload = command.Id,
-            Keywords = command.Keywords,
+            Keywords = command.PanelTitle is null ? command.Keywords : command.Keywords.Prepend(command.Title).ToArray(),
             Usage = usage?.Weight ?? 0,
             LastUsed = usage?.LastUsed ?? 0,
         };
@@ -415,43 +526,44 @@ internal static class LauncherSearch
 
     private static UsageRecord? Use(Library library, string key) => library.Usage.TryGetValue(key, out var usage) ? usage : null;
 
-    private static string ClipDetail(ClipSummary clip)
+    private static string ClipMeta(Library library, ClipSummary clip)
     {
-        var source = string.IsNullOrEmpty(clip.SourceApp) ? "" : Path.GetFileNameWithoutExtension(clip.SourceApp);
         var when = Ago(clip.Changed);
-        if (source.Length == 0)
+        var fromOtherDevice = clip.DeviceOrigin.Length > 0 && clip.DeviceOrigin != library.LocalDevice;
+        if (!fromOtherDevice)
         {
             return when;
         }
 
-        return source + " · " + when;
+        var name = clip.DeviceName.Length > 0 ? clip.DeviceName : library.DeviceNames.GetValueOrDefault(clip.DeviceOrigin, OtherDevice);
+        return name + " · " + when;
     }
 
-    private static string Ago(long value)
+    internal static string Ago(long value)
     {
-        var seconds = value > 10_000_000_000 ? value / 1000 : value;
+        var seconds = value > MillisecondsThreshold ? value / 1000 : value;
         var delta = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - seconds;
-        if (delta < 60)
+        if (delta < SecondsPerMinute)
         {
-            return "just now";
+            return "now";
         }
 
-        if (delta < 3600)
+        if (delta < SecondsPerHour)
         {
-            return (delta / 60).ToString(System.Globalization.CultureInfo.InvariantCulture) + " min";
+            return (delta / SecondsPerMinute).ToString(CultureInfo.InvariantCulture) + "m";
         }
 
-        if (delta < 86400)
+        if (delta < SecondsPerDay)
         {
-            return (delta / 3600).ToString(System.Globalization.CultureInfo.InvariantCulture) + " hr";
+            return (delta / SecondsPerHour).ToString(CultureInfo.InvariantCulture) + "h";
         }
 
-        if (delta < 172800)
+        if (delta < 2 * SecondsPerDay)
         {
-            return "yesterday";
+            return "Yesterday";
         }
 
-        return DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("d");
+        return DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture);
     }
 
     private static string Fold(string text) => text.Trim().ToLowerInvariant();

@@ -5,23 +5,13 @@ import Foundation
 
 struct LauncherLibraryDraft {
     enum Kind: Equatable {
-        case snippet
-        case quicklink
-        case alias(LauncherCommand.ID)
+        case text
+        case link
 
         var symbol: String {
             switch self {
-            case .snippet: ClipKind.note.glyph
-            case .quicklink: "link"
-            case .alias: "tag"
-            }
-        }
-
-        var fields: [Field] {
-            switch self {
-            case .snippet: [.name, .keyword, .text]
-            case .quicklink: [.name, .link]
-            case .alias: [.alias]
+            case .text: ClipKind.note.glyph
+            case .link: "link"
             }
         }
     }
@@ -31,18 +21,17 @@ struct LauncherLibraryDraft {
         case keyword = "Keyword"
         case text = "Text"
         case link = "Link"
-        case alias = "Alias"
     }
 
     let kind: Kind
     let id: UUID
     let isNew: Bool
-    private var initialName = ""
-    private var initialKeyword = ""
-    private var initialContent = ""
+    /// A clip being saved already has its text, so only its name and keyword are asked for.
+    let showsContent: Bool
     var name = ""
     var keyword = ""
     var content: String
+    var group: String?
     var libraryID: UUID?
     var libraryName: String?
     var focusedField: Field
@@ -51,90 +40,57 @@ struct LauncherLibraryDraft {
         self.kind = kind
         id = UUID()
         isNew = true
+        showsContent = content.isEmpty || kind == .link
         self.content = content
         self.libraryID = libraryID
         self.libraryName = libraryName
-        focusedField = kind.fields[0]
+        focusedField = .name
     }
 
-    init(_ snippet: LauncherSnippet, keyword: String?, libraryID: UUID? = nil, libraryName: String? = nil) {
-        kind = .snippet
-        id = snippet.id
+    init(_ item: SavedItem, libraryID: UUID? = nil, libraryName: String? = nil) {
+        kind = item.kind == .link ? .link : .text
+        id = item.id
         isNew = false
-        name = snippet.name
-        initialName = name
-        initialKeyword = keyword ?? ""
-        self.keyword = initialKeyword
-        content = snippet.text
-        initialContent = content
+        showsContent = true
+        name = item.name
+        keyword = item.keyword ?? ""
+        content = item.content
+        group = item.group
         self.libraryID = libraryID
         self.libraryName = libraryName
         focusedField = .keyword
     }
 
-    init(_ quicklink: LauncherQuicklink) {
-        kind = .quicklink
-        id = quicklink.id
-        isNew = false
-        name = quicklink.name
-        initialName = name
-        content = quicklink.address
-        initialContent = content
-        focusedField = .link
+    var fields: [Field] {
+        switch kind {
+        case .text: showsContent ? [.name, .keyword, .text] : [.name, .keyword]
+        case .link: [.name, .keyword, .link]
+        }
     }
 
     var title: String {
         switch kind {
-        case .snippet: isNew ? "New snippet" : "Edit snippet"
-        case .quicklink: isNew ? "New quicklink" : "Edit quicklink"
-        case .alias: "Set alias"
+        case .text: isNew ? "Save clip" : "Edit saved item"
+        case .link: isNew ? "Save link" : "Edit saved item"
         }
     }
 
     var hasRequiredFields: Bool {
-        if case .alias = kind { return true }
-        return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !content.allSatisfy(\.isWhitespace)
-    }
-
-    private var editedKeyword: String? {
-        editedValue(keyword, initial: initialKeyword)
-    }
-
-    private func editedValue(_ value: String, initial: String) -> String? {
-        value.utf8.elementsEqual(initial.utf8) ? nil : value
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !content.allSatisfy(\.isWhitespace)
     }
 
     func validate(in library: LauncherLibrary) throws(LauncherLibraryError) {
-        switch kind {
-        case .snippet:
-            if let editedKeyword {
-                _ = try library.validatedKeyword(editedKeyword, for: id)
-            }
-        case .quicklink:
-            if !content.allSatisfy(\.isWhitespace), LauncherQuicklink.url(address: content, query: "query") == nil {
-                throw .invalidAddress
-            }
-        case .alias: break
+        var scratch = library
+        if kind == .text, libraryID != nil {
+            try scratch.saveSnippet(id: id, name: name, keyword: keyword, text: content, group: group, now: .now)
+        } else {
+            try save(in: &scratch, now: .now)
         }
     }
 
-    func save(in library: inout LauncherLibrary, now: Date) throws(LauncherLibraryError) {
-        let editedName = editedValue(name, initial: initialName)
-        let editedContent = editedValue(content, initial: initialContent)
-        switch kind {
-        case .snippet:
-            let current = library.snippets.first { $0.id == id }
-            try library.saveSnippet(
-                id: id, name: editedName ?? current?.name ?? name, keyword: editedKeyword,
-                text: editedContent ?? current?.text ?? content, now: now
-            )
-        case .quicklink:
-            let current = library.quicklinks.first { $0.id == id }
-            try library.saveQuicklink(
-                id: id, name: editedName ?? current?.name ?? name,
-                address: editedContent ?? current?.address ?? content, now: now
-            )
-        case .alias: break
-        }
+    /// Saves the item and returns its identifier. An existing item keeps its identifier and its kind.
+    @discardableResult
+    func save(in library: inout LauncherLibrary, now: Date) throws(LauncherLibraryError) -> UUID {
+        try library.saveItem(id: id, name: name, keyword: keyword, content: content, group: group, now: now)
     }
 }

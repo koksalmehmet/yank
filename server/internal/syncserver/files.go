@@ -168,13 +168,20 @@ func (s *Server) publishUpload(a *account, f *os.File, id string, size int64) (i
 	if found {
 		return http.StatusOK, nil
 	}
-	if size > s.cfg.AccountQuotaBytes-a.used {
+	used := a.used
+	if upload := a.uploads[id]; upload != nil {
+		used -= upload.length
+	}
+	if size > s.cfg.AccountQuotaBytes-used {
 		return 0, errQuota
 	}
 	if err := publishTemp(f, path); err != nil {
 		a.failed = true
 		a.notify()
 		return 0, err
+	}
+	if err := a.removeUpload(id); err != nil {
+		return 0, a.uploadStorageFailed(err)
 	}
 	a.used += size
 	return http.StatusCreated, nil
@@ -245,6 +252,9 @@ func (a *account) deleteFile(id string) error {
 	if err != nil {
 		return err
 	}
+	if err := a.removeRedundantUploads(id); err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil {
 		return err
 	}
@@ -254,124 +264,6 @@ func (a *account) deleteFile(id string) error {
 		return err
 	}
 	a.used -= info.Size()
-	return nil
-}
-
-type fileIDs struct {
-	IDs []string `json:"ids"`
-}
-
-func (s *Server) copyFiles(w http.ResponseWriter, r *http.Request, source *account, thumb [32]byte) {
-	body, ok := decodeJSON[struct {
-		Successor string   `json:"successor"`
-		IDs       []string `json:"ids"`
-	}](w, r, s.cfg.MaxJSONBytes)
-	if !ok {
-		return
-	}
-	if !validID(body.Successor) || body.Successor == source.id || body.IDs == nil {
-		fail(w, http.StatusBadRequest, "bad-request")
-		return
-	}
-	seen := make(map[string]struct{}, len(body.IDs))
-	unique := make([]string, 0, len(body.IDs))
-	for _, id := range body.IDs {
-		if !validID(id) {
-			fail(w, http.StatusBadRequest, "bad-request")
-			return
-		}
-		if _, ok := seen[id]; !ok {
-			seen[id] = struct{}{}
-			unique = append(unique, id)
-		}
-	}
-	dest := s.store.get(body.Successor)
-	if dest == nil {
-		fail(w, http.StatusForbidden, "forbidden")
-		return
-	}
-	if delay := s.limits.account(dest.id, s.now()); delay > 0 {
-		slowDown(w, delay)
-		return
-	}
-	unlock := lockBoth(source, dest)
-	now := s.now()
-	if err := source.check(now, false); err != nil {
-		unlock()
-		storeError(w, err)
-		return
-	}
-	if source.purging || dest.purging || s.store.get(dest.id) != dest {
-		unlock()
-		fail(w, http.StatusForbidden, "forbidden")
-		return
-	}
-	if !s.linkedSuccessor(source, dest, thumb, now) {
-		unlock()
-		fail(w, http.StatusForbidden, "forbidden")
-		return
-	}
-	if err := dest.check(now, true); err != nil {
-		unlock()
-		storeError(w, err)
-		return
-	}
-	if err := s.copyBetween(source, dest, unique); err != nil {
-		unlock()
-		fileError(w, err)
-		return
-	}
-	unlock()
-	respond(w, http.StatusOK, fileIDs{unique})
-}
-
-type fileCopy struct {
-	id   string
-	size int64
-}
-
-func (s *Server) copyBetween(source, dest *account, ids []string) error {
-	copies := make([]fileCopy, 0, len(ids))
-	available := s.cfg.AccountQuotaBytes - dest.used
-	for _, id := range ids {
-		path := source.filePath(id)
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		size := info.Size()
-		found, err := matchingFile(dest.filePath(id), path, size)
-		if err != nil {
-			return err
-		}
-		if found {
-			continue
-		}
-		if size > available {
-			return errQuota
-		}
-		available -= size
-		copies = append(copies, fileCopy{id, size})
-	}
-	for _, copy := range copies {
-		err := writeAtomic(dest.filePath(copy.id), func(w io.Writer) (err error) {
-			f, err := os.Open(source.filePath(copy.id))
-			if err != nil {
-				return err
-			}
-			n, writeErr := io.Copy(w, f)
-			if n != copy.size && writeErr == nil {
-				writeErr = io.ErrUnexpectedEOF
-			}
-			return errors.Join(writeErr, f.Close())
-		})
-		if err != nil {
-			dest.failed = true
-			dest.notify()
-			return err
-		}
-		dest.used += copy.size
-	}
 	return nil
 }
 

@@ -20,6 +20,7 @@ export interface LiveClipWire {
   readonly type: ClipType;
   readonly timestamp: number;
   readonly sourceApp?: string;
+  readonly deviceName?: string;
   readonly textContent?: string;
   readonly hasTextFile: boolean;
   readonly hasImageFile: boolean;
@@ -65,6 +66,7 @@ export interface ClipEntry {
   readonly timestamp: number;
   readonly modifiedAt: number;
   readonly sourceApp: string | null;
+  readonly deviceName: string | null;
   readonly deviceOrigin: string;
   readonly textContent: string | null;
   readonly isPinned: boolean;
@@ -118,19 +120,88 @@ export interface ServerInfo {
   readonly maxFileBytes: number;
   readonly maxWaitSeconds: number;
   readonly push: boolean;
+  readonly resumableUpload?: boolean;
   readonly oidc?: OidcServerConfig;
+  /** What this server can do, such as `key-rotation`. Missing on a server from before the feature list. */
+  readonly features?: readonly string[];
 }
 
-export type GrantKind = 'app' | 'browser';
 export type GrantScope = 'account' | 'session';
 
-export interface ClientGrant {
+export interface DeviceEntry {
   readonly id: string;
   readonly name: string;
-  readonly kind: GrantKind;
-  readonly scope: GrantScope;
+  readonly kind: string;
   readonly createdAt: number;
+  /** When the device last held a live sign-in; 0 when it has none. */
   readonly lastUsedAt: number;
+  /** When the server last heard from the device. It writes this at most once an hour. */
+  readonly lastSeenAt: number;
+  readonly current: boolean;
+  /** SHA-256 of the pairing request that approved this device, in unpadded base64url. */
+  readonly requestHash: string | null;
+  readonly thumbprint: string | null;
+  readonly wrapKey: string | null;
+  readonly mac: string | null;
+  /** True while the device has not collected the wrap of the latest key. */
+  readonly wrapPending: boolean;
+}
+
+export interface DeviceList {
+  /** How many times the account key has been rotated. */
+  readonly epoch: number;
+  /** The recovery data, or null while the account has no recovery key of its own. */
+  readonly recoveryData: RecoveryData | null;
+  /** Unix seconds when the recovery key was last set, or null when the account has none. */
+  readonly recoverySetAt: number | null;
+  readonly devices: readonly DeviceEntry[];
+}
+
+export interface DeviceWrap {
+  readonly epoch: number;
+  readonly sender: DeviceWrapSender;
+  readonly wrapped: string;
+}
+
+export interface DeviceWrapSender {
+  readonly thumbprint: string;
+  readonly wrapKey: string;
+  /** The sender's device mac under the data key of each earlier epoch, oldest first. */
+  readonly macs: readonly string[];
+  readonly name: string;
+  readonly kind: 'app' | 'browser';
+}
+
+/** The whole recovery data of a new recovery key: its handle, public keys and mac, with the key chain sealed to it. */
+export interface NewRecovery extends RecoveryData {
+  /** The key chain sealed to the recovery seal key. */
+  readonly blob: string;
+}
+
+/** What the server holds so that the recovery key can open the account, in unpadded base64url. */
+export interface RecoveryData {
+  readonly handle: string;
+  readonly key: string;
+  readonly sealKey: string;
+  readonly mac: string;
+}
+
+export interface RotationWrap {
+  readonly id: string;
+  readonly wrapKey: string;
+  readonly mac: string;
+  readonly wrapped: string;
+}
+
+export interface AccountRotation {
+  readonly from: number;
+  readonly to: number;
+  readonly remove: string;
+  readonly authority: string;
+  readonly recovery: NewRecovery;
+  readonly sender: DeviceWrapSender;
+  readonly wraps: readonly RotationWrap[];
+  readonly drop: readonly string[];
 }
 
 export interface PasskeySummary {
@@ -140,7 +211,6 @@ export interface PasskeySummary {
   readonly name: string;
   readonly hasPrf: boolean;
   readonly hasWrappedSeed: boolean;
-  readonly seedInvalidated: boolean;
   readonly created: number;
   readonly lastUsed?: number;
 }
@@ -174,7 +244,7 @@ export type PasskeyLoginFinishResponse =
     } & IssuedGrant)
   | {
       readonly status: 'pairing-required';
-      readonly reason: 'no-prf' | 'rotated' | 'unwrapped';
+      readonly reason: 'no-prf' | 'unwrapped';
       readonly accountId: string;
       readonly passkeyId: string;
       readonly credentialId: string;
@@ -218,8 +288,6 @@ export interface LibrarySummary {
   readonly keyBox?: LibrarySeal;
   readonly activation?: LibrarySeal;
   readonly rekeyRequired?: boolean;
-  readonly closed?: boolean;
-  readonly closesAt?: number;
 }
 
 export interface LibrarySnippetRecord {
@@ -260,8 +328,6 @@ export interface LoadedLibrary {
   readonly owner: string;
   readonly epoch: number;
   readonly memberCount: number;
-  readonly closed: boolean;
-  readonly closesAt: number | null;
   readonly updatesUnverified: boolean;
   readonly snippets: readonly LibrarySnippetItem[];
 }
@@ -291,8 +357,6 @@ export interface PublicShareInfo {
   readonly oneView: boolean;
   readonly ciphertext?: string;
 }
-
-export type ShareExpiryChoice = 'one-view' | '1-day' | '7-days';
 
 export function canonicalJsonString(value: unknown): string {
   if (value === null || typeof value !== 'object') {
@@ -411,6 +475,56 @@ export function clipTitle(type: ClipType, text: string | null, ocrText: string |
 function firstLine(text: string, limit: number): string {
   const line = text.split(/\r?\n/).find((part) => part.trim().length > 0)?.trim() ?? text.trim();
   return line.length > limit ? line.slice(0, limit - 1) + '…' : line;
+}
+
+export type SavedKind = 'text' | 'link';
+
+export interface SavedEntry {
+  readonly id: string;
+  readonly position: number;
+  readonly kind: SavedKind;
+  readonly name: string;
+  readonly keyword: string | null;
+  readonly content: string;
+  readonly group: string | null;
+}
+
+export const SAVED_TEXT_COLLECTION = 'snippets';
+export const SAVED_LINK_COLLECTION = 'quicklinks';
+
+function wireFieldValue(item: Record<string, unknown>, key: string): unknown {
+  const field = item[key];
+  return typeof field === 'object' && field !== null && 'value' in field ? field.value : undefined;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+export function parseSavedItem(
+  collection: string,
+  id: string,
+  position: number,
+  item: Record<string, unknown>
+): SavedEntry | null {
+  if (wireFieldValue(item, 'deleted') === true) {
+    return null;
+  }
+  const isLink = collection === SAVED_LINK_COLLECTION;
+  const name = nonEmptyString(wireFieldValue(item, 'name'));
+  const content = nonEmptyString(wireFieldValue(item, isLink ? 'address' : 'text'));
+  if (name === null || content === null) {
+    return null;
+  }
+  return {
+    id,
+    position,
+    kind: isLink ? 'link' : 'text',
+    name,
+    keyword: nonEmptyString(wireFieldValue(item, 'keyword')),
+    content,
+    group: nonEmptyString(wireFieldValue(item, 'group')),
+  };
 }
 
 export function formatCompactAge(timestampMs: number, nowMs = Date.now()): string {

@@ -200,7 +200,7 @@ func validPush(kind, sealed string) bool {
 	switch kind {
 	case wake:
 		return sealed == ""
-	case clip:
+	case clip, notice:
 		if sealed == "" || strings.ContainsAny(sealed, "\r\n") {
 			return false
 		}

@@ -14,6 +14,12 @@ final class IOSAppRuntime {
     let settings: IOSSettings
     let syncController: IOSCloudSyncController
     let library: IOSLauncherLibraryStore
+    let saved: IOSSavedStore
+    let notices: IOSNoticeStore
+    let typingLAN = IOSTypedTextLANBrowser(recoverInterfaces: true)
+    let dictation: IOSDictationSession
+    let meeting: IOSMeetingRecorder
+    let calls = IOSCallWatcher()
     private var libraryLoad: Task<Void, Never>?
     let serverSync: ServerSyncController?
     let serverSyncStorageError: SyncError?
@@ -22,6 +28,7 @@ final class IOSAppRuntime {
     private var serverTask: Task<Void, Never>?
     private var serverWakeTask: Task<IOSSyncRunOutcome, Never>?
     private var serverStartID: UUID?
+    private var digestTask: Task<Void, Never>?
     struct ControlSaveFeedback: Equatable, Sendable {
         let id: UUID
         let outcome: ExplicitClipboardSaveOutcome
@@ -63,6 +70,13 @@ final class IOSAppRuntime {
         self.settings = settings
         let library = IOSLauncherLibraryStore(container: appGroup?.container)
         self.library = library
+        let saved = IOSSavedStore(container: appGroup?.container)
+        let notices = IOSNoticeStore(container: appGroup?.container)
+        self.saved = saved
+        self.notices = notices
+        let dictation = IOSDictationSession(settings: settings)
+        self.dictation = dictation
+        self.meeting = IOSMeetingRecorder(saved: saved, settings: settings, dictation: dictation)
         self.syncController = IOSCloudSyncController(store: store, settings: settings, library: library)
         if let appGroup {
             do throws(SyncError) {
@@ -81,6 +95,12 @@ final class IOSAppRuntime {
                     }, makeLauncher: { _ in
                         try library.loadIfNeeded()
                         return library
+                    }, makeSaved: { _ in
+                        try saved.loadIfNeeded()
+                        return saved
+                    }, makeNotices: { _ in
+                        try notices.loadIfNeeded()
+                        return notices
                     }
                 )
                 self.serverSyncStorageError = nil
@@ -104,6 +124,12 @@ final class IOSAppRuntime {
                 self?.recoverProtectedStorage()
             }
         }
+        dictation.sendToComputer = { [weak self] text, computer in
+            await self?.sendInBackground(text, toComputerID: computer)
+        }
+        dictation.typingTagWindowDidChange = { [weak self] in
+            Task { await self?.publishDictationDestinations() }
+        }
         YankControlActionBridge.shared.registerSaveClipboardHandler { [weak self] in
             guard let self else { return .deniedOrFailed }
             return await self.saveClipboardExplicitly()
@@ -123,13 +149,39 @@ final class IOSAppRuntime {
         guard active != isForeground else { return }
         isForeground = active
         if active {
+            Task {
+                await importSharedSaves()
+                refreshDigest()
+            }
             serverWakeTask?.cancel()
             if didSettleSettings { push.retryPendingRevocations() }
             startServerSync()
         } else {
+            typingLAN.stop()
+            refreshDigest()
             serverTask?.cancel()
             serverStartID = nil
             serverSync?.suspend()
+        }
+    }
+
+    /// Sets up the morning card for the next time it is due. It runs in a short background task so it still
+    /// finishes when the app is being left.
+    func refreshDigest() {
+        digestTask?.cancel()
+        let scheduler = IOSDigestScheduler(saved: saved, notices: notices, settings: settings, history: store)
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Daily digest")
+        digestTask = Task {
+            await scheduler.refresh()
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        }
+    }
+
+    /// Imports the pages and files the share sheet left for Saved.
+    private func importSharedSaves() async {
+        guard let inbox = AppGroupContainer.live()?.savedInbox else { return }
+        if await IOSPageSaver(store: saved).importQueued(from: inbox) > 0 {
+            settings.recordSuccessfulCaptureMethods(from: ["Share"])
         }
     }
 
@@ -155,6 +207,8 @@ final class IOSAppRuntime {
             await self.prepareServerSyncFiles()
             guard !Task.isCancelled, self.isForeground, self.settings.syncRoute == .yourServer else { return }
             await serverSync.resume()
+            guard !Task.isCancelled, self.isForeground else { return }
+            await self.publishDictationDestinations()
         }
     }
 
@@ -179,6 +233,7 @@ final class IOSAppRuntime {
             sentClip = nil
         }
         settings.setSyncRoute(route)
+        if route != .yourServer { await publishDictationDestinations() }
         if route == .off { syncController.stop() }
         if route == .yourServer {
             syncController.stop(markUnavailable: false)
@@ -220,8 +275,9 @@ final class IOSAppRuntime {
                 clipStoreLog.error("Could not save history after a server wake.")
                 return .failed
             }
+            refreshDigest()
             if store.items != previous || library.libraryForSync != previousLibrary { return .newData }
-            return result.issues.isEmpty && !result.frozen && result.retirement == nil ? .noData : .failed
+            return result.issues.isEmpty && result.retirement == nil ? .noData : .failed
         }
         serverWakeTask = task
         defer { serverWakeTask = nil }
@@ -362,15 +418,45 @@ final class IOSAppRuntime {
         await store.hydrate()
         guard !store.isAwaitingFirstUnlock else { return }
         loadLibrary()
+        await migrateSaved()
         guard !didSettleSettings else { return }
         didSettleSettings = true
         settings.reloadAfterDefaultsReadable()
         applyReloadedAppLockSettings()
         reconcilePushRegistration()
+        if let context = AppGroupContext.live() {
+            Task { await RemovedFeatureCleanup.run(in: context) }
+        }
         if !store.items.isEmpty {
             settings.completeCaptureSetup()
         }
         startServerSync()
+    }
+
+    /// Moves pinned, bookmarked and tagged clips into Saved. It saves the library first, so a stop in between only repeats the move.
+    private func migrateSaved() async {
+        await libraryLoad?.value
+        guard library.isReady else { return }
+        let outcome: SavedMigration.Outcome
+        do {
+            outcome = SavedMigration.migrate(clips: store.items, library: library.libraryForSync, now: try ItemTime(.now).date)
+        } catch {
+            clipStoreLog.error("Could not read the time to move clips into Saved.")
+            return
+        }
+        guard !outcome.releasedClips.isEmpty else { return }
+        do {
+            try library.replaceLibraryForSync(outcome.library)
+        } catch {
+            clipStoreLog.error("Could not save the clips moved into Saved.")
+            return
+        }
+        let released = Dictionary(outcome.releasedClips.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        store.mutate { items in
+            for index in items.indices {
+                if let clip = released[items[index].id] { items[index] = clip }
+            }
+        }
     }
 
     func recoverProtectedStorage() {
@@ -380,6 +466,9 @@ final class IOSAppRuntime {
         settings.reloadAfterDefaultsReadable()
         applyReloadedAppLockSettings()
         reconcilePushRegistration()
+        if let context = AppGroupContext.live() {
+            Task { await RemovedFeatureCleanup.run(in: context) }
+        }
         if !store.items.isEmpty {
             settings.completeCaptureSetup()
         }
@@ -406,6 +495,8 @@ final class IOSAppRuntime {
         await libraryLoad?.value
         do { try await store.prepareSourcesForCloudSync() }
         catch { clipStoreLog.error("Could not prepare clip sources.") }
+        do { try notices.deleteExpired(now: IOSSavedStore.now()) }
+        catch { clipStoreLog.error("Could not delete expired notices.") }
     }
 
     private func reconcilePushRegistration() {

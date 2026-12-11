@@ -27,6 +27,14 @@ public struct SyncServerInfo: Decodable, Equatable, Sendable {
     public let maxFileBytes: UInt64
     public let maxWaitSeconds: Int
     public let push: Bool
+    public let resumableUpload: Bool?
+    /// The address of the web client for this server, when its owner set one.
+    public let web: String?
+    /// What this server can do beyond the base protocol, such as `pairing-2`, `devices` and `enrol-invites`.
+    /// Servers of draft 13 and earlier send none.
+    public let features: [String]?
+
+    public func supports(_ feature: String) -> Bool { features?.contains(feature) ?? false }
 }
 
 public struct SyncRecordEntry: Decodable, Equatable, Sendable {
@@ -159,11 +167,18 @@ public struct SyncRecordPage: Decodable, Sendable {
 }
 
 public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, libraryClosed, tooLarge, frozen
-    case invalidGrant, invalidDPoP, notReady, dpopNonce, oidcRequired, accountUnknown
-    case moved(successor: Data?)
+    case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, tooLarge
+    /// The account has used all the storage the server gives it.
+    case quotaExceeded
+    case invalidGrant, invalidDPoP, dpopNonce, oidcRequired, accountUnknown
+    /// The account admits only devices that another device approved, and this device's key is not one of them.
+    case deviceNotApproved
+    /// The device to remove is the one that asked.
+    case currentDevice
+    /// The account is not at the key epoch the request is based on, or the request does not name exactly the
+    /// approved devices. Read the device list again.
+    case epochMismatch, devicesMismatch
     case conflict(current: SyncRemoteRecord?)
-    case moveConflict(position: UInt64)
     case rateLimited(retryAfter: UInt64?)
     case rangeNotSatisfiable, internalServer, badGateway
     case unexpectedStatus(Int), redirect, invalidRequest, invalidResponse, network, unreachable, fileIO, cancelled
@@ -178,18 +193,18 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .inboxKeyChanged: "inboxKeyChanged"
         case .inboxKeyDowngrade: "inboxKeyDowngrade"
         case .rekeyRequired: "rekeyRequired"
-        case .libraryClosed: "libraryClosed"
         case .tooLarge: "tooLarge"
-        case .frozen: "frozen"
+        case .quotaExceeded: "quotaExceeded"
         case .invalidGrant: "invalidGrant"
         case .invalidDPoP: "invalidDPoP"
-        case .notReady: "notReady"
         case .dpopNonce: "dpopNonce"
         case .oidcRequired: "oidcRequired"
         case .accountUnknown: "accountUnknown"
-        case .moved: "moved"
+        case .deviceNotApproved: "deviceNotApproved"
+        case .currentDevice: "currentDevice"
+        case .epochMismatch: "epochMismatch"
+        case .devicesMismatch: "devicesMismatch"
         case .conflict: "conflict"
-        case .moveConflict: "moveConflict"
         case .rateLimited: "rateLimited"
         case .rangeNotSatisfiable: "rangeNotSatisfiable"
         case .internalServer: "internalServer"
@@ -208,15 +223,11 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
     public var debugDescription: String { description }
 }
 
-public enum SyncAccountEnrollment: Sendable {
-    case token(String)
-    case predecessor(AccountKeys)
-}
-
 public enum SyncPairingKind: String, Encodable, Sendable { case request, response }
 
 public enum SyncPushRequest: Sendable {
     case clip(handle: Data, payload: Data)
+    case notice(handle: Data, payload: Data)
     case wake(handle: Data)
 }
 
@@ -261,8 +272,20 @@ public struct SyncServerClient: Sendable {
         await session.deviceName()
     }
 
+    /// The SHA-256 thumbprint of this device's connection key, which an existing device approves.
+    public func deviceThumbprint() async throws(SyncHTTPError) -> Data {
+        try await session.thumbprint()
+    }
+
     public func signIn(_ account: AccountKeys, name: String) async throws(SyncHTTPError) -> SyncGrant {
         try await session.establish(account: account, name: name, transport: transport)
+    }
+
+    /// Signs in on an account whose key chain this device has just unwrapped with the recovery key.
+    func signIn(recovering account: AccountKeys, recoveryAuthorityKey: Data, name: String)
+        async throws(SyncHTTPError) -> SyncGrant {
+        try await session.establish(account: account, name: name, recoveryAuthorityKey: recoveryAuthorityKey,
+                                    transport: transport)
     }
 
     func revokeOwnGrant(accountID: Data) async {
@@ -285,7 +308,7 @@ public struct SyncServerClient: Sendable {
         return info
     }
 
-    public func createAccount(_ account: AccountKeys, name: String, enrollment: SyncAccountEnrollment) async throws(SyncHTTPError) {
+    public func createAccount(_ account: AccountKeys, name: String, enrollmentToken: String) async throws(SyncHTTPError) {
         guard validDeviceName(name), account.accountID.count == Wire.idSize, account.authorityKey.count == Wire.keySize
         else { throw .invalidRequest }
         let publicKey: Data
@@ -297,36 +320,18 @@ public struct SyncServerClient: Sendable {
             ("authority_key", Wire.base64URL(publicKey)),
             ("name", name)
         ])
-        let authenticated: AccountKeys?
-        var headers = ["Content-Type": SyncForm.contentType]
-        switch enrollment {
-        case .token(let token):
-            guard !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw .invalidRequest }
-            headers["Yank-Enrol"] = token
-            authenticated = nil
-        case .predecessor(let predecessor):
-            authenticated = predecessor
+        guard !enrollmentToken.isEmpty, enrollmentToken.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw .invalidRequest
         }
+        let headers = ["Content-Type": SyncForm.contentType, "Yank-Enrol": enrollmentToken]
         let response = try await response(for: Call(method: "POST", path: "/v1/accounts", headers: headers, body: body,
-                                                    account: authenticated, nonceRoute: true))
+                                                    account: nil, nonceRoute: true))
         try SyncHTTPStatus.reject(response, expecting: [200, 201])
         if response.status == 201 {
             _ = try await session.storeIssued(body: response.body, accountID: account.accountID, name: name, refresh: nil)
             return
         }
         _ = try await session.establish(account: account, name: name, transport: transport)
-    }
-
-    public func freeze(_ account: AccountKeys, successor: Data) async throws(SyncHTTPError) {
-        guard successor.count == Wire.idSize, successor != account.accountID else { throw .invalidRequest }
-        _ = try await send("POST", "/v1/accounts/freeze", account: account,
-                           body: encode(SuccessorBody(successor: Wire.hex(successor))), expecting: [204])
-    }
-
-    public func move(_ account: AccountKeys, to successor: Data, at position: UInt64) async throws(SyncHTTPError) {
-        guard successor.count == Wire.idSize, successor != account.accountID else { throw .invalidRequest }
-        _ = try await send("POST", "/v1/accounts/moved", account: account, headers: ["If-Match": tag(position)],
-                           body: encode(SuccessorBody(successor: Wire.hex(successor))), expecting: [204])
     }
 
     public func changes(_ account: AccountKeys, after: UInt64, limit: Int? = nil,
@@ -380,6 +385,105 @@ public struct SyncServerClient: Sendable {
         try SyncHTTPStatus.reject(response, expecting: [200, 201])
     }
 
+    func uploadFile(_ account: AccountKeys, descriptor: SyncFileDescriptor, from plaintext: URL, hashes: Data,
+                    info: SyncServerInfo) async throws(SyncHTTPError) {
+        let input: FileHandle
+        do { input = try FileHandle(forReadingFrom: plaintext) }
+        catch { throw .fileIO }
+        try await uploadFile(account, descriptor: descriptor, info: info) { start, count throws(SyncError) in
+            try sync.sealFileBatch(from: input, descriptor: descriptor, hashes: hashes, startingAt: start, maxChunks: count)
+        }
+    }
+
+    func uploadFile(_ account: AccountKeys, descriptor: SyncFileDescriptor, bytes: Data,
+                    info: SyncServerInfo) async throws(SyncHTTPError) {
+        try await uploadFile(account, descriptor: descriptor, info: info) { start, count throws(SyncError) in
+            try sync.sealFileBatch(bytes: bytes, descriptor: descriptor, startingAt: start, maxChunks: count)
+        }
+    }
+
+    private func uploadFile(_ account: AccountKeys, descriptor: SyncFileDescriptor, info: SyncServerInfo,
+                            sealBatch: (UInt64, UInt64) throws(SyncError) -> Data) async throws(SyncHTTPError) {
+        guard let length = YankSync.sealedFileSize(length: descriptor.length), length <= info.maxFileBytes else {
+            throw .tooLarge
+        }
+        let path = try filePath(descriptor.id) + "/upload"
+        let registration = try encode(UploadLength(length: length))
+        func resume() async throws(SyncHTTPError) -> UploadProgress {
+            let response = try await sendRaw("POST", path, account: account,
+                                             headers: ["Content-Type": "application/json"], body: registration)
+            if response.status == 409 { throw .exists }
+            try SyncHTTPStatus.reject(response, expecting: [200])
+            let progress = try decode(UploadProgress.self, response.body)
+            try progress.validate(length: length)
+            return progress
+        }
+
+        var progress = try await resume()
+        var retries = 0
+        while !progress.done {
+            guard !Task.isCancelled else { throw .cancelled }
+            let bytes: Data
+            do throws(SyncError) {
+                bytes = try sealBatch(progress.chunk, UploadProgress.batchChunks)
+            } catch .cancelled {
+                throw .cancelled
+            } catch { throw .fileIO }
+            let end = progress.offset + UInt64(bytes.count)
+
+            do throws(SyncHTTPError) {
+                let response = try await sendRaw("PATCH", path, account: account,
+                                                 headers: ["Content-Type": "application/octet-stream",
+                                                           "Content-Length": String(bytes.count),
+                                                           "Yank-Upload-Offset": String(progress.offset)], body: bytes)
+                if response.status == 409 { throw SyncHTTPError.exists }
+                try SyncHTTPStatus.reject(response, expecting: [end == length ? 201 : 200])
+                let next = try decode(UploadProgress.self, response.body)
+                try next.validate(length: length)
+                guard next.offset == end else { throw SyncHTTPError.invalidResponse }
+                progress = next
+                retries = 0
+            } catch {
+                switch error {
+                case .network, .unreachable, .exists, .internalServer, .badGateway, .invalidResponse:
+                    guard retries < UploadProgress.retryLimit else { throw error }
+                    retries += 1
+                    progress = try await resume()
+                default:
+                    throw error
+                }
+            }
+        }
+    }
+
+    func deleteFileUpload(_ account: AccountKeys, id: Data) async throws(SyncHTTPError) {
+        _ = try await send("DELETE", filePath(id) + "/upload", account: account, expecting: [204])
+    }
+
+    private struct UploadLength: Encodable {
+        let length: UInt64
+    }
+
+    private struct UploadProgress: Decodable {
+        static let versionBytes: UInt64 = 1
+        static let sealedChunkBytes = UInt64(YankSync.fileChunkSize + Wire.tagSize)
+        static let maxPatchBytes: UInt64 = 4 << 20
+        static let batchChunks = (maxPatchBytes - versionBytes) / sealedChunkBytes
+        static let retryLimit = 2
+
+        let offset: UInt64
+        let done: Bool
+
+        var chunk: UInt64 { offset == 0 ? 0 : (offset - Self.versionBytes) / Self.sealedChunkBytes }
+
+        func validate(length: UInt64) throws(SyncHTTPError) {
+            guard offset <= length, done == (offset == length),
+                  done || offset == 0 ||
+                    (offset > Self.versionBytes && (offset - Self.versionBytes).isMultiple(of: Self.sealedChunkBytes))
+            else { throw .invalidResponse }
+        }
+    }
+
     public func getFile(_ account: AccountKeys, id: Data, to file: URL,
                         range: SyncFileRange? = nil) async throws(SyncHTTPError) {
         let headers = range.map { ["Range": $0.header] } ?? [:]
@@ -390,17 +494,6 @@ public struct SyncServerClient: Sendable {
 
     public func deleteFile(_ account: AccountKeys, id: Data) async throws(SyncHTTPError) {
         _ = try await send("DELETE", filePath(id), account: account, expecting: [204])
-    }
-
-    public func copyFiles(_ ids: [Data], from account: AccountKeys, to successor: Data) async throws(SyncHTTPError) -> [Data] {
-        guard successor.count == Wire.idSize, successor != account.accountID, ids.allSatisfy({ $0.count == Wire.idSize })
-        else { throw .invalidRequest }
-        let body = try encode(CopyFiles(successor: Wire.hex(successor), ids: ids.map(Wire.hex)))
-        let result = try decode(FileIDs.self, await send("POST", "/v1/files/copy", account: account, body: body, expecting: [200]))
-        return try result.ids.map { id throws(SyncHTTPError) in
-            guard let bytes = Wire.readHexID(id) else { throw .invalidResponse }
-            return bytes
-        }
     }
 
     public func postPairing(_ kind: SyncPairingKind, id: Data, message: Data) async throws(SyncHTTPError) {
@@ -423,6 +516,10 @@ public struct SyncServerClient: Sendable {
         case .clip(let handle, let payload):
             guard handle.count == Wire.keySize, !payload.isEmpty, payload.count <= 2048 else { throw .invalidRequest }
             value = Push(handle: Wire.base64URL(handle), kind: "clip", payload: Wire.base64URL(payload))
+        case .notice(let handle, let payload):
+            guard handle.count == Wire.keySize, !payload.isEmpty, payload.count <= YankSync.pushPayloadLimit
+            else { throw .invalidRequest }
+            value = Push(handle: Wire.base64URL(handle), kind: "notice", payload: Wire.base64URL(payload))
         case .wake(let handle):
             guard handle.count == Wire.keySize else { throw .invalidRequest }
             value = Push(handle: Wire.base64URL(handle), kind: "wake", payload: nil)
@@ -496,9 +593,6 @@ private extension SyncServerClient {
     struct InboxTokenCreate: Encodable { let name: String; let kind: String }
     struct ShareBody: Encodable { let id: String; let ciphertext: String; let expiresAt: UInt64; let oneView: Bool }
     struct CreatedID: Decodable { let id: String }
-    struct FileIDs: Codable { let ids: [String] }
-    struct SuccessorBody: Encodable { let successor: String }
-    struct CopyFiles: Encodable { let successor: String; let ids: [String] }
     struct PairingPost: Encodable { let id: String; let message: String }
     struct PairingFetch: Encodable { let id: String; let kind: SyncPairingKind }
     struct Messages: Decodable { let messages: [String] }
@@ -511,7 +605,7 @@ internal extension SyncServerClient {
               expecting: Set<Int>) async throws(SyncHTTPError) -> Data {
         let response = try await response(for: Call(method: method, path: path, query: query, headers: headers,
                                                     body: body, timeout: timeout, account: account))
-        try SyncHTTPStatus.reject(response, expecting: expecting, move: path == "/v1/accounts/moved")
+        try SyncHTTPStatus.reject(response, expecting: expecting)
         return response.body
     }
 
@@ -590,7 +684,7 @@ private extension SyncServerClient {
 }
 
 enum SyncHTTPStatus {
-    static func reject(_ response: SyncHTTPResponse, expecting: Set<Int>, move: Bool = false) throws(SyncHTTPError) {
+    static func reject(_ response: SyncHTTPResponse, expecting: Set<Int>) throws(SyncHTTPError) {
         if expecting.contains(response.status) { return }
         if (300..<400).contains(response.status) { throw .redirect }
         let code = syncErrorCode(response.body)
@@ -602,25 +696,20 @@ enum SyncHTTPStatus {
         case (401, "oidc-required"): throw .oidcRequired
         case (401, _): throw .unauthorized
         case (403, "forbidden"): throw .forbidden
+        case (403, "device-not-approved"): throw .deviceNotApproved
         case (404, "not-found"): throw .notFound
         case (409, "exists"): throw .exists
+        case (409, "current-device"): throw .currentDevice
+        case (409, "epoch-mismatch"): throw .epochMismatch
+        case (409, "devices-mismatch"): throw .devicesMismatch
         case (409, "inbox-key-changed"): throw .inboxKeyChanged
         case (409, "inbox-key-downgrade"): throw .inboxKeyDowngrade
         case (409, "rekey-required"): throw .rekeyRequired
-        case (409, "library-closed"): throw .libraryClosed
-        case (409, "not-ready"): throw .notReady
-        case (410, _):
-            let successor = (try? JSONDecoder().decode(MoveFailure.self, from: response.body)).flatMap {
-                Wire.readHexID($0.successor)
-            }
-            throw .moved(successor: successor)
-        case (412, "conflict") where move:
-            throw .moveConflict(position: try decode(Position.self, response.body).position)
         case (412, "conflict"):
             throw .conflict(current: try decode(ConflictBody.self, response.body).record)
-        case (413, "too-large"): throw .tooLarge
+        case (413, "too-large"), (413, "file-too-large"): throw .tooLarge
+        case (413, "quota-exceeded"): throw .quotaExceeded
         case (416, "bad-request"): throw .rangeNotSatisfiable
-        case (423, _): throw .frozen
         case (429, _): throw .rateLimited(retryAfter: response.header("Retry-After").flatMap(UInt64.init))
         case (500, "internal"): throw .internalServer
         case (502, "bad-gateway"): throw .badGateway
@@ -628,8 +717,6 @@ enum SyncHTTPStatus {
         }
     }
 
-    private struct MoveFailure: Decodable { let successor: String }
-    private struct Position: Decodable { let position: UInt64 }
     private struct ConflictBody: Decodable {
         let record: SyncRemoteRecord?
         init(from decoder: any Decoder) throws {

@@ -20,7 +20,6 @@ enum SettingsKeys {
     static let legacyRetentionDays = "retentionDays"
     static let syncEnabled = "syncEnabled"
     static let syncRoute = "syncRoute"
-    static let launcherAppSortOrder = "launcherAppSortOrder"
     /// Whether captured clips are pushed into system-wide Core Spotlight. Off by default:
     /// clipboard history can contain secrets, so system-wide indexing is opt-in.
     static let spotlightIndexing = "spotlightIndexing"

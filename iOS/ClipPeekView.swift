@@ -21,7 +21,7 @@ struct ClipPeekView: View {
         }
         .padding(Space.xxl)
         .frame(width: 300, alignment: .leading)
-        .background(Color(.systemBackground))
+        .background(Color.yankSurface)
         .animation(IOSMotion.present(reduceMotion), value: image != nil)
         .task(id: item.id) { await loadPreview() }
     }

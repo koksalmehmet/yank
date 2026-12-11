@@ -1,10 +1,9 @@
-// SPDX-FileCopyrightText: 2026 koksalmehmet
-// SPDX-License-Identifier: AGPL-3.0-only
-
-use crate::config::{AccentChoice, AppearanceMode, Settings};
 use gtk4::gdk;
 use libadwaita as adw;
 use std::cell::RefCell;
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 pub mod space {
     pub const XXS: i32 = 2;
@@ -16,27 +15,119 @@ pub mod space {
 }
 
 pub mod radius {
-    pub const XS: i32 = 4;
-    pub const SM: i32 = 6;
-    pub const MD: i32 = 9;
-    pub const LG: i32 = 13;
-    pub const WINDOW: i32 = 18;
-    pub const LAUNCHER_WINDOW: i32 = 24;
+    pub const BLOCK: i32 = 28;
+    pub const IDENTITY: i32 = 22;
+    pub const CARD: i32 = 18;
+    pub const INSET: i32 = 12;
+    pub const TILE: i32 = 14;
+    pub const KEY: i32 = 8;
+    pub const SWATCH: i32 = 6;
+    pub const PILL: i32 = 22;
+}
+
+pub mod metrics {
+    pub const FIELD_HEIGHT: i32 = 64;
+    pub const ROW_HEIGHT: i32 = 44;
+    pub const SETTINGS_ROW_HEIGHT: i32 = 56;
+    pub const BUTTON_HEIGHT: i32 = 44;
+    pub const TILE_SIZE: i32 = 44;
+    pub const TILE_MARK_SIZE: i32 = 28;
+    pub const TOGGLE_WIDTH: i32 = 44;
+    pub const TOGGLE_HEIGHT: i32 = 26;
+    pub const TOGGLE_KNOB: i32 = 20;
+    pub const KEY_SIZE: i32 = 24;
+    pub const BLOCK_INSET: i32 = 22;
 }
 
 pub mod motion {
-    pub const INSTANT_MS: u32 = 100;
     pub const QUICK_MS: u32 = 140;
-    pub const STATE_MS: u32 = 200;
 }
 
 mod type_scale {
-    pub const CAPTION: &str = "0.6875rem";
-    pub const CONTROL: &str = "0.75rem";
-    pub const BODY: &str = "0.8125rem";
-    pub const INPUT: &str = "0.875rem";
-    pub const STAT: &str = "1.25rem";
-    pub const DISPLAY: &str = "1.5rem";
+    pub const SMALL: &str = "13px";
+    pub const BODY: &str = "16px";
+    pub const LARGE: &str = "22px";
+    pub const HEADING: &str = "28px";
+}
+
+mod font {
+    pub const SANS: &str = "\"DM Sans\", sans-serif";
+    pub const DISPLAY: &str = "\"Bricolage Grotesque\", \"DM Sans\", sans-serif";
+}
+
+const GROUND: &str = "#040444";
+const HIGHLIGHT: &str = "#FF9B42";
+const ON_HIGHLIGHT: &str = "#14110F";
+const ON_GROUND: &str = "#F2EEE6";
+const ON_GROUND_MUTED: &str = "rgba(242, 238, 230, 0.62)";
+const WASH: &str = "rgba(255, 255, 255, 0.10)";
+const KNOB_SHADOW: &str = "0 1px 2px rgba(0, 0, 0, 0.25)";
+
+const FONT_DIR: &str = "fonts";
+const DM_SANS_FILE: &str = "DMSans-Variable.ttf";
+const BRICOLAGE_FILE: &str = "BricolageGrotesque-Variable.ttf";
+const DM_SANS_BYTES: &[u8] = include_bytes!("../data/fonts/dmsans/DMSans-Variable.ttf");
+const BRICOLAGE_BYTES: &[u8] = include_bytes!("../data/fonts/bricolage/BricolageGrotesque-Variable.ttf");
+
+const ICON_DIR: &str = "icons";
+const MARK_ICON_PATH: &str = "hicolor/scalable/status/app.yank.Yank-symbolic.svg";
+const MARK_ICON_BYTES: &[u8] = include_bytes!("../data/icons/hicolor/scalable/status/app.yank.Yank-symbolic.svg");
+
+#[link(name = "fontconfig")]
+unsafe extern "C" {
+    fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_char) -> c_int;
+}
+
+struct Palette {
+    canvas: &'static str,
+    card: &'static str,
+    text: &'static str,
+    secondary: &'static str,
+    divider: &'static str,
+    fill: &'static str,
+    control_border: &'static str,
+    tint: &'static str,
+    danger: &'static str,
+    card_shadow: &'static str,
+    accent_text: &'static str,
+    toggle_track_on: &'static str,
+    toggle_knob_on: &'static str,
+}
+
+fn palette(is_dark: bool) -> Palette {
+    if is_dark {
+        Palette {
+            canvas: "#1B1815",
+            card: "#26221E",
+            text: "#F2EEE6",
+            secondary: "#A89F93",
+            divider: "rgba(242, 238, 230, 0.10)",
+            fill: "rgba(242, 238, 230, 0.08)",
+            control_border: "#6E675E",
+            tint: "#4D3824",
+            danger: "#FF6B5A",
+            card_shadow: "0 12px 32px -16px rgba(0, 0, 0, 0.7)",
+            accent_text: HIGHLIGHT,
+            toggle_track_on: HIGHLIGHT,
+            toggle_knob_on: ON_HIGHLIGHT,
+        }
+    } else {
+        Palette {
+            canvas: "#F2EEE6",
+            card: "#FFFFFF",
+            text: "#14110F",
+            secondary: "#625B52",
+            divider: "#E7E1D5",
+            fill: "#E7E1D5",
+            control_border: "#847F75",
+            tint: "#FFEBD9",
+            danger: "#A42B18",
+            card_shadow: "0 12px 32px -16px rgba(20, 17, 15, 0.25)",
+            accent_text: ON_HIGHLIGHT,
+            toggle_track_on: GROUND,
+            toggle_knob_on: HIGHLIGHT,
+        }
+    }
 }
 
 thread_local! {
@@ -49,83 +140,102 @@ pub fn animations_enabled() -> bool {
         .unwrap_or(true)
 }
 
-pub fn apply_theme(settings: &Settings) {
-    let style_manager = adw::StyleManager::default();
-    let scheme = match settings.appearance {
-        AppearanceMode::System => adw::ColorScheme::Default,
-        AppearanceMode::Light => adw::ColorScheme::ForceLight,
-        AppearanceMode::Dark => adw::ColorScheme::ForceDark,
-    };
-    style_manager.set_color_scheme(scheme);
-
-    let is_dark = style_manager.is_dark();
-    install_css(settings.accent, is_dark, animations_enabled());
+pub fn apply_theme() {
+    register_fonts();
+    register_icons();
+    install_css(adw::StyleManager::default().is_dark(), animations_enabled());
 }
 
-pub fn install_theme_watchers(settings: std::rc::Rc<std::cell::RefCell<Settings>>) {
-    let style_manager = adw::StyleManager::default();
-    let settings_dark = settings.clone();
-    style_manager.connect_dark_notify(move |sm| {
-        if let Ok(s) = settings_dark.try_borrow() {
-            install_css(s.accent, sm.is_dark(), animations_enabled());
-        }
+pub fn install_theme_watchers() {
+    adw::StyleManager::default().connect_dark_notify(|sm| {
+        install_css(sm.is_dark(), animations_enabled());
     });
 
     if let Some(gtk_settings) = gtk4::Settings::default() {
-        let settings_anim = settings;
-        gtk_settings.connect_gtk_enable_animations_notify(move |gs| {
-            if let Ok(s) = settings_anim.try_borrow() {
-                let sm = adw::StyleManager::default();
-                install_css(s.accent, sm.is_dark(), gs.is_gtk_enable_animations());
-            }
+        gtk_settings.connect_gtk_enable_animations_notify(|gs| {
+            install_css(
+                adw::StyleManager::default().is_dark(),
+                gs.is_gtk_enable_animations(),
+            );
         });
     }
 }
 
-fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
+fn register_fonts() {
+    let dir = crate::config::data_dir().join(FONT_DIR);
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        eprintln!("yank: could not create the font folder: {err}");
+        return;
+    }
+    for (name, bytes) in [(DM_SANS_FILE, DM_SANS_BYTES), (BRICOLAGE_FILE, BRICOLAGE_BYTES)] {
+        let path = dir.join(name);
+        let current = std::fs::metadata(&path).map(|meta| meta.len()).ok();
+        if current != Some(bytes.len() as u64)
+            && let Err(err) = std::fs::write(&path, bytes)
+        {
+            eprintln!("yank: could not write the font {name}: {err}");
+            continue;
+        }
+        if let Err(err) = add_font_file(&path) {
+            eprintln!("yank: could not load the font {name}: {err}");
+        }
+    }
+}
+
+fn register_icons() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
-    let (r, g, b) = accent.rgb();
-    let accent_bg = accent.hex();
-    let accent_color = if is_dark {
-        accent.dark_ink_hex()
-    } else {
-        accent.light_ink_hex()
+    let root = crate::config::data_dir().join(ICON_DIR);
+    let path = root.join(MARK_ICON_PATH);
+    let current = std::fs::metadata(&path).map(|meta| meta.len()).ok();
+    if current != Some(MARK_ICON_BYTES.len() as u64) {
+        if let Some(parent) = path.parent()
+            && let Err(err) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("yank: could not create the icon folder: {err}");
+            return;
+        }
+        if let Err(err) = std::fs::write(&path, MARK_ICON_BYTES) {
+            eprintln!("yank: could not write the app icon: {err}");
+            return;
+        }
+    }
+    gtk4::IconTheme::for_display(&display).add_search_path(&root);
+}
+
+fn add_font_file(path: &Path) -> Result<(), String> {
+    let file = CString::new(path.as_os_str().as_bytes()).map_err(|err| err.to_string())?;
+    // SAFETY: `file` is a valid NUL-terminated string that outlives the call, and a null
+    // config selects fontconfig's current configuration.
+    let added = unsafe { FcConfigAppFontAddFile(std::ptr::null_mut(), file.as_ptr()) };
+    if added == 0 {
+        return Err("fontconfig refused the file".to_string());
+    }
+    Ok(())
+}
+
+fn install_css(is_dark: bool, animated: bool) {
+    let Some(display) = gdk::Display::default() else {
+        return;
     };
-    let accent_fg = accent.on_accent_hex();
-    let panel_bg = if is_dark { "#1A1916" } else { "#F6F2EC" };
-    let panel_border = if is_dark {
-        "rgba(255, 255, 255, 0.12)"
-    } else {
-        "rgba(26, 25, 22, 0.12)"
-    };
-    let rule = if is_dark { "#33302B" } else { "#E7E0D5" };
-    let secondary = if is_dark { "#9C948A" } else { "#6E665A" };
-    let secondary_selected = if is_dark { "#BDB5AB" } else { "#5C554B" };
-    let danger = if is_dark { "#FF6B5A" } else { "#C2371F" };
-    let kbd_bg = if is_dark {
-        "rgba(255, 255, 255, 0.09)"
-    } else {
-        "rgba(255, 255, 255, 0.78)"
-    };
-    let kbd_border = if is_dark {
-        "rgba(255, 255, 255, 0.20)"
-    } else {
-        "rgba(26, 25, 22, 0.16)"
-    };
-    let selection_bg = format!("rgba({r}, {g}, {b}, 0.22)");
+    let Palette {
+        canvas,
+        card,
+        text,
+        secondary,
+        divider,
+        fill,
+        control_border,
+        tint,
+        danger,
+        card_shadow,
+        accent_text,
+        toggle_track_on,
+        toggle_knob_on,
+    } = palette(is_dark);
     let transition_row = if animated {
         format!("background-color {}ms ease", motion::QUICK_MS)
-    } else {
-        "none".to_string()
-    };
-    let transition_kbd = if animated {
-        format!(
-            "transform {}ms ease, background-color {}ms ease",
-            motion::INSTANT_MS,
-            motion::QUICK_MS
-        )
     } else {
         "none".to_string()
     };
@@ -136,85 +246,117 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
     let s_md = space::MD;
     let s_lg = space::LG;
     let s_xl = space::XL;
-    let r_xs = radius::XS;
-    let r_sm = radius::SM;
-    let r_md = radius::MD;
-    let r_lg = radius::LG;
-    let r_win = radius::WINDOW;
-    let r_launcher = radius::LAUNCHER_WINDOW;
-    let t_caption = type_scale::CAPTION;
-    let t_control = type_scale::CONTROL;
+    let r_block = radius::BLOCK;
+    let r_identity = radius::IDENTITY;
+    let r_card = radius::CARD;
+    let r_inset = radius::INSET;
+    let r_tile = radius::TILE;
+    let r_key = radius::KEY;
+    let r_swatch = radius::SWATCH;
+    let r_pill = radius::PILL;
+    let m_field = metrics::FIELD_HEIGHT;
+    let m_row = metrics::ROW_HEIGHT;
+    let m_settings_row = metrics::SETTINGS_ROW_HEIGHT;
+    let m_button = metrics::BUTTON_HEIGHT;
+    let m_tile = metrics::TILE_SIZE;
+    let m_toggle_w = metrics::TOGGLE_WIDTH;
+    let m_toggle_h = metrics::TOGGLE_HEIGHT;
+    let m_knob = metrics::TOGGLE_KNOB;
+    let m_key = metrics::KEY_SIZE;
+    let m_block_inset = metrics::BLOCK_INSET;
+    let m_toggle_margin = (m_toggle_h - m_knob) / 2;
+    let t_small = type_scale::SMALL;
     let t_body = type_scale::BODY;
-    let t_input = type_scale::INPUT;
-    let t_stat = type_scale::STAT;
-    let t_display = type_scale::DISPLAY;
+    let t_large = type_scale::LARGE;
+    let t_heading = type_scale::HEADING;
+    let f_sans = font::SANS;
+    let f_display = font::DISPLAY;
 
     let css = format!(
         r#"
 :root {{
-  --accent-bg-color: {accent_bg};
-  --accent-color: {accent_color};
-  --accent-fg-color: {accent_fg};
+  --accent-bg-color: {HIGHLIGHT};
+  --accent-color: {accent_text};
+  --accent-fg-color: {ON_HIGHLIGHT};
+  --window-bg-color: {canvas};
+  --window-fg-color: {text};
+  --view-bg-color: {card};
+  --view-fg-color: {text};
+  --card-bg-color: {card};
+  --card-fg-color: {text};
+  --dialog-bg-color: {canvas};
+  --dialog-fg-color: {text};
+  --popover-bg-color: {card};
+  --popover-fg-color: {text};
+  --headerbar-bg-color: {canvas};
+  --headerbar-fg-color: {text};
+  --headerbar-backdrop-color: {canvas};
+}}
+
+window, dialog, popover, tooltip {{
+  font-family: {f_sans};
+  font-size: {t_body};
 }}
 
 window.yank-floating {{
-  background-color: {panel_bg};
-  border: 1px solid {panel_border};
-  border-radius: {r_win}px;
+  background-color: {card};
+  border: 1px solid {divider};
+  border-radius: {r_card}px;
   min-height: 0px;
 }}
 
 window.yank-floating.yank-launcher-window {{
-  border-radius: {r_launcher}px;
+  border-radius: {r_block}px;
 }}
 
 .yank-panel {{
-  background-color: {panel_bg};
-  border-radius: {r_launcher}px;
-}}
-
-.yank-clipboard-panel {{
-  background-color: {panel_bg};
-  border-radius: {r_win}px;
-}}
-
-.yank-preview-pane {{
-  background-color: {panel_bg};
-  border: 1px solid {panel_border};
-  border-radius: {r_lg}px;
-  padding: {s_xl}px;
+  background-color: {card};
+  border-radius: {r_block}px;
+  padding: {s_md}px;
 }}
 
 .yank-search-bar {{
-  min-height: 52px;
-  padding: 0 {s_xl}px;
+  background-color: {GROUND};
+  color: {ON_GROUND};
+  border-radius: {r_identity}px;
+  min-height: {m_field}px;
+  padding: 0 {s_md}px 0 {m_block_inset}px;
 }}
 
-.yank-search-bar.unfolded {{
-  border-bottom: 1px solid {rule};
-}}
-
-.yank-search-bar:focus-within,
-.yank-filter-bar:focus-within {{
-  outline: 2px solid {accent_color};
+.yank-search-bar:focus-within {{
+  outline: 2px solid {HIGHLIGHT};
   outline-offset: -2px;
 }}
 
-.yank-filter-bar {{
-  min-height: 40px;
-  padding: {s_xs}px {s_lg}px;
-  border-bottom: 1px solid {rule};
+.yank-search-bar > image {{
+  color: {ON_GROUND};
+  opacity: 0.8;
 }}
 
 entry.yank-search-entry {{
   background: transparent;
+  color: {ON_GROUND};
+  caret-color: {ON_GROUND};
   border: none;
   box-shadow: none;
   outline: none;
-  font-size: {t_stat};
+  font-size: {t_large};
   font-weight: 400;
   padding: 0;
-  min-height: 44px;
+  min-height: {m_tile}px;
+}}
+
+entry.yank-search-entry > text > placeholder {{
+  color: {ON_GROUND_MUTED};
+  opacity: 1;
+}}
+
+.yank-tile {{
+  background-color: {HIGHLIGHT};
+  color: {GROUND};
+  border-radius: {r_tile}px;
+  min-width: {m_tile}px;
+  min-height: {m_tile}px;
 }}
 
 entry.yank-filter-entry {{
@@ -228,76 +370,77 @@ entry.yank-filter-entry {{
 }}
 
 .yank-action-popover entry.yank-filter-entry:focus-within {{
-  outline: 2px solid {accent_color};
+  outline: 2px solid {HIGHLIGHT};
   outline-offset: 2px;
-  border-radius: {r_sm}px;
-}}
-
-.yank-prefix-pill {{
-  background-color: {accent_bg};
-  color: {accent_fg};
-  border-radius: {r_sm}px;
-  padding: {s_xxs}px {s_md}px;
-  font-size: {t_control};
-  font-weight: 600;
+  border-radius: {r_key}px;
 }}
 
 .yank-section-title {{
   color: {secondary};
-  font-size: {t_caption};
-  font-weight: 600;
-  padding: {s_sm}px {s_md}px {s_xxs}px {s_md}px;
+  font-size: {t_small};
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: {s_lg}px {s_md}px {s_xxs}px {s_md}px;
 }}
 
 list.yank-list {{
   background: transparent;
-  padding: {s_sm}px {s_md}px;
+  padding: {s_xs}px 0 0 0;
 }}
 
 list.yank-list > row {{
-  border-radius: {r_md}px;
-  padding: 0 {s_md}px;
-  margin: {s_xxs}px 0;
+  border-radius: {r_pill}px;
+  padding: 0 {s_lg}px;
+  margin: 0;
   transition: {transition_row};
 }}
 
 list.yank-list > row.yank-launcher-row {{
-  min-height: 40px;
+  min-height: {m_row}px;
 }}
 
-list.yank-list > row.yank-clip-row {{
-  min-height: 34px;
+list.yank-list > row.yank-marked {{
+  background-color: {tint};
 }}
 
 list.yank-list > row:selected {{
-  background-color: {selection_bg};
-  color: inherit;
+  background-color: {HIGHLIGHT};
+  color: {ON_HIGHLIGHT};
 }}
 
-list.yank-list > row:selected label.yank-row-secondary {{
-  color: {secondary_selected};
+list.yank-list > row:selected label.yank-row-secondary,
+list.yank-list > row:selected image.yank-row-secondary {{
+  color: {ON_HIGHLIGHT};
+}}
+
+list.yank-list > row:selected .yank-kbd {{
+  background-color: {ON_HIGHLIGHT};
+  color: {HIGHLIGHT};
+}}
+
+separator.yank-hint-rule {{
+  background-color: {ON_HIGHLIGHT};
+  opacity: 0.2;
+  min-width: 1px;
+  min-height: 20px;
 }}
 
 .yank-row-title {{
-  font-size: {t_input};
-}}
-
-.yank-clip-title {{
   font-size: {t_body};
 }}
 
 .yank-row-secondary {{
   color: {secondary};
-  font-size: {t_control};
+  font-size: {t_small};
 }}
 
 .yank-inline-error {{
   color: {danger};
-  font-size: {t_control};
+  font-size: {t_small};
 }}
 
 .yank-divider {{
-  background-color: {rule};
+  background-color: {divider};
   min-height: 1px;
   margin: {s_xs}px {s_md}px;
 }}
@@ -305,112 +448,225 @@ list.yank-list > row:selected label.yank-row-secondary {{
 .yank-footer {{
   min-height: 34px;
   padding: {s_xs}px {s_xl}px;
-  border-top: 1px solid {rule};
+  border-top: 1px solid {divider};
   color: {secondary};
-  font-size: {t_control};
+  font-size: {t_small};
+}}
+
+.yank-banner {{
+  background-color: {fill};
+  border-radius: {r_inset}px;
+  min-height: 52px;
+  margin: {s_xs}px 0 0 0;
+  padding: 0 {s_xl}px;
+  color: {secondary};
+  font-size: {t_small};
+}}
+
+.yank-detail-header {{
+  background-color: {GROUND};
+  color: {ON_GROUND};
+  border-radius: {r_identity}px;
+  min-height: {m_field}px;
+  padding: 0 {m_block_inset}px 0 {s_md}px;
+}}
+
+.yank-detail-header .yank-reader-meta {{
+  color: {ON_GROUND_MUTED};
+}}
+
+.yank-detail-header button.yank-primary-btn {{
+  background-color: {HIGHLIGHT};
+  color: {ON_HIGHLIGHT};
+}}
+
+entry.yank-detail-title {{
+  background: transparent;
+  color: {ON_GROUND};
+  caret-color: {ON_GROUND};
+  border: none;
+  box-shadow: none;
+  outline: none;
+  font-size: {t_large};
+  font-weight: 400;
+  padding: 0;
+  min-height: {m_tile}px;
+}}
+
+.yank-note-text,
+.yank-note-text text {{
+  background: transparent;
+  font-size: {t_body};
+}}
+
+.yank-reader-text {{
+  font-size: {t_body};
+  line-height: 1.55;
+}}
+
+.yank-reader-meta {{
+  color: {secondary};
+  font-size: {t_small};
 }}
 
 .yank-kbd {{
-  background-color: {kbd_bg};
-  border: 1px solid {kbd_border};
-  border-radius: {r_xs}px;
-  padding: {s_xxs}px {s_sm}px;
-  font-size: {t_caption};
-  font-weight: 500;
-  min-height: 18px;
-  transition: {transition_kbd};
-}}
-
-.yank-kbd.pressed {{
-  transform: translateY(1px) scale(0.95);
-  background-color: {selection_bg};
-  border-color: {accent_color};
+  background-color: {fill};
+  color: {text};
+  border-radius: {r_key}px;
+  padding: 0 {s_sm}px;
+  font-size: {t_small};
+  font-weight: 700;
+  min-width: {m_key}px;
+  min-height: {m_key}px;
 }}
 
 .yank-swatch {{
-  border-radius: {r_sm}px;
-  border: 1px solid {panel_border};
-}}
-
-.yank-wordmark {{
-  font-family: "Noto Serif", "Nimbus Roman", Georgia, serif;
-  font-size: {t_display};
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}}
-
-.yank-wordmark-dot {{
-  font-family: "Noto Serif", "Nimbus Roman", Georgia, serif;
-  font-size: {t_display};
-  font-weight: 600;
-  color: {accent_color};
-}}
-
-.yank-accent-swatch {{
-  min-width: 24px;
-  min-height: 24px;
-  border-radius: 999px;
-  padding: 0;
-  border: 2px solid transparent;
-}}
-
-.yank-accent-swatch:focus-visible {{
-  outline: 2px solid {accent_color};
-  outline-offset: 2px;
-}}
-
-.yank-accent-swatch:checked,
-.yank-accent-swatch.active {{
-  border-color: {accent_color};
-  box-shadow: 0 0 0 2px {panel_bg} inset;
+  border-radius: {r_swatch}px;
+  border: 1px solid {divider};
 }}
 
 .yank-code-mono {{
   font-family: monospace;
-  font-size: {t_input};
+  font-size: {t_body};
   font-weight: 600;
   letter-spacing: 0.04em;
 }}
 
 .yank-action-popover contents {{
   padding: {s_sm}px;
-  border-radius: {r_lg}px;
+  border-radius: {r_card}px;
 }}
 
 .yank-destructive {{
   color: {danger};
 }}
 
+.yank-recording-dot {{
+  background-color: {danger};
+  border-radius: 50%;
+  min-width: 8px;
+  min-height: 8px;
+}}
+
+.yank-sidebar {{
+  background-color: {GROUND};
+  color: {ON_GROUND};
+  border-radius: {r_identity}px;
+  margin: {s_md}px 0 {s_md}px {s_md}px;
+  padding: 14px 10px;
+}}
+
+.yank-identity {{
+  padding: 24px 6px 22px 6px;
+}}
+
+button.yank-menu-row {{
+  background-color: transparent;
+  color: {ON_GROUND};
+  border-radius: {r_pill}px;
+  min-height: {m_row}px;
+  padding: 0 14px;
+  box-shadow: none;
+  font-size: {t_body};
+  font-weight: 400;
+}}
+
+button.yank-menu-row:hover {{
+  background-color: {WASH};
+}}
+
+button.yank-menu-row:checked {{
+  background-color: {HIGHLIGHT};
+  color: {ON_HIGHLIGHT};
+  font-weight: 700;
+}}
+
+.yank-sidebar-footer {{
+  color: rgba(242, 238, 230, 0.55);
+  font-family: {f_display};
+  font-size: {t_body};
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  padding: 0 14px 6px 14px;
+}}
+
+.yank-page-title {{
+  font-family: {f_display};
+  font-size: {t_heading};
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  padding: 0 32px 0 32px;
+}}
+
+.yank-identity-name {{
+  color: {ON_GROUND};
+  font-family: {f_display};
+  font-size: {t_heading};
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}}
+
+.yank-identity-word {{
+  color: {HIGHLIGHT};
+  font-size: {t_small};
+  font-weight: 700;
+}}
+
 button.yank-primary-btn {{
-  background-color: {accent_bg};
-  color: {accent_fg};
-  font-weight: 600;
+  background-color: {text};
+  color: {canvas};
+  font-weight: 700;
+  border-radius: {r_pill}px;
+  min-height: {m_button}px;
+  padding: 0 {m_block_inset}px;
 }}
 
 button.yank-hold-btn {{
+  background-color: {HIGHLIGHT};
+  color: {ON_HIGHLIGHT};
   padding: 0;
-  min-height: 36px;
   min-width: 128px;
-  border-radius: {r_md}px;
-  overflow: hidden;
 }}
 
-button.yank-accent-amber,
-togglebutton.yank-accent-amber {{ background-color: #FBBF24; }}
-button.yank-accent-terracotta,
-togglebutton.yank-accent-terracotta {{ background-color: #E2683C; }}
-button.yank-accent-rose,
-togglebutton.yank-accent-rose {{ background-color: #F43F5E; }}
-button.yank-accent-plum,
-togglebutton.yank-accent-plum {{ background-color: #A855F7; }}
-button.yank-accent-indigo,
-togglebutton.yank-accent-indigo {{ background-color: #6366F1; }}
-button.yank-accent-teal,
-togglebutton.yank-accent-teal {{ background-color: #14B8A6; }}
-button.yank-accent-forest,
-togglebutton.yank-accent-forest {{ background-color: #22A06B; }}
-button.yank-accent-graphite,
-togglebutton.yank-accent-graphite {{ background-color: #64748B; }}
+list.boxed-list,
+list.boxed-list-separate {{
+  background-color: {card};
+  border-radius: {r_card}px;
+  box-shadow: {card_shadow};
+}}
+
+list.boxed-list > row {{
+  min-height: {m_settings_row}px;
+}}
+
+list.boxed-list > row.expander {{
+  min-height: 0;
+}}
+
+switch {{
+  background-color: {fill};
+  box-shadow: inset 0 0 0 1px {control_border};
+  min-width: {m_toggle_w}px;
+  min-height: {m_toggle_h}px;
+}}
+
+switch:checked {{
+  background-color: {toggle_track_on};
+  box-shadow: none;
+}}
+
+switch > slider {{
+  background-color: {card};
+  box-shadow: {KNOB_SHADOW};
+  min-width: {m_knob}px;
+  min-height: {m_knob}px;
+  margin: {m_toggle_margin}px;
+}}
+
+switch:checked > slider {{
+  background-color: {toggle_knob_on};
+}}
+
 "#
     );
 

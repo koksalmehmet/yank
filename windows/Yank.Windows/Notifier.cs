@@ -21,6 +21,7 @@ internal sealed class Notifier
 {
     private const int JumpListClips = 7;
     private const int ToastGap = 16;
+    private const double NoticeButtonMinWidth = 120;
     private readonly Host _host;
     private readonly DispatcherQueue _queue;
     private readonly Window _fallback = new() { Title = "Yank" };
@@ -37,17 +38,17 @@ internal sealed class Notifier
         _host = host;
         _queue = queue;
         Chrome.Prepare(_fallback, WindowRole.Toast);
-        _title = Widgets.Text("", 14, semibold: true);
+        _title = Widgets.Text("", TypeScale.Body, strong: true);
         var root = new StackPanel { Padding = new Thickness(16), Spacing = 12 };
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        header.Children.Add(Widgets.Brand(16));
-        header.Children.Add(Widgets.Text("Yank", 12, secondary: true));
+        header.Children.Add(Widgets.Tile(Metrics.NoticeTileSize));
+        header.Children.Add(Widgets.Text("Yank", TypeScale.Small, secondary: true));
         root.Children.Add(header);
         root.Children.Add(_title);
         root.Children.Add(_buttons);
         _fallback.Content = new Border
         {
-            Background = Theme.Transparent,
+            Background = Theme.Card,
             Child = root,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
         };
@@ -112,16 +113,8 @@ internal sealed class Notifier
         _buttons.Children.Clear();
         foreach (var action in actions)
         {
-            var button = new Button
-            {
-                Content = Widgets.Text(action.Title, 14),
-                Height = 32,
-                MinWidth = 120,
-                CornerRadius = new CornerRadius(Metrics.Corner),
-                BorderBrush = Theme.Rule,
-                BorderThickness = new Thickness(1),
-                Background = Theme.KeyFill,
-            };
+            var button = Widgets.Quiet(action.Title);
+            button.MinWidth = NoticeButtonMinWidth;
             var id = action.Id;
             button.Click += (_, _) =>
             {

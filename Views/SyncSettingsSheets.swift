@@ -5,24 +5,59 @@ import Accessibility
 import AppKit
 import SwiftUI
 
+enum SyncSheetWidth {
+    static let standard: CGFloat = 520
+    static let confirmation: CGFloat = 380
+}
+
 struct SyncSheet<Content: View>: View {
     let title: String
     var alignment: HorizontalAlignment = .leading
+    var width: CGFloat = SyncSheetWidth.standard
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: alignment, spacing: Space.md) {
             Text(title)
-                .font(.system(size: TypeScale.input, weight: .semibold))
+                .font(.yankBody(TypeScale.input, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             content
         }
         .padding(Space.xxl)
-        .frame(width: 520)
+        .frame(width: width)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isModal)
         .onAppear { AccessibilityNotification.ScreenChanged().post() }
+    }
+}
+
+/// The six digits both devices show, as the confirmation boards draw them.
+private struct SyncPairingNumber: View {
+    private static let size: CGFloat = 22
+    private static let tracking: CGFloat = 3.5
+    private static let padding: CGFloat = 16
+
+    let check: SyncPairingCheck
+
+    var body: some View {
+        Text(check.display)
+            .font(.system(size: Self.size, weight: .semibold).monospacedDigit())
+            .tracking(Self.tracking)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, Self.padding)
+            .background(Color.yankSurface, in: RoundedRectangle(cornerRadius: Radius.md))
+            .accessibilityLabel("Number to compare")
+            .accessibilityValue(Text(check.digits).speechSpellsOutCharacters())
+    }
+}
+
+/// Both devices ask for the same check, so the question reads the same on each.
+private struct SyncPairingQuestion: View {
+    var body: some View {
+        Text("Check that it shows the same number.")
+            .font(.yankBody(TypeScale.body))
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -36,16 +71,14 @@ struct SyncSwitchRouteSheet: View {
         SyncSheet(title: Self.title(from: source, to: destination)) {
             Text(source == .icloud
                 ? "This Mac stops syncing through iCloud, and its clips stay on this Mac."
-                : "This Mac leaves the account. Your clips stay on this Mac. To sync again, add it with a pairing code or your recovery key.")
+                : "This Mac leaves the account. Your clips stay on this Mac. To sync again, add it from another device.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 Button(actionTitle, action: confirm)
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.active.color)
-                    .foregroundStyle(AppTheme.active.onAccent)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -70,103 +103,121 @@ struct SyncSwitchRouteSheet: View {
 }
 
 struct SyncAddDeviceSheet: View {
-    @FocusState private var confirmationFocused: Bool
-    private static let fieldTitle = "Confirmation from the new device"
-
-    let address: String
-    let code: String
+    let link: String
     let expires: Date
-    var now: Date? = nil
-    @Binding var confirmation: String
-    @Binding var mismatch: Bool
+    /// The device that asked to join, once one did.
+    let candidate: SyncPairingCandidate?
+    /// The six digits the other device shows too, once this device answered it.
+    let check: SyncPairingCheck?
+    let mismatch: Bool
     let busy: Bool
-    var approved = false
+    let approved: Bool
     let cancel: () -> Void
     let regenerate: () -> Void
     let confirm: () -> Void
 
     var body: some View {
-        let qr = SyncPairingQRCode(text: YankSyncPresentation.qrText(address: address, code: code))
-        TimelineView(.periodic(from: now ?? .now, by: 1)) { context in
-            let seconds = remainingSeconds(until: expires, at: now ?? context.date)
-            let expired = seconds == 0
-            let canSubmit = !expired && !busy && !approved && !confirmation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            SyncSheet(title: "Add device", alignment: .center) {
-                VStack(spacing: Space.xs) {
-                    if !expired && !approved {
-                        qr
-                            .colorMultiply(.black)
-                            .frame(width: 160, height: 160)
-                            .background(.white)
-                        SyncCodeText(label: "Pairing code", code: code, groupsPerLine: 7, pointSize: TypeScale.stat)
-                        SyncPairingCopyButton(code: code)
-                    }
-                    Text(approved ? "Waiting for the other device" : expired ? "Expired" : "Expires in \(minutesAndSeconds(seconds))")
-                        .font(.system(size: TypeScale.caption))
-                        .foregroundStyle(.secondary)
-                }
-                if !expired && !approved {
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        LabeledContent(Self.fieldTitle) {
-                            TextField(Self.fieldTitle, text: $confirmation)
-                                .labelsHidden()
-                                .textFieldStyle(.roundedBorder)
-                                .disableAutocorrection(true)
-                                .focused($confirmationFocused)
-                                .onChange(of: confirmation) { mismatch = false }
-                                .onSubmit {
-                                    if canSubmit { confirm() }
-                                }
-                        }
-                        if mismatch {
-                            Text("That confirmation does not match.").foregroundStyle(Color.yankDanger)
-                        }
-                    }
-                    .disabled(busy)
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel", action: cancel)
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(busy)
-                    if expired {
-                        Button("New code", action: regenerate).disabled(busy || approved)
-                    } else if !approved {
-                        Button("Add device", action: confirm)
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(!canSubmit)
-                    }
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let seconds = remainingSeconds(until: expires, at: context.date)
+            let expired = seconds == 0 && !approved
+            Group {
+                if let check, let candidate, !approved, !expired {
+                    confirmation(candidate: candidate, check: check)
+                } else {
+                    card(seconds: seconds, expired: expired)
                 }
             }
             .onChange(of: expired) { _, expired in
                 if expired { AccessibilityNotification.Announcement("Expired").post() }
             }
-            .onChange(of: mismatch) { _, mismatch in
-                if mismatch && !expired { confirmationFocused = true }
+        }
+    }
+
+    private func card(seconds: Int, expired: Bool) -> some View {
+        SyncSheet(title: "Add device", alignment: .center) {
+            if !expired && !approved {
+                SyncPairingQRCode(text: link)
+                    .colorMultiply(.black)
+                    .padding(Space.md)
+                    .background(.white, in: RoundedRectangle(cornerRadius: Radius.sm))
+                Text("Scan it with Yank on the other device, or open the link there.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                SyncPairingCopyButton(text: link, title: "Copy link")
+            }
+            Text(status(seconds: seconds, expired: expired))
+                .font(.yankBody(TypeScale.caption))
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
+                if expired {
+                    Button("New code", action: regenerate)
+                        .buttonStyle(YankButtonStyle(role: .primary))
+                        .disabled(busy)
+                }
             }
         }
+    }
+
+    private func confirmation(candidate: SyncPairingCandidate, check: SyncPairingCheck) -> some View {
+        SyncSheet(title: "Add “\(candidate.name)”?", width: SyncSheetWidth.confirmation) {
+            SyncPairingQuestion()
+            SyncPairingNumber(check: check)
+            if mismatch {
+                Text("That didn’t match. Start again.").foregroundStyle(Color.yankDanger)
+            }
+            HStack {
+                Spacer()
+                Button("Don’t add", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
+                Button("Add device", action: confirm)
+                    .buttonStyle(YankButtonStyle(role: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(busy)
+            }
+        }
+    }
+
+    private func status(seconds: Int, expired: Bool) -> String {
+        if approved { return "Waiting for the other device" }
+        if expired { return "Expired" }
+        return "Waiting for the other device · expires in \(minutesAndSeconds(seconds))"
     }
 }
 
 struct SyncJoinSheet: View {
-    let confirmation: String
-    let expires: Date
-    var now: Date? = nil
+    /// Pairing 1: the confirmation to type on the device that showed the code.
+    var confirmation: String?
+    /// Pairing 2: the digits the other device shows too.
+    var check: SyncPairingCheck?
+    var expires: Date?
     let cancel: () -> Void
 
     var body: some View {
-        TimelineView(.periodic(from: now ?? .now, by: 1)) { context in
-            let seconds = remainingSeconds(until: expires, at: now ?? context.date)
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let seconds = expires.map { remainingSeconds(until: $0, at: context.date) }
             let noAnswer = seconds == 0
-            SyncSheet(title: "Add this Mac", alignment: .center) {
-                SyncCodeText(label: "Confirmation", code: confirmation, groupsPerLine: 4, pointSize: TypeScale.stat)
-                Text(noAnswer ? "No answer from the other device." : "Waiting · expires in \(minutesAndSeconds(seconds))")
-                    .font(.system(size: TypeScale.caption))
-                    .foregroundStyle(.secondary)
-                if !noAnswer {
-                    SyncPairingCopyButton(code: confirmation)
-                    Text("Enter this confirmation on the device that showed the pairing code.")
+            SyncSheet(title: "Add this Mac", alignment: check == nil ? .center : .leading,
+                      width: check == nil ? SyncSheetWidth.standard : SyncSheetWidth.confirmation) {
+                if let check {
+                    SyncPairingQuestion()
+                    SyncPairingNumber(check: check)
+                } else if let confirmation {
+                    SyncCodeText(label: "Confirmation", code: confirmation, groupsPerLine: 4, pointSize: TypeScale.stat)
+                    if !noAnswer {
+                        SyncPairingCopyButton(text: confirmation, title: "Copy")
+                        Text("Enter this confirmation on the device that showed the pairing code.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let seconds {
+                    Text(noAnswer ? "No answer from the other device." : "Waiting · expires in \(minutesAndSeconds(seconds))")
+                        .font(.yankBody(TypeScale.caption))
                         .foregroundStyle(.secondary)
                 }
                 Button(noAnswer ? "Close" : "Cancel", action: cancel)
@@ -181,12 +232,13 @@ struct SyncJoinSheet: View {
 }
 
 private struct SyncPairingCopyButton: View {
-    let code: String
+    let text: String
+    let title: String
     @State private var status: String?
 
     var body: some View {
-        Button(status ?? "Copy") {
-            let copied = SyncRecoveryKeyPasteboard.copy(code) != nil
+        Button(status ?? title) {
+            let copied = SyncRecoveryKeyPasteboard.copy(text) != nil
             status = copied ? "Copied" : "Could not copy"
             if let status { AccessibilityNotification.Announcement(status).post() }
         }
@@ -208,13 +260,13 @@ private struct SyncPairingCopyButton: View {
 
 struct SyncRecoveryKeySheet: View {
     private static let savedKeyPrefix = "Yank recovery key for "
+    private static let groupsPerLine = 3
     @State private var copiedAt: Date?
     @State private var copyFailed = false
 
     let address: String
     let key: String
     var busy = false
-    var afterKeyChange = false
     let cancel: () -> Void
     let confirm: () -> Void
 
@@ -234,17 +286,12 @@ struct SyncRecoveryKeySheet: View {
                 cancelButton.frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 Group {
-                    SyncCodeText(label: "Recovery key", code: key, groupsPerLine: 6, pointSize: 22, lineHeight: 32)
-                        .padding(Space.sm)
-                        .background(.background, in: RoundedRectangle(cornerRadius: Radius.sm))
-                    Text("You can open this key again until you confirm you saved it. Anyone with the key can read your synced clips.")
+                    Text("It is the only way back if you lose every device. Yank shows it once.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if afterKeyChange {
-                        Text(SyncCopy.keyChangeLibraries)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    SyncCodeText(label: "Recovery key", code: key, groupsPerLine: Self.groupsPerLine, pointSize: 22, lineHeight: 32)
+                        .padding(Space.sm)
+                        .background(.background, in: RoundedRectangle(cornerRadius: Radius.sm))
                     HStack(alignment: .top, spacing: Space.sm) {
                         Button(copiedAt == nil ? "Copy" : "Copied", action: copy)
                             .onKeyPress(.return, phases: .all) { _ in .handled }
@@ -256,6 +303,9 @@ struct SyncRecoveryKeySheet: View {
                         YankSyncHoldButton(action: confirm)
                             .disabled(busy)
                     }
+                    Text("Copying keeps it out of your history.")
+                        .font(.yankBody(TypeScale.caption))
+                        .foregroundStyle(.secondary)
                 }
                 .appLockReveal(sequence: appLock.unlockSequence)
             }
@@ -299,150 +349,147 @@ struct SyncRecoveryKeySheet: View {
     }
 }
 
-struct SyncChangeAccountKeySheet: View {
+struct SyncNewRecoveryKeySheet: View {
+    static let title = "Make a new recovery key?"
+
     let cancel: () -> Void
     let confirm: () -> Void
-    static let title = "Change the key for the whole account?"
 
     var body: some View {
         SyncSheet(title: Self.title) {
-            Text("Every other device stops syncing until you pair it again. You’ll get a new recovery key.")
+            Text("The old one stops working.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Make new key", action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+}
+
+struct SyncSeparateRecoveryKeySheet: View {
+    static let title = "Set up a separate recovery key?"
+
+    let cancel: () -> Void
+    let confirm: () -> Void
+
+    var body: some View {
+        SyncSheet(title: Self.title) {
+            Text("Your devices keep working. Yank shows the new key once.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Change account key", role: .destructive, action: confirm)
-                    .onKeyPress(.return, phases: .all) { _ in .handled }
+                Button("Set up", action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
         }
     }
 }
 
-struct SyncKeyChangeSheet: View {
-    let status: String
-    let progress: Double
-    var action: Action? = nil
-
-    struct Action {
-        let title: String
-        let perform: () -> Void
-    }
+struct SyncRemoveDeviceSheet: View {
+    let name: String
+    /// Devices that cannot get the new key and need to pair again afterwards.
+    let pairAgain: [String]
+    let busy: Bool
+    let cancel: () -> Void
+    let confirm: () -> Void
 
     var body: some View {
-        SyncSheet(title: "Changing the Account Key") {
-            ProgressView(value: progress) { Text(status) }
-                .accessibilityLabel("Changing the account key")
-                .accessibilityValue("\(progress.formatted(.percent.precision(.fractionLength(0)))), \(status)")
-            if let action {
-                Button(action.title, action: action.perform)
+        SyncSheet(title: "Remove \(name)?") {
+            Text("It stops syncing. Your other devices keep working.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !pairAgain.isEmpty {
+                Text("\(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .disabled(busy)
+                Button("Remove", role: .destructive, action: confirm)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(busy)
             }
         }
     }
 }
 
-struct SyncKeyChangeFailureSheet: View {
-    let close: () -> Void
+struct SyncConnectSheet: View {
+    @Binding var text: String
+    let problem: String?
+    let busy: Bool
+    let back: () -> Void
+    let connect: () -> Void
+    @FocusState private var focused: Bool
 
     var body: some View {
-        SyncSheet(title: "Changing the Account Key") {
-            Text("The account key was not changed.").foregroundStyle(.secondary)
-            Button("Close", action: close)
-                .keyboardShortcut(.cancelAction)
+        SyncSheet(title: "Connect to your Yank server") {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Invite link").font(.yankBody(TypeScale.caption)).foregroundStyle(.secondary)
+                TextField("Invite link", text: $text, prompt: Text("https://"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .disableAutocorrection(true)
+                    .focused($focused)
+                    .onSubmit(connect)
+                Text("Whoever runs the server sends this link. It works once.")
+                    .font(.yankBody(TypeScale.caption))
+                    .foregroundStyle(.secondary)
+                if let problem {
+                    Text(problem).foregroundStyle(Color.yankDanger).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .disabled(busy)
+            HStack {
+                Spacer()
+                Button("Back", action: back)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
+                Button("Connect", action: connect)
+                    .buttonStyle(YankButtonStyle(role: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .task { focused = true }
+    }
+}
+
+struct SyncICloudAddSheet: View {
+    let done: () -> Void
+
+    var body: some View {
+        SyncSheet(title: "iPhone, iPad or another Mac") {
+            Text("On the other device, sign in with the same Apple Account and open Yank. It joins on its own.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Done", action: done)
+                .buttonStyle(YankButtonStyle(role: .primary))
+                .keyboardShortcut(.defaultAction)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 }
 
-struct SyncNewTokenSheet: View {
-    let serverAddress: String
-    let create: (String, SyncInboxTokenKind) async -> SyncIssuedInboxToken?
-    let close: () -> Void
-
-    @FocusState private var nameFocused: Bool
-    @State private var name = ""
-    @State private var kind: SyncInboxTokenKind = .webhook
-    @State private var creating = false
-    @State private var created: SyncIssuedInboxToken?
-    @State private var copiedField: String?
-
-    private var sendKeyHelp: String {
-        switch kind {
-        case .webhook: "Use with yank-send to encrypt and send text from webhooks or scripts."
-        case .agent: "Use with yank-send mcp so an agent can encrypt and send text to your clipboard."
-        case .email: ""
-        }
-    }
+/// A value shown once, with a button that copies it.
+struct SyncCopyRow: View {
+    let label: String
+    let value: String
+    var primary = true
+    @State private var copied = false
 
     var body: some View {
-        if let created {
-            if let sendKey = created.sendKey {
-                SyncSheet(title: "Send key created") {
-                    Text("Shown once. Save it before closing.")
-                        .foregroundStyle(.secondary)
-                    copyRow(label: "Send key", value: sendKey, field: "sendKey", primary: true)
-                    Text(sendKeyHelp)
-                        .font(.system(size: TypeScale.caption))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Spacer()
-                        Button("Done", action: close)
-                            .keyboardShortcut(.defaultAction)
-                    }
-                }
-            } else {
-                SyncSheet(title: "Token created") {
-                    Text("Shown once. Save it before closing.")
-                        .foregroundStyle(.secondary)
-                    copyRow(label: "Token", value: created.token, field: "token", primary: true)
-                    copyRow(label: "Email address", value: "\(serverAddress)/v1/inbox/email", field: "address", primary: false)
-                    HStack {
-                        Spacer()
-                        Button("Done", action: close)
-                            .keyboardShortcut(.defaultAction)
-                    }
-                }
-            }
-        } else {
-            SyncSheet(title: "New token") {
-                LabeledContent("Name") {
-                    TextField("Name", text: $name)
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 240)
-                        .focused($nameFocused)
-                        .onSubmit(submit)
-                }
-                LabeledContent("Type") {
-                    Picker("Type", selection: $kind) {
-                        ForEach(SyncInboxTokenKind.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 240)
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel", action: close)
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(creating)
-                    Button(creating ? "Creating…" : "Create", action: submit)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(creating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .onAppear { nameFocused = true }
-        }
-    }
-
-    private func copyRow(label: String, value: String, field: String, primary: Bool) -> some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             Text(label)
-                .font(.system(size: TypeScale.caption, weight: .semibold))
+                .font(.yankBody(TypeScale.caption, weight: .semibold))
                 .foregroundStyle(.secondary)
             HStack(spacing: Space.sm) {
                 Text(value)
@@ -455,32 +502,23 @@ struct SyncNewTokenSheet: View {
                     .padding(.vertical, Space.xs)
                     .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.sm))
                 if primary {
-                    Button(copiedField == field ? "Copied" : "Copy") { copy(value, field: field) }
+                    Button(copied ? "Copied" : "Copy", action: copy)
                         .buttonStyle(.borderedProminent)
+                        .accessibilityLabel("Copy \(label)")
                 } else {
-                    Button(copiedField == field ? "Copied" : "Copy") { copy(value, field: field) }
+                    Button(copied ? "Copied" : "Copy", action: copy)
                         .buttonStyle(.bordered)
+                        .accessibilityLabel("Copy \(label)")
                 }
             }
         }
     }
 
-    private func copy(_ value: String, field: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        copiedField = field
+    private func copy() {
+        // The value is a token or a key, so it stays out of clipboard history and clears itself.
+        guard SyncRecoveryKeyPasteboard.copy(value) != nil else { return }
+        copied = true
         Feedback.emit(.capture, allowsSound: false)
-    }
-
-    private func submit() {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !creating else { return }
-        creating = true
-        Task {
-            let result = await create(trimmed, kind)
-            creating = false
-            if let result { created = result }
-        }
     }
 }
 
@@ -493,7 +531,7 @@ struct SyncNewLibrarySheet: View {
     @State private var creating = false
 
     var body: some View {
-        SyncSheet(title: "New library") {
+        SyncSheet(title: "New group") {
             LabeledContent("Name") {
                 TextField("Name", text: $name)
                     .labelsHidden()
@@ -545,7 +583,7 @@ struct SyncJoinLibrarySheet: View {
     }
 
     var body: some View {
-        SyncSheet(title: "Join library") {
+        SyncSheet(title: "Join group") {
             LabeledContent("Invite link") {
                 TextField("Invite link", text: $link)
                     .labelsHidden()

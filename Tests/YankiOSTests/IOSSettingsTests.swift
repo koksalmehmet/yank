@@ -14,7 +14,6 @@ struct IOSSettingsTests {
 
         #expect(settings.storageUnavailable)
         #expect(!settings.syncEnabled)
-        #expect(!settings.spotlightIndexing)
         #expect(settings.foregroundCaptureMode == .undecided)
         #expect(!settings.setForegroundCaptureMode(.automatic))
         #expect(!settings.setForegroundCaptureMode(.explicitOnly))
@@ -52,7 +51,6 @@ struct IOSSettingsTests {
         #expect(defaults.string(forKey: SettingsKeys.viewMode) == settings.viewMode.rawValue)
         #expect(defaults.string(forKey: SettingsKeys.density) == settings.density.rawValue)
         #expect(defaults.object(forKey: SettingsKeys.syncEnabled) != nil)
-        #expect(defaults.object(forKey: SettingsKeys.spotlightIndexing) != nil)
         #expect(defaults.object(forKey: IOSSettings.foregroundCaptureModeKey) == nil)
     }
 
@@ -87,29 +85,6 @@ struct IOSSettingsTests {
 
     @Test("Capture-choice presentation and session deferral are mode-gated")
     func foregroundCapturePresentation() {
-        #expect(
-            IOSForegroundCaptureMode.decisionChoices == [.automatic, .explicitOnly]
-        )
-        #expect(
-            IOSForegroundCaptureMode.settingsChoices
-                == [.undecided, .automatic, .explicitOnly]
-        )
-        #expect(IOSForegroundCaptureMode.undecided.choiceTitle == "Ask Next Time")
-        #expect(
-            IOSForegroundCaptureMode.automatic.choiceTitle == "Check When Yank Opens"
-        )
-        #expect(
-            IOSForegroundCaptureMode.explicitOnly.choiceTitle
-                == "Only When I Ask"
-        )
-        #expect(
-            IOSForegroundCaptureMode.automatic.choiceDescription
-                .contains("becomes active")
-        )
-        #expect(
-            IOSForegroundCaptureMode.explicitOnly.choiceDescription
-                .contains("keyboard remains read-only")
-        )
         var session = IOSForegroundCaptureDisclosureSession()
         #expect(session.presentation(for: .undecided) == .prompt)
         #expect(session.presentation(for: .automatic) == .hidden)
@@ -136,7 +111,6 @@ struct IOSSettingsTests {
         settings.density = .snug
         settings.setHistoryLimit(.deep)
         settings.setRetentionMinutes(30 * SyncedSettings.minutesPerDay)
-        settings.spotlightIndexing = true
 
         let reloaded = IOSSettings(defaults: defaults)
         #expect(reloaded.themeID == "mint")
@@ -144,7 +118,6 @@ struct IOSSettingsTests {
         #expect(reloaded.density == .snug)
         #expect(reloaded.historyLimit == .deep)
         #expect(reloaded.retentionMinutes == 30 * SyncedSettings.minutesPerDay)
-        #expect(reloaded.spotlightIndexing)
     }
 
     @Test("A user-chosen history limit is stamped; an adopted one keeps the remote stamp")
@@ -200,18 +173,6 @@ struct IOSSettingsTests {
         #expect(reloaded.confirmedCaptureMethods == Set(IOSCaptureMethod.allCases))
         #expect(reloaded.captureSetupCompleted)
         #expect(IOSSettings(defaults: defaults).captureSetupCompleted)
-    }
-
-    @Test("Capture setup names a zero-method completion as a deferral")
-    func captureSetupCompletionTitleMatchesSelection() {
-        #expect(
-            CaptureSetupCopy.completionActionTitle(confirmedMethodCount: 0)
-                == "Skip for Now"
-        )
-        #expect(
-            CaptureSetupCopy.completionActionTitle(confirmedMethodCount: 1)
-                == "Continue"
-        )
     }
 
     @Test("Successful capture evidence confirms only the methods that were used")

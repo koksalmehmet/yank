@@ -33,14 +33,23 @@ import {
   LiveClipWire,
   RecordEnvelope,
   RemoteRecord,
-  ShareExpiryChoice,
+  SAVED_LINK_COLLECTION,
+  SAVED_TEXT_COLLECTION,
+  SavedEntry,
   canonicalJsonString,
   classifyClip,
   clipTitle,
   detectImageMime,
+  parseSavedItem,
 } from '../models/sync.models';
 import { ActiveSession, AuthService } from './auth.service';
+import { KeyRotationService } from './key-rotation.service';
+import { NoticesService } from './notices.service';
+import { CollectionSink, SinkRecord } from './record-writer.service';
+import { BROWSER_PAGE_TEXT_ATTACHMENT, noteNameFromText } from '../models/saved.models';
+import { SavedFormError, SavedRecordsService } from './saved-records.service';
 import { ServerConfigService } from './server-config.service';
+import { SettingsSyncService } from './settings-sync.service';
 import { AccountAuth, ApiError, DetachedAccountAuth, SyncApiService } from './sync-api.service';
 
 export interface LoadedImageFile {
@@ -58,14 +67,15 @@ const inlineTextBytes = 50_000;
 const textPreviewChars = 500;
 const millisPerSecond = 1000;
 const deleteUndoWindowMs = 10_000;
+const shareLifetimeSeconds = 7 * 24 * 60 * 60;
 const inboxTokenNameMaxBytes = 64;
 const inboxCommitAttempts = 3;
 const inboxCommitRetryMs = 250;
-const recordWriteRefusedStatuses: ReadonlySet<number> = new Set([400, 401, 403, 404, 410, 413, 423, 429]);
-
-export interface UnreadableInboxItem {
-  readonly id: string;
-}
+const KEY_WAIT_RETRY_MS = 5000;
+/** How many times sync waits for a newer account key before it skips the records that still do not open. */
+const KEY_WAIT_LIMIT = 24;
+const SAVED_KEYWORD_PREFIX_PATTERN = /^;+/;
+const recordWriteRefusedStatuses: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 429]);
 
 export interface PendingDeleteEntry {
   readonly clip: ClipEntry;
@@ -80,6 +90,7 @@ export interface DeleteErrorNotice {
   readonly message: string;
 }
 
+/** `unreadable` means this client can never import the item, so it is removed from the server like an imported one. */
 type InboxImportOutcome = 'imported' | 'retry' | 'unreadable' | 'waiting';
 
 interface PendingInboxCommit {
@@ -89,6 +100,12 @@ interface PendingInboxCommit {
   readonly writeSalt: Uint8Array;
   readonly ciphertext: Uint8Array;
   readonly uploaded: readonly string[];
+}
+
+function wipeAll(keys: readonly Uint8Array[]): void {
+  for (const key of keys) {
+    key.fill(0);
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -113,6 +130,8 @@ function isInboxTokenName(name: string): boolean {
   return true;
 }
 
+export { SavedFormError };
+
 interface PlannedInboxClip {
   readonly idHex: string;
   readonly live: LiveClipWire;
@@ -124,9 +143,16 @@ interface PlannedInboxClip {
 export class ClipStoreService {
   private readonly api = inject(SyncApiService);
   private readonly auth = inject(AuthService);
+  private readonly keyRotation = inject(KeyRotationService);
   private readonly serverConfig = inject(ServerConfigService);
+  /** Stores for the collections beside clips, snippets and quicklinks, by collection name. */
+  private readonly savedRecords = inject(SavedRecordsService);
+  private readonly sinks: ReadonlyMap<string, CollectionSink> = new Map(
+    [this.savedRecords, inject(NoticesService), inject(SettingsSyncService)].map((sink) => [sink.collection, sink])
+  );
 
   private readonly clipsMap = signal<Map<string, ClipEntry>>(new Map());
+  private readonly savedMap = signal<Map<string, SavedEntry>>(new Map());
   private readonly imageCache = signal<Map<string, LoadedImageFile>>(new Map());
   private readonly fullTextCache = signal<Map<string, string>>(new Map());
   private readonly loadingFiles = signal<Set<string>>(new Set());
@@ -138,7 +164,6 @@ export class ClipStoreService {
   private readonly committingDeleteIdsState = signal<ReadonlySet<string>>(new Set());
   private readonly lastRestoredClipIdState = signal<string | null>(null);
   private readonly deleteErrorState = signal<DeleteErrorNotice | null>(null);
-  private readonly unreadableInboxState = signal<readonly UnreadableInboxItem[]>([]);
   private readonly inboxWaitingOnAnotherDeviceState = signal(false);
 
   private bookmark = 0;
@@ -203,8 +228,11 @@ export class ClipStoreService {
   readonly pendingDeletes = computed<readonly PendingDeleteEntry[]>(() => [...this.pendingDeletesState().values()]);
   readonly lastRestoredClipId = this.lastRestoredClipIdState.asReadonly();
   readonly deleteError = this.deleteErrorState.asReadonly();
-  readonly unreadableInbox = this.unreadableInboxState.asReadonly();
   readonly inboxWaitingOnAnotherDevice = this.inboxWaitingOnAnotherDeviceState.asReadonly();
+
+  readonly savedItems = computed<readonly SavedEntry[]>(() =>
+    [...this.savedMap().values()].sort((a, b) => a.name.localeCompare(b.name))
+  );
 
   readonly liveClips = computed<readonly ClipEntry[]>(() => {
     const pending = this.pendingDeletesState();
@@ -274,13 +302,16 @@ export class ClipStoreService {
     this.deleteErrorState.set(null);
     this.bookmark = 0;
     this.inboxCount = null;
+    for (const sink of this.sinks.values()) {
+      sink.reset();
+    }
     this.pendingInboxCommits.clear();
-    this.unreadableInboxState.set([]);
     this.inboxWaitingOnAnotherDeviceState.set(false);
     for (const img of this.imageCache().values()) {
       URL.revokeObjectURL(img.blobUrl);
     }
     this.clipsMap.set(new Map());
+    this.savedMap.set(new Map());
     this.imageCache.set(new Map());
     this.fullTextCache.set(new Map());
     this.loadingFiles.set(new Set());
@@ -379,14 +410,14 @@ export class ClipStoreService {
     }
 
     const accountId = new Uint8Array(active.keys.accountId);
-    const dataKey = new Uint8Array(active.keys.dataKey);
+    const dataKeys = active.keys.dataKeys.map((key) => new Uint8Array(key));
     const detachedBatch = Promise.allSettled(
       pendingItems.map((item) =>
-        this.deleteClipWithCredentials(item.clip, item.deletedAt, accountId, dataKey, null, detached, null)
+        this.deleteClipWithCredentials(item.clip, item.deletedAt, accountId, dataKeys, null, detached, null)
       )
     ).finally(() => {
       accountId.fill(0);
-      dataKey.fill(0);
+      wipeAll(dataKeys);
     });
     return Promise.allSettled([...existingTasks, detachedBatch]).then(() => undefined);
   }
@@ -714,6 +745,7 @@ export class ClipStoreService {
       type: 'text',
       timestamp: nowMs,
       sourceApp: 'Yank Web',
+      deviceName: active.sessionName,
       textContent: trimmed,
       hasTextFile: false,
       hasImageFile: false,
@@ -732,21 +764,7 @@ export class ClipStoreService {
       files: {},
       item: { clip: liveClip },
     };
-    const sealed = await sealRecord(
-      utf8Encode(canonicalJsonString(envelope)),
-      active.keys.accountId,
-      active.keys.dataKey,
-      'clips',
-      idBytes
-    );
-    const position = await this.api.putRecord(
-      headers,
-      'clips',
-      idHex,
-      sealed.writeSalt,
-      sealed.ciphertext,
-      null
-    );
+    const position = await this.putNewRecord(active, headers, 'clips', idBytes, envelope);
     const entry = this.buildClipEntry(idHex, position, envelope, { clip: liveClip });
     if (this.sessionKey() === `${active.serverOrigin}:${active.keys.accountHeader}`) {
       const next = new Map(this.clipsMap());
@@ -754,6 +772,86 @@ export class ClipStoreService {
       this.clipsMap.set(next);
     }
     return entry;
+  }
+
+  /** Saves a text clip under [name] with an optional [keywordInput] (typed with or without the leading ";"). */
+  async saveClipText(clip: ClipEntry, name: string, keywordInput: string): Promise<SavedEntry> {
+    const active = this.auth.session();
+    const headers = this.auth.authHeaders;
+    if (!active || !headers) {
+      throw new Error('Not signed in');
+    }
+    const title = name.trim();
+    if (!title) {
+      throw new SavedFormError('Give it a name.');
+    }
+    const keyword = keywordInput.trim().replace(SAVED_KEYWORD_PREFIX_PATTERN, '');
+    if (/\s/.test(keyword)) {
+      throw new SavedFormError('A keyword has no spaces.');
+    }
+    if (keyword && this.savedItems().some((item) => item.keyword?.toLowerCase() === keyword.toLowerCase())) {
+      throw new SavedFormError(`Another Saved item already uses ;${keyword}.`);
+    }
+    const text = await this.ensureTextLoaded(clip);
+    if (!text.trim()) {
+      throw new Error('Clip text cannot be empty');
+    }
+    const idBytes = randomBytes(16);
+    const idHex = hexEncode(idBytes);
+    const nowMs = Date.now();
+    const field = <T>(value: T): { readonly value: T; readonly changedAt: number } => ({ value, changedAt: nowMs });
+    const item: Record<string, unknown> = {
+      createdAt: nowMs,
+      name: field(title),
+      keyword: field(keyword || null),
+      text: field(text),
+      deleted: field(false),
+    };
+    const envelope: RecordEnvelope = { v: 1, files: {}, item };
+    const position = await this.putNewRecord(active, headers, SAVED_TEXT_COLLECTION, idBytes, envelope);
+    const entry = parseSavedItem(SAVED_TEXT_COLLECTION, idHex, position, item);
+    if (!entry) {
+      throw new Error('Saved item could not be read back');
+    }
+    if (this.sessionKey() === `${active.serverOrigin}:${active.keys.accountHeader}`) {
+      const next = new Map(this.savedMap());
+      next.set(entry.id, entry);
+      this.savedMap.set(next);
+    }
+    return entry;
+  }
+
+  async saveClip(clip: ClipEntry): Promise<void> {
+    if (clip.type === 'image') {
+      const image = await this.ensureImageLoaded(clip);
+      if (!image) {
+        throw new Error('Image data is not available.');
+      }
+      const name = clip.title.endsWith(`.${image.ext}`) ? clip.title : `clip.${image.ext}`;
+      await this.savedRecords.saveFile(new File([image.bytes], name, { type: image.mime, lastModified: clip.timestamp }), null);
+      return;
+    }
+    const text = await this.ensureTextLoaded(clip);
+    if (!this.savedItems().some((item) => item.content === text)) {
+      await this.saveClipText(clip, clip.title || noteNameFromText(text), '');
+    }
+  }
+
+  private async putNewRecord(
+    active: ActiveSession,
+    headers: AccountAuth,
+    collection: string,
+    idBytes: Uint8Array,
+    envelope: RecordEnvelope
+  ): Promise<number> {
+    const sealed = await sealRecord(
+      utf8Encode(canonicalJsonString(envelope)),
+      active.keys.accountId,
+      active.keys.dataKey,
+      collection,
+      idBytes
+    );
+    return this.api.putRecord(headers, collection, hexEncode(idBytes), sealed.writeSalt, sealed.ciphertext, null);
   }
 
   async deleteClip(clip: ClipEntry, initialDeletedAt = Date.now()): Promise<void> {
@@ -766,18 +864,18 @@ export class ClipStoreService {
     const gen = this.generation;
     const detached = this.api.snapshotDetachedAuth(active.serverOrigin, active.grantId);
     const accountId = new Uint8Array(active.keys.accountId);
-    const dataKey = new Uint8Array(active.keys.dataKey);
+    const dataKeys = active.keys.dataKeys.map((key) => new Uint8Array(key));
     const task = this.deleteClipWithCredentials(
       clip,
       initialDeletedAt,
       accountId,
-      dataKey,
+      dataKeys,
       headers,
       detached,
       { gen, owner }
     ).finally(() => {
       accountId.fill(0);
-      dataKey.fill(0);
+      wipeAll(dataKeys);
     });
     const tracked = task.then(
       () => undefined,
@@ -795,7 +893,7 @@ export class ClipStoreService {
     clip: ClipEntry,
     initialDeletedAt: number,
     accountId: Uint8Array,
-    dataKey: Uint8Array,
+    dataKeys: readonly Uint8Array[],
     headers: AccountAuth | null,
     detached: DetachedAccountAuth | null,
     liveOwner: { readonly gen: number; readonly owner: string } | null
@@ -819,7 +917,7 @@ export class ClipStoreService {
       const sealed = await sealRecord(
         utf8Encode(canonicalJsonString(envelope)),
         accountId,
-        dataKey,
+        dataKeys[0],
         'clips',
         idBytes
       );
@@ -845,7 +943,7 @@ export class ClipStoreService {
         if (!(err instanceof ApiError) || err.status !== 412 || !err.conflictRecord) {
           throw err;
         }
-        const decoded = await this.decodeRemoteRecord(err.conflictRecord, accountId, dataKey);
+        const decoded = await this.decodeRemoteRecord(err.conflictRecord, accountId, dataKeys);
         if (!decoded) {
           throw new Error('Could not open the current copy of this clip.');
         }
@@ -950,7 +1048,8 @@ export class ClipStoreService {
     return typeof value === 'number' && Number.isFinite(value) ? value : entry.modifiedAt;
   }
 
-  async createShareLink(clip: ClipEntry, choice: ShareExpiryChoice): Promise<string> {
+  /** Makes a link that opens once and expires after seven days. */
+  async createShareLink(clip: ClipEntry): Promise<{ readonly url: string; readonly expiresAt: number }> {
     const headers = this.auth.authHeaders;
     const owner = this.sessionKey();
     if (!headers || !owner) {
@@ -981,19 +1080,18 @@ export class ClipStoreService {
       };
     }
 
-    const nowSec = Math.floor(Date.now() / 1000);
-    const oneDay = 24 * 60 * 60;
-    const sevenDays = 7 * oneDay;
-    const oneView = choice === 'one-view';
-    const expiresAt = choice === '1-day' ? nowSec + oneDay : nowSec + sevenDays;
+    const expiresAt = Math.floor(Date.now() / millisPerSecond) + shareLifetimeSeconds;
 
     if (this.sessionKey() !== owner) {
       throw new Error('Not signed in');
     }
     const sealed = await sealShare(payload);
-    await this.api.createShare(headers, sealed.idHex, sealed.ciphertext, expiresAt, oneView);
+    await this.api.createShare(headers, sealed.idHex, sealed.ciphertext, expiresAt, true);
     const serverOrigin = this.serverConfig.requireOrigin();
-    return `${window.location.origin}/#/s/${encodeURIComponent(serverOrigin)}/${sealed.idHex}/${sealed.keyFragment}`;
+    return {
+      url: `${window.location.origin}/#/s/${encodeURIComponent(serverOrigin)}/${sealed.idHex}/${sealed.keyFragment}`,
+      expiresAt,
+    };
   }
 
   private async runLoop(signal: AbortSignal, gen: number, owner: string): Promise<void> {
@@ -1010,8 +1108,13 @@ export class ClipStoreService {
 
     let waitSeconds = 0;
     let failures = 0;
+    let keyWaits = 0;
 
     while (!signal.aborted && this.isCurrent(gen, owner)) {
+      await this.keyRotation.maintain();
+      if (signal.aborted || !this.isCurrent(gen, owner)) {
+        break;
+      }
       const active = this.auth.session();
       const headers = this.auth.authHeaders;
       if (!active || !headers) {
@@ -1028,7 +1131,27 @@ export class ClipStoreService {
         failures = 0;
         this.syncErrorState.set(null);
         if (page.records.length > 0) {
-          await this.applyRemoteRecords(page.records, active.keys.accountId, active.keys.dataKey, gen, owner);
+          const unreadable = await this.applyRemoteRecords(
+            page.records,
+            active.keys.accountId,
+            active.keys.dataKeys,
+            gen,
+            owner
+          );
+          // Some records did not open. While a newer account key is on its way, keep the position so they are fetched
+          // again. Once this browser holds the newest key, a record that still does not open is damaged: skip it.
+          if (unreadable && keyWaits < KEY_WAIT_LIMIT && (await this.keyRotation.maintain(true))) {
+            keyWaits += 1;
+            this.syncStatusState.set('error');
+            this.syncErrorState.set('Waiting for the new account key…');
+            await this.delayRetry(KEY_WAIT_RETRY_MS, signal);
+            waitSeconds = 0;
+            continue;
+          }
+          if (unreadable) {
+            console.warn('Skipped records that this browser could not open with the newest account key it could get.');
+          }
+          keyWaits = 0;
         }
         if (!this.isCurrent(gen, owner)) {
           break;
@@ -1065,12 +1188,6 @@ export class ClipStoreService {
         if (err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant') {
           break;
         }
-        if (err instanceof ApiError && err.status === 410) {
-          this.syncStatusState.set('error');
-          this.syncErrorState.set('Session expired.');
-          await this.auth.signOut(false, false, true, true, 'Your account key changed on another device. Sign in again to continue.');
-          break;
-        }
         failures = Math.min(failures + 1, 5);
         this.syncStatusState.set('error');
         this.syncErrorState.set('Reconnecting to sync server…');
@@ -1084,51 +1201,96 @@ export class ClipStoreService {
     }
   }
 
+  /** Applies what it can open. Returns true when a record could not be opened, which may mean its key has not arrived yet. */
   private async applyRemoteRecords(
     records: readonly RemoteRecord[],
     accountId: Uint8Array,
-    dataKey: Uint8Array,
+    dataKeys: readonly Uint8Array[],
     gen: number,
     owner: string
-  ): Promise<void> {
-    const next = new Map(this.clipsMap());
-    let changed = false;
+  ): Promise<boolean> {
+    const nextClips = new Map(this.clipsMap());
+    const nextSaved = new Map(this.savedMap());
+    const sinkBatches = new Map<CollectionSink, SinkRecord[]>();
+    let clipsChanged = false;
+    let savedChanged = false;
+    let unreadable = false;
     for (const record of records) {
       if (!this.isCurrent(gen, owner)) {
-        return;
+        return false;
       }
-      if (record.collection !== 'clips') {
+      const sink = this.sinks.get(record.collection);
+      if (sink) {
+        if (!sink.wantsRecord(record.id, record.position)) {
+          continue;
+        }
+        const opened = await this.openRemoteEnvelope(record, accountId, dataKeys);
+        if (!this.isCurrent(gen, owner)) {
+          return false;
+        }
+        if (!opened) {
+          unreadable = true;
+          continue;
+        }
+        const batch = sinkBatches.get(sink) ?? [];
+        batch.push({ id: record.id, position: record.position, envelope: opened });
+        sinkBatches.set(sink, batch);
         continue;
       }
-      const existing = next.get(record.id);
-      if (existing && existing.position >= record.position) {
+      const isSaved = record.collection === SAVED_TEXT_COLLECTION || record.collection === SAVED_LINK_COLLECTION;
+      if (record.collection !== 'clips' && !isSaved) {
         continue;
       }
-      const entry = await this.decodeRemoteRecord(record, accountId, dataKey);
+      const known = isSaved ? nextSaved.get(record.id) : nextClips.get(record.id);
+      if (known && known.position >= record.position) {
+        continue;
+      }
+      const envelope = await this.openRemoteEnvelope(record, accountId, dataKeys);
       if (!this.isCurrent(gen, owner)) {
-        return;
+        return false;
       }
-      if (entry) {
-        next.set(entry.id, entry);
-        changed = true;
+      if (!envelope) {
+        unreadable = true;
+        continue;
+      }
+      if (isSaved) {
+        const entry = parseSavedItem(record.collection, record.id, record.position, envelope.item);
+        if (entry) {
+          nextSaved.set(entry.id, entry);
+          savedChanged = true;
+        } else if (nextSaved.delete(record.id)) {
+          savedChanged = true;
+        }
+        continue;
+      }
+      nextClips.set(record.id, this.clipFromEnvelope(record, envelope));
+      clipsChanged = true;
+    }
+    if (clipsChanged && this.isCurrent(gen, owner)) {
+      this.clipsMap.set(nextClips);
+    }
+    if (savedChanged && this.isCurrent(gen, owner)) {
+      this.savedMap.set(nextSaved);
+    }
+    if (this.isCurrent(gen, owner)) {
+      for (const [sink, batch] of sinkBatches) {
+        sink.apply(batch);
       }
     }
-    if (changed && this.isCurrent(gen, owner)) {
-      this.clipsMap.set(next);
-    }
+    return unreadable;
   }
 
-  private async decodeRemoteRecord(
+  private async openRemoteEnvelope(
     record: RemoteRecord,
     accountId: Uint8Array,
-    dataKey: Uint8Array
-  ): Promise<ClipEntry | null> {
+    dataKeys: readonly Uint8Array[]
+  ): Promise<RecordEnvelope | null> {
     try {
       const plain = await openRecord(
         base64UrlDecode(record.salt),
         base64UrlDecode(record.ciphertext),
         accountId,
-        dataKey,
+        dataKeys,
         record.collection,
         hexDecode(record.id)
       );
@@ -1136,11 +1298,23 @@ export class ClipStoreService {
       if (envelope.v !== 1 || typeof envelope.item !== 'object' || envelope.item === null) {
         return null;
       }
-      const wire = envelope.item as unknown as ClipWire;
-      return this.buildClipEntry(record.id, record.position, envelope, wire);
+      return envelope;
     } catch {
       return null;
     }
+  }
+
+  private clipFromEnvelope(record: RemoteRecord, envelope: RecordEnvelope): ClipEntry {
+    return this.buildClipEntry(record.id, record.position, envelope, envelope.item as unknown as ClipWire);
+  }
+
+  private async decodeRemoteRecord(
+    record: RemoteRecord,
+    accountId: Uint8Array,
+    dataKeys: readonly Uint8Array[]
+  ): Promise<ClipEntry | null> {
+    const envelope = await this.openRemoteEnvelope(record, accountId, dataKeys);
+    return envelope ? this.clipFromEnvelope(record, envelope) : null;
   }
 
   private buildClipEntry(
@@ -1161,6 +1335,7 @@ export class ClipStoreService {
         timestamp: wire.deletedAt,
         modifiedAt: wire.deletedAt,
         sourceApp: null,
+        deviceName: null,
         deviceOrigin: '',
         textContent: null,
         isPinned: false,
@@ -1191,6 +1366,7 @@ export class ClipStoreService {
       timestamp: clip.timestamp,
       modifiedAt: clip.modifiedAt,
       sourceApp: clip.sourceApp ?? null,
+      deviceName: clip.deviceName ?? null,
       deviceOrigin: clip.deviceOrigin ?? '',
       textContent: clip.textContent ?? null,
       isPinned: Boolean(clip.isPinned),
@@ -1255,23 +1431,6 @@ export class ClipStoreService {
     });
   }
 
-  async discardUnreadableInboxItem(id: string): Promise<void> {
-    const headers = this.auth.authHeaders;
-    const owner = this.sessionKey();
-    if (!headers || !owner) {
-      throw new Error('Not signed in');
-    }
-    if (!this.unreadableInboxState().some((item) => item.id === id)) {
-      return;
-    }
-    await this.api.deleteInboxItem(headers, id);
-    if (this.sessionKey() !== owner) {
-      return;
-    }
-    this.forgetUnreadable(id);
-    this.pendingInboxCommits.delete(id);
-  }
-
   private async collectInbox(
     headers: AccountAuth,
     active: ActiveSession,
@@ -1308,18 +1467,15 @@ export class ClipStoreService {
             continue;
           }
           if (outcome === 'unreadable') {
-            this.noteUnreadable(item.id, gen, owner);
-            continue;
-          }
-          if (outcome !== 'imported') {
+            console.warn('Removing an inbox item this device can never import.', item.id);
+          } else if (outcome !== 'imported') {
             retryLater = true;
             continue;
           }
           try {
             await this.api.deleteInboxItem(headers, item.id);
-            this.forgetUnreadable(item.id);
           } catch (err) {
-            console.warn('Could not remove an imported inbox item.', item.id, err);
+            console.warn('Could not remove an inbox item.', item.id, err);
             retryLater = true;
           }
         }
@@ -1361,6 +1517,13 @@ export class ClipStoreService {
     }
     const attribution = this.inboxAttribution(item, opened);
     const kind = attribution.kind;
+    if (opened.save !== undefined) {
+      if (kind !== 'webhook') {
+        console.warn('Inbox item asks to be saved but did not come from a webhook.', item.id);
+        return 'unreadable';
+      }
+      return this.importSaved(item, opened, opened.save);
+    }
     const label = this.inboxSourceLabel(kind, attribution.source, opened.sender);
     const when = opened.receivedAt * millisPerSecond;
     const plans: PlannedInboxClip[] = [];
@@ -1438,6 +1601,37 @@ export class ClipStoreService {
     return 'imported';
   }
 
+  /** An item sealed with a save marker goes to Saved, not to the clips: a page with its readable text, or a note. */
+  private async importSaved(item: InboxListItem, opened: OpenedInboxItem, save: 'page' | 'note'): Promise<InboxImportOutcome> {
+    if (opened.text.trim().length === 0) {
+      console.warn('Inbox item has nothing to save.', item.id);
+      return 'unreadable';
+    }
+    if (opened.attachments.length > (save === 'page' ? 1 : 0)) {
+      console.warn('Inbox item has more attachments than a saved item may carry.', item.id);
+      return 'unreadable';
+    }
+    let pageText: string | null = null;
+    const attachment = opened.attachments.find((entry) => entry.name === BROWSER_PAGE_TEXT_ATTACHMENT);
+    if (attachment) {
+      try {
+        pageText = this.utf8Text(base64UrlDecode(attachment.data));
+      } catch (err) {
+        console.warn('Could not read the page text of an inbox item.', item.id, err);
+      }
+    }
+    try {
+      await this.savedRecords.importSaved(item.id, save, opened.text, opened.title, pageText);
+    } catch (err) {
+      if (err instanceof SavedFormError) {
+        console.warn('Could not save an item from the browser.', item.id, err);
+        return 'unreadable';
+      }
+      throw err;
+    }
+    return 'imported';
+  }
+
   private utf8Text(bytes: Uint8Array): string | null {
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -1477,22 +1671,6 @@ export class ClipStoreService {
       return `From ${kind}`;
     }
     return 'From inbox';
-  }
-
-  private noteUnreadable(id: string, gen: number, owner: string): void {
-    if (!this.isCurrent(gen, owner)) {
-      return;
-    }
-    this.unreadableInboxState.update((items) => {
-      if (items.some((item) => item.id === id)) {
-        return items;
-      }
-      return [...items, { id }];
-    });
-  }
-
-  private forgetUnreadable(id: string): void {
-    this.unreadableInboxState.update((items) => (items.some((item) => item.id === id) ? items.filter((item) => item.id !== id) : items));
   }
 
   private async inboxAttachmentId(itemId: Uint8Array, index: number): Promise<string> {
@@ -1744,7 +1922,7 @@ export class ClipStoreService {
     let keep: Set<string> | null = null;
     let entry: ClipEntry | null = null;
     if (record) {
-      entry = await this.decodeRemoteRecord(record, active.keys.accountId, active.keys.dataKey);
+      entry = await this.decodeRemoteRecord(record, active.keys.accountId, active.keys.dataKeys);
       if (!entry) {
         return null;
       }

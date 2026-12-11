@@ -126,6 +126,13 @@ export class GrantService {
     });
   }
 
+  async deviceKeyThumbprint(origin: string): Promise<Uint8Array<ArrayBuffer>> {
+    const address = normalizeServerAddress(origin);
+    await this.ensureDevice(origin);
+    const key = this.material(address);
+    return jwkThumbprint(key.x, key.y);
+  }
+
   async withGrantLock<T>(origin: string, body: () => Promise<T>): Promise<T> {
     const address = normalizeServerAddress(origin);
     await this.ensureDevice(origin);
@@ -445,9 +452,6 @@ export class GrantService {
       const refreshed = await this.refresh(origin, address, stored);
       return refreshed.accessToken;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 410) {
-        throw err;
-      }
       if (!(err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant')) {
         throw err;
       }
@@ -462,9 +466,6 @@ export class GrantService {
         const refreshed = await this.refresh(origin, address, current);
         return refreshed.accessToken;
       } catch (err) {
-        if (err instanceof ApiError && err.status === 410) {
-          throw err;
-        }
         if (!(err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant')) {
           throw err;
         }
@@ -506,9 +507,6 @@ export class GrantService {
     try {
       return await this.refresh(origin, address, stored);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 410) {
-        throw err;
-      }
       if (!(err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant')) {
         throw err;
       }
@@ -526,9 +524,6 @@ export class GrantService {
       try {
         return await this.refresh(origin, address, current);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 410) {
-          throw err;
-        }
         if (!(err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant')) {
           throw err;
         }

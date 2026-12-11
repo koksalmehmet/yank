@@ -20,6 +20,15 @@ struct LauncherAIRequest: Sendable {
 
 protocol LauncherAIProvider: Sendable {
     func stream(_ request: LauncherAIRequest, update: @MainActor @Sendable (String) -> Void) async throws
+    /// Whether the request leaves this Mac, so its text must be checked for secrets first.
+    var sendsOffDevice: Bool { get }
+    /// Whether answers can come back as cards (`docs/AGENT-CARDS.md`).
+    var answersAsCards: Bool { get }
+}
+
+extension LauncherAIProvider {
+    var sendsOffDevice: Bool { false }
+    var answersAsCards: Bool { false }
 }
 
 struct LauncherAIError: Error {
@@ -65,8 +74,8 @@ enum LauncherAIRewrite: String, CaseIterable {
 
     var action: LauncherCommand.Action {
         let title = switch self {
-        case .fix: "Fix Spelling and Grammar"
-        case .shorten: "Rewrite Shorter"
+        case .fix: "Fix writing"
+        case .shorten: "Rewrite shorter"
         case .summarise: "Summarise"
         case .translate: "Translate to English"
         }
