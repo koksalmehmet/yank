@@ -195,7 +195,7 @@ targets:
         embed: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank
+        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.remakeprobe
         PRODUCT_NAME: YankiOS
         INFOPLIST_FILE: iOS/App-Info.plist
         GENERATE_INFOPLIST_FILE: NO
@@ -221,7 +221,7 @@ targets:
       - path: Privacy/Extensions/PrivacyInfo.xcprivacy
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.notification-service
+        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.remakeprobe.notification-service
         PRODUCT_NAME: YankNotificationService
         INFOPLIST_FILE: iOS/NotificationService-Info.plist
         GENERATE_INFOPLIST_FILE: NO
@@ -269,7 +269,7 @@ targets:
       - sdk: AppIntents.framework
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.keyboard
+        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.remakeprobe.keyboard
         PRODUCT_NAME: YankKeyboard
         INFOPLIST_FILE: iOS/Keyboard-Info.plist
         GENERATE_INFOPLIST_FILE: NO
@@ -306,7 +306,7 @@ targets:
       - sdk: AppIntents.framework
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.share
+        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.remakeprobe.share
         PRODUCT_NAME: YankShare
         INFOPLIST_FILE: iOS/Share-Info.plist
         GENERATE_INFOPLIST_FILE: NO
@@ -347,7 +347,7 @@ targets:
       - sdk: AppIntents.framework
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.widgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.remakeprobe.widgets
         PRODUCT_NAME: YankWidgets
         INFOPLIST_FILE: iOS/Widgets/Widgets-Info.plist
         GENERATE_INFOPLIST_FILE: NO

@@ -33,7 +33,7 @@ enum IOSLibraryFixture: String {
     ]
 
     private static let sampleLinks = [
-        ("Search GitHub", "https://github.com/search?q={query}"),
+        ("Search docs", "https://docs.lumen.example/search?q={query}"),
         ("Translate to English", "https://translate.example.com/?to=en&text={query}"),
         ("Maps", "https://maps.example.com/search/{query}"),
         ("Search Wikipedia", "https://en.wikipedia.org/wiki/Special:Search?search={query}"),
@@ -66,7 +66,7 @@ enum IOSLibraryFixture: String {
                                        text: "Lumen Studio", now: .now)
             library = LauncherLibrary(allSnippets: snippets + [team], allQuicklinks: links)
         }
-        let query = self == .query ? links.first.map { IOSQuicklinkQuery(link: $0, text: "swift concurrency") } : nil
+        let query = self == .query ? links.first.map { IOSQuicklinkQuery(link: $0, text: "release checklist") } : nil
         return NavigationStack {
             IOSLauncherLibraryView(
                 store: IOSLauncherLibraryStore(fixture: library), theme: .amber,
