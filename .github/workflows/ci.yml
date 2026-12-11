@@ -39,10 +39,10 @@ jobs:
         run: >
           xcodebuild -project Yank.xcodeproj -scheme Yank -configuration Debug
           -destination 'platform=macOS'
-          CODE_SIGNING_ALLOWED=NO test
+          CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO test
 
       - name: Test iOS app (simulator, unsigned)
         run: >
           xcodebuild -project Yank.xcodeproj -scheme YankiOS -configuration Debug
           -destination 'platform=iOS Simulator,name=iPhone 17'
-          CODE_SIGNING_ALLOWED=NO test
+          CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO test
