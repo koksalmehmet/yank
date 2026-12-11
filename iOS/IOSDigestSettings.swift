@@ -17,7 +17,7 @@ struct IOSDigestSettings: View {
         Section {
             Toggle("Daily digest", isOn: Binding(get: { digest.enabled }, set: setEnabled))
             if digest.enabled {
-                DatePicker("Time", selection: Binding(get: { date(for: digest.minutes) }, set: setTime),
+                DatePicker("Time", selection: Binding(get: { date(for: digest.minutes) }, set: { setTime($0) }),
                            displayedComponents: .hourAndMinute)
             }
             if let problem { Text(problem).foregroundStyle(Color.yankDanger) }
