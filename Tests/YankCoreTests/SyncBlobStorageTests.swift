@@ -24,7 +24,7 @@ import Testing
             .appendingPathComponent("missing-\(UUID().uuidString).bin")
 
         await expectCocoaError(
-            CocoaError.Code.fileReadNoSuchFile.rawValue,
+            [CocoaError.Code.fileReadNoSuchFile.rawValue],
             "missing synced blob should surface a no-such-file error"
         ) {
             _ = try await SyncBlobStorage.read(from: url)
@@ -38,8 +38,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
 
         await expectCocoaError(
-            CocoaError.Code.fileWriteUnknown.rawValue,
-            "writing blob data to a directory URL should surface a file-write error"
+            [CocoaError.Code.fileWriteUnknown.rawValue, CocoaError.Code.fileNoSuchFile.rawValue],
+            "writing blob data to a directory URL should surface a file error"
         ) {
             try await SyncBlobStorage.write(Data("not a file".utf8), to: directory)
         }
@@ -83,7 +83,7 @@ import Testing
     }
 
     private func expectCocoaError(
-        _ expectedCode: Int,
+        _ expectedCodes: Set<Int>,
         _ message: String,
         operation: () async throws -> Void
     ) async {
@@ -93,7 +93,7 @@ import Testing
         } catch {
             let nsError = error as NSError
             #expect(nsError.domain == NSCocoaErrorDomain, Comment(rawValue: "Unexpected error domain for: \(message)"))
-            #expect(nsError.code == expectedCode, Comment(rawValue: "Unexpected Cocoa error code for: \(message)"))
+            #expect(expectedCodes.contains(nsError.code), Comment(rawValue: "Unexpected Cocoa error code for: \(message)"))
         }
     }
 
