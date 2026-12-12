@@ -6,7 +6,7 @@ import AppKit
 enum LauncherSetting: String, CaseIterable {
     case login, icon, launcher, caret, appLock, appLockTimeout
     case expire, apps, capture, forgetPrivateClips, privateClipLifetime, clearHistory, forgetApp, forgetTimeRange
-    case autoClear, cleanLinks, awakeLidClosed, awakeTellPhone
+    case short, autoClear, cleanLinks, awakeLidClosed, awakeTellPhone
     case ai, aiHideSecrets, aiAddress, aiModel, aiSpeechModel, aiKey, aiRemoveKeys, translateTo, askHistory, mcpAgents
     case openFolder, integrations
     case aiServiceKind, aiAgent, aiFindAgents
@@ -16,9 +16,9 @@ enum LauncherSetting: String, CaseIterable {
 
     /// The settings the four Settings pages still show.
     private static let shown: Set<LauncherSetting> = [
-        .login, .icon, .launcher, .appLock,
+        .login, .icon, .launcher, .appLock, .appLockTimeout, .privateClipLifetime,
         .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange,
-        .autoClear, .cleanLinks, .awakeLidClosed, .awakeTellPhone,
+        .short, .autoClear, .cleanLinks, .awakeLidClosed, .awakeTellPhone,
         .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiSpeechModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
         .aiServiceKind, .aiAgent, .aiFindAgents,
         .dictateOnHold, .speechProvider, .speechModel, .speechLanguage, .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles,
@@ -45,19 +45,20 @@ enum LauncherSetting: String, CaseIterable {
         case .launcher: "Yank key"
         case .caret: "Open snippets with ;"
         case .expire: "Keep clips for"
-        case .autoClear: "Empty the clipboard after"
+        case .short: "Minimum text length"
+        case .autoClear: "Clear the Mac clipboard after"
         case .cleanLinks: "Clean links when copied"
         case .awakeLidClosed: "Keep working with the lid closed, on power"
         case .awakeTellPhone: "Tell my iPhone when it ends or stalls"
-        case .apps: "Never keep from"
+        case .apps: "Excluded apps"
         case .askHistory: "Ask your history"
         case .forgetApp: "Forget an app"
         case .forgetTimeRange: "Forget a time range"
         case .openFolder: "Scripts folder"
-        case .ai: "Model"
+        case .ai: "AI provider"
         case .aiHideSecrets: "Hide secrets"
         case .paste: "Paste automatically"
-        case .capture: "Pause"
+        case .capture: "Pause clipboard history"
         case .clearHistory: "Clear history"
         case .aiAddress: "Base address"
         case .aiModel: "Model name"
@@ -71,12 +72,12 @@ enum LauncherSetting: String, CaseIterable {
         case .addDevice: "Add device"
         case .removeDevice: "Remove"
         case .openWeb: "Open Yank on the web"
-        case .translateTo: "Translate"
-        case .forgetPrivateClips: "Forget passwords and one-time codes"
-        case .privateClipLifetime: "Forget after"
+        case .translateTo: "Translation language"
+        case .forgetPrivateClips: "Keep private clips briefly"
+        case .privateClipLifetime: "Delete private clips after"
         case .mcpAgents: "Let AI agents on this Mac use Yank"
         case .appLock: "Require Touch ID"
-        case .appLockTimeout: "Require after"
+        case .appLockTimeout: "Lock after"
         case .aiServiceKind: "Talks to"
         case .aiAgent: "Agent"
         case .aiFindAgents: "Find your agents again"
@@ -90,7 +91,7 @@ enum LauncherSetting: String, CaseIterable {
         case .appStyles: "Writing style for an app"
         case .phonesType: "Let my phones type here"
         case .digestOn: "Daily digest"
-        case .digestTime: "Show it from"
+        case .digestTime: "Show digest from"
         }
     }
 
@@ -100,12 +101,13 @@ enum LauncherSetting: String, CaseIterable {
         case .icon: ["status", "tray"]
         case .launcher: ["launcher shortcut", "search hotkey", "Yank key"]
         case .caret: ["semicolon", "inline snippets", "caret"]
-        case .expire: ["retention", "delete old copies"]
+        case .expire: ["retention", "history limit", "delete old copies"]
+        case .short: ["minimum length", "ignore short copies", "characters", "clipboard"]
         case .autoClear: ["clear clipboard", "auto clear", "erase clipboard", "passwords", "timer", "wipe"]
         case .cleanLinks: ["tracking", "utm", "fbclid", "strip", "parameters", "privacy", "link"]
         case .awakeLidClosed: ["keep awake", "clamshell", "sleep", "agent", "lid"]
         case .awakeTellPhone: ["keep awake", "notify", "alert", "agent", "phone", "finished", "stalled"]
-        case .apps: ["password", "privacy", "excluded apps"]
+        case .apps: ["password", "privacy", "never keep copies from"]
         case .askHistory: ["history", "question", "memory"]
         case .forgetApp: ["memory", "history", "forget", "app", "privacy", "erase"]
         case .forgetTimeRange: ["memory", "history", "forget", "today", "days", "range", "privacy", "erase"]
@@ -124,11 +126,11 @@ enum LauncherSetting: String, CaseIterable {
         case .recoveryKey: ["recover", "encryption", "key"]
         case .syncStatus: ["failure", "error", "last synced"]
         case .waitingClips: ["held clips", "pending sync"]
-        case .addDevice: ["pair", "QR", "second device"]
+        case .addDevice: ["sync", "pair", "QR", "second device"]
         case .removeDevice: ["revoke", "disconnect", "change key", "remove device", "remove a device"]
         case .openWeb: ["web", "browser"]
         case .translateTo: ["translation language", "target language"]
-        case .forgetPrivateClips: ["OTP", "privacy", "self-destructing clips"]
+        case .forgetPrivateClips: ["passwords", "one-time codes", "OTP", "privacy", "self-destructing clips"]
         case .privateClipLifetime: ["code expiry", "password expiry"]
         case .mcpAgents: ["mcp", "agent", "agents", "claude", "local server"]
         case .appLock: ["lock", "Touch ID", "Face ID", "biometric", "password", "privacy", "security"]
@@ -156,7 +158,7 @@ enum LauncherSetting: String, CaseIterable {
              .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles, .phonesType:
             .general
         case .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange, .paste,
-             .caret, .privateClipLifetime, .autoClear, .cleanLinks:
+             .caret, .privateClipLifetime, .short, .autoClear, .cleanLinks:
             .history
         case .recoveryKey, .syncStatus, .waitingClips, .addDevice, .removeDevice, .openWeb:
             .devices

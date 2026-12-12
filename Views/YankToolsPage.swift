@@ -106,9 +106,9 @@ struct YankToolsPage: View {
     private static let revealSteps = 36
     private static let revealTick = Duration.milliseconds(16)
     private static let rowHeight: CGFloat = 56
+    private static let providerSize = CGSize(width: 560, height: 420)
 
     let model: YankWindowModel
-    var opensBuilder = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
@@ -123,7 +123,6 @@ struct YankToolsPage: View {
     @State private var generating = false
     @State private var trying = false
     @State private var generation = 0
-    @State private var seenBuilderToken: UUID?
     @State private var swipe: RowSwipe?
     @State private var swipeID: String?
     @State private var lastDrag = CGSize.zero
@@ -132,6 +131,7 @@ struct YankToolsPage: View {
     @State private var keyError: String?
     @State private var sharingID: String?
     @State private var builderKey: ShortcutCandidate?
+    @State private var configuringProvider = false
     @State private var builderRecording = false
     @State private var builderKeyError: String?
 
@@ -140,7 +140,7 @@ struct YankToolsPage: View {
     private var library: YankToolLibrary { model.launcher.toolLibrary }
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
             if mode == .builder {
                 builder
             } else {
@@ -148,17 +148,26 @@ struct YankToolsPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear {
-            if opensBuilder { startBuilder("") }
-            openRequestedBuilder()
+        .sheet(isPresented: $configuringProvider) {
+            VStack(alignment: .trailing, spacing: Space.lg) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SettingsAISection(settings: model.settings.launcherAI)
+                    }
+                }
+                Button("Done") { configuringProvider = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(Space.xxxl)
+            .frame(width: Self.providerSize.width, height: Self.providerSize.height)
         }
-        .onChange(of: model.launcher.toolBuilderRequest?.token) { _, _ in openRequestedBuilder() }
-        .onChange(of: model.settingsNavigation.request) { _, _ in
-            guard model.settingsNavigation.place == .commands else { return }
-            if model.settingsNavigation.selectedRow == "builder" {
-                openRequestedBuilder()
-            } else {
-                mode = .list
+        .onDisappear { generation += 1 }
+        .onChange(of: model.settingsNavigation.request, initial: true) { _, _ in
+            switch model.settingsNavigation.selectedRow {
+            case "builder": startBuilder(model.launcher.toolBuilderPrompt)
+            case "new": startBuilder("")
+            case "tools": showList()
+            default: break
             }
         }
     }
@@ -166,7 +175,7 @@ struct YankToolsPage: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
             HStack {
-                Button(YankCommandID.makeTool.command.title) { startBuilder("") }
+                Button("New command…") { startBuilder("") }
                 Spacer(minLength: 0)
             }
             if let notice = library.notice {
@@ -174,7 +183,10 @@ struct YankToolsPage: View {
                     .foregroundStyle(Color.yankDanger)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !library.tools.isEmpty {
+            if library.tools.isEmpty {
+                Text("No custom commands yet.")
+                    .foregroundStyle(.secondary)
+            } else {
                 ScrollView {
                     VStack(spacing: Space.sm) {
                         ForEach(library.tools) { tool in
@@ -274,14 +286,20 @@ struct YankToolsPage: View {
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(3...6)
                 HStack(spacing: Space.md) {
-                    Button("Generate", action: generate)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(generating || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if model.launcher.needsWritingAISetup {
+                        Button("Choose AI provider…") { configuringProvider = true }
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Generate", action: generate)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(generating || trying || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                     if generating || trying {
                         ProgressView().controlSize(.small)
                     }
                     Spacer(minLength: 0)
-                    Button("Back to tools") { mode = .list }
+                    Button("Back to list", action: showList)
+                        .disabled(trying)
                 }
                 if let draft {
                     HStack(spacing: Space.md) {
@@ -377,15 +395,18 @@ struct YankToolsPage: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func openRequestedBuilder() {
-        guard model.settingsNavigation.place == .commands, model.settingsNavigation.selectedRow == "builder",
-              let request = model.launcher.toolBuilderRequest, request.token != seenBuilderToken else { return }
-        seenBuilderToken = request.token
-        startBuilder(request.prompt)
+    private func showList() {
+        generation += 1
+        mode = .list
     }
 
     private func startBuilder(_ text: String) {
         generation += 1
+        builderKey = nil
+        builderRecording = false
+        builderKeyError = nil
+        recordingToolID = nil
+        keyError = nil
         prompt = text
         draft = nil
         revealed = ""
@@ -449,12 +470,14 @@ struct YankToolsPage: View {
     }
 
     private func tryDraft() {
-        guard let draft, !trying else { return }
+        guard let draft, !trying, !generating else { return }
+        generation += 1
+        let token = generation
         trying = true
         error = nil
         output = ""
         Task {
-            defer { trying = false }
+            defer { if generation == token { trying = false } }
             do {
                 let inputs = try YankToolInputs.fromQuery(sample, manifest: draft.manifest)
                 let request = YankToolReviewRequest(
@@ -463,15 +486,18 @@ struct YankToolsPage: View {
                     hash: draft.approvalHash, isShortcutHandoff: draft.manifest.requiresPerRunApproval
                 )
                 let allowed = await library.approveIfNeeded(request) {}
+                guard generation == token else { return }
                 guard allowed else {
                     error = "The tool was not allowed."
                     return
                 }
                 let result = try await YankToolRunner.run(draft: draft, inputs: inputs)
+                guard generation == token else { return }
                 output = result.planText ?? "Done"
             } catch is CancellationError {
                 return
             } catch {
+                guard generation == token else { return }
                 Log.app.error("Could not try a tool: \(error.localizedDescription, privacy: .private)")
                 self.error = (error as? LocalizedError)?.errorDescription ?? "Could not try the tool."
             }

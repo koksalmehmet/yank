@@ -29,10 +29,13 @@ struct SettingsAgentsSection: View {
                         actionError = nil
                         showingConnectSheet = true
                     }
+                    .disabled(mcpServer.activePort == nil)
                     .sheet(isPresented: $showingConnectSheet) {
                         MCPConnectAgentSheet(mcpServer: mcpServer)
                     }
                 }
+            } else if settings.mcpServerEnabled {
+                note("Yank can’t connect to agents right now.", color: Color.yankDanger)
             }
             if let actionError {
                 note(actionError, color: Color.yankDanger)
@@ -44,9 +47,9 @@ struct SettingsAgentsSection: View {
     private func statusRow(_ state: MCPServerState) -> some View {
         switch state {
         case .stopped:
-            EmptyView()
+            note("Turn access off and back on to reconnect.")
         case .starting:
-            note("Starting on 127.0.0.1…")
+            note("Starting…")
         case let .listening(port):
             note("Listening on 127.0.0.1:\(port)")
         case let .failed(message):
@@ -81,7 +84,7 @@ struct SettingsAgentsSection: View {
             }
             .accessibilityLabel("Remove \(agent.name)")
         }
-        .listRowInsets(EdgeInsets(top: Space.xs, leading: Space.lg, bottom: Space.xs, trailing: Space.lg))
+        .padding(.vertical, Space.sm)
         .id("mcp.agent.\(agent.id.uuidString)")
     }
 
@@ -146,9 +149,7 @@ private struct MCPConnectAgentSheet: View {
         case claude, json
     }
 
-    private var port: UInt16 {
-        mcpServer.activePort ?? MCPProtocol.defaultPort
-    }
+    @State private var connectionPort: UInt16?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
@@ -156,8 +157,8 @@ private struct MCPConnectAgentSheet: View {
                 .font(.system(size: TypeScale.input, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
 
-            if let connection {
-                createdBody(connection)
+            if let connection, let connectionPort {
+                createdBody(connection, port: connectionPort)
             } else {
                 nameForm
             }
@@ -201,7 +202,7 @@ private struct MCPConnectAgentSheet: View {
         }
     }
 
-    private func createdBody(_ connection: MCPAgentConnection) -> some View {
+    private func createdBody(_ connection: MCPAgentConnection, port: UInt16) -> some View {
         let command = connection.claudeCodeCommand(port: port)
         let configJSON = connection.clientConfigJSON(port: port)
         return VStack(alignment: .leading, spacing: Space.lg) {
@@ -276,7 +277,12 @@ private struct MCPConnectAgentSheet: View {
     }
 
     private func createAgent() {
+        guard let port = mcpServer.activePort else {
+            errorMessage = "Yank isn’t ready to connect. Try again when it’s running."
+            return
+        }
         do {
+            connectionPort = port
             connection = try mcpServer.agentStore.createAgent(named: name)
             errorMessage = nil
         } catch {

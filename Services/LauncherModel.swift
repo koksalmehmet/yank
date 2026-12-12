@@ -616,7 +616,7 @@ final class LauncherModel {
     private let openYankWindowSetting: (YankSettingsPlace, String?) -> Void
     private let runYankCommand: (YankCommandID) -> Void
     let toolLibrary = YankToolLibrary()
-    private(set) var toolBuilderRequest: YankToolBuilderRequest?
+    private(set) var toolBuilderPrompt = ""
     @ObservationIgnored private var toolResults: [LauncherItem]?
     @ObservationIgnored private var toolResultText: [LauncherCommand.ID: String] = [:]
     @ObservationIgnored private var toolResultGeneration = 0
@@ -4085,7 +4085,7 @@ extension LauncherModel {
     }
 
     func beginToolBuilder(prompt: String) {
-        toolBuilderRequest = YankToolBuilderRequest(prompt: prompt, token: UUID())
+        toolBuilderPrompt = prompt
         openYankWindowSetting(.commands, "builder")
     }
 
@@ -4333,11 +4333,6 @@ extension LauncherModel {
         toolResultText = [:]
         toolResultGeneration += 1
     }
-}
-
-struct YankToolBuilderRequest: Equatable, Sendable {
-    let prompt: String
-    let token: UUID
 }
 
 enum YankToolCommandOutcome: Equatable {

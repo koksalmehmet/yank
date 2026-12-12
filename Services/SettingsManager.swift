@@ -75,7 +75,9 @@ final class SettingsManager {
         ShortcutCandidate(keyCode: hotkeyKeyCode, modifiers: hotkeyModifiers)
     }
 
-    var launchAtLogin: Bool = false
+    private var loginStatus: SMAppService.Status = .notRegistered
+    var loginNeedsApproval: Bool { loginStatus == .requiresApproval }
+    var launchAtLogin: Bool { loginStatus == .enabled || loginNeedsApproval }
 
     /// Value plus stamp in one place, so the limit can never move without its stamp. The
     /// choose-versus-adopt rule lives in `SyncedHistoryLimit` and is shared with iOS.
@@ -193,7 +195,7 @@ final class SettingsManager {
         self.caretLauncherEnabled = defaults.bool(forKey: caretLauncherEnabledKey)
         self.mcpServerEnabled = defaults.bool(forKey: mcpServerEnabledKey)
 
-        self.launchAtLogin = SMAppService.mainApp.status == .enabled
+        self.loginStatus = SMAppService.mainApp.status
         self.syncedFields = Self.storedSyncedFields(in: defaults)
 
         let rawLimit = defaults.integer(forKey: SettingsKeys.historyLimit)
@@ -267,7 +269,6 @@ final class SettingsManager {
         cleanPasteMode = .always
         cleanPasteApps = []
         smartPaste = true
-        minCaptureLength = 0
         rememberClipSources = true
         soundEffectsEnabled = false
         hapticFeedbackEnabled = true
@@ -343,14 +344,11 @@ final class SettingsManager {
         AppLockController.shared.applySettings(enabled: appLockEnabled, timeout: value)
     }
 
-    func setHistoryLimit(_ value: HistoryLimit) {
-        guard syncedHistoryLimit.choose(value) else { return }
-        save()
-        NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)
-    }
-
     func setRetentionMinutes(_ value: Int) {
-        guard syncedHistoryLimit.chooseRetentionMinutes(value) else { return }
+        // Retire the old count limit only when the user commits the new time limit.
+        let changedLimit = syncedHistoryLimit.choose(.unlimited)
+        let changedWindow = syncedHistoryLimit.chooseRetentionMinutes(value)
+        guard changedLimit || changedWindow else { return }
         save()
         NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)
     }
@@ -445,7 +443,7 @@ final class SettingsManager {
     func prepareYankWindowUpgrade() {
         guard pendingYankSetup == .updating, !defaults.bool(forKey: Self.migratedSettingsKey) else { return }
         Self.migrateLegacyRetention(&syncedHistoryLimit, in: defaults)
-        if launchAtLogin { toggleLaunchAtLogin(false) }
+        if loginStatus == .enabled { toggleLaunchAtLogin(false) }
         showMenuBarIcon = true
         capturePaused = false
         hapticFeedbackEnabled = true
@@ -513,21 +511,26 @@ final class SettingsManager {
         NotificationCenter.default.post(name: .yankMCPServerPreferenceChanged, object: self)
     }
     
+    static let loginApprovalMessage = "Allow Yank in Login Items to open it at login."
+
+    func refreshLaunchAtLogin() {
+        loginStatus = SMAppService.mainApp.status
+    }
+
     @discardableResult
     func toggleLaunchAtLogin(_ enabled: Bool) -> String? {
+        defer { refreshLaunchAtLogin() }
         do {
+            let service = SMAppService.mainApp
             if enabled {
-                if SMAppService.mainApp.status == .enabled { return nil }
-                try SMAppService.mainApp.register()
-            } else {
-                if SMAppService.mainApp.status == .notRegistered { return nil }
-                try SMAppService.mainApp.unregister()
+                if service.status != .enabled && service.status != .requiresApproval { try service.register() }
+                if service.status == .requiresApproval { return Self.loginApprovalMessage }
+            } else if service.status != .notRegistered {
+                try service.unregister()
             }
-            self.launchAtLogin = enabled
             return nil
         } catch {
             Log.app.error("Failed to toggle Launch at Login: \(error.localizedDescription)")
-            self.launchAtLogin = SMAppService.mainApp.status == .enabled
             return error.localizedDescription
         }
     }
