@@ -16,7 +16,7 @@ passkeys and `github.com/coreos/go-oidc/v3` for the optional OIDC gate.
   <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/koksalmehmet/yank/tree/preview/server"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" width="260"></a>
 </p>
 
-For Cloudflare hosting, keep the Worker name `yank-sync`. Open the deployed address for instructions to [connect your first device](worker/README.md).
+In Cloudflare, change **Project name** from `server` to `yank-sync` before deploying. Yank looks for that name when you sign in. Open the deployed address for instructions to [connect your first device](worker/README.md).
 
 - [Use your own server with Tailscale, NetBird or Cloudflare Tunnel](networks/README.md). The container handles the network connection.
 - [Run the server in a Cloudflare Worker](worker/README.md). This experimental option is for small personal libraries. It needs no separate host.
