@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Yank</string>
-    <string name="identity_word">Trail</string>
+    <string name="identity_word">by Istanoz</string>
     <string name="save_to_yank">Save to Yank</string>
     <string name="read_aloud_with_yank">Read aloud with Yank</string>
     <string name="tile_save_clipboard">Save clipboard</string>

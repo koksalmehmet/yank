@@ -28,7 +28,6 @@
   --text: var(--ink);
   --text-2: #625B52;
   --control-border: #847F75;
-  --app-highlight: #FF9B42;
   --late-text: #A42B18;
   --r-field: 14px;
   --r-pill: 999px;
@@ -63,6 +62,20 @@ body {
 main {
   max-width: 480px;
   margin: 0 auto;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 32px;
+  font: var(--w-display) var(--t-28)/1 var(--font-heading);
+}
+
+header img, header small { display: block; }
+header small {
+  color: var(--text-2);
+  font: var(--w-strong) var(--t-13)/1.3 var(--font);
 }
 
 h1 {
@@ -137,6 +150,6 @@ button[type="submit"] {
 
 button:focus-visible,
 input:focus-visible {
-  outline: 2px solid var(--app-highlight);
+  outline: 2px solid var(--text);
   outline-offset: 2px;
 }

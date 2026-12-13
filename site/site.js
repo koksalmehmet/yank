@@ -1,6 +1,5 @@
 const MENU_CLOSE_MS = 140;
 
-const primary = document.querySelector(".primary");
 const disclosure = document.querySelector(".platforms");
 const toggle = disclosure.querySelector(".more");
 const menu = disclosure.querySelector(".menu");
@@ -8,24 +7,6 @@ const menuList = menu.querySelector("ul");
 const options = [...menu.querySelectorAll("a")];
 
 disclosure.classList.add("enhanced");
-
-function detectPlatform() {
-  const ua = navigator.userAgent;
-  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "ios";
-  if (/Android/.test(ua)) return "android";
-  if (/Windows/.test(ua)) return "windows";
-  if (/Macintosh/.test(ua)) return "mac";
-  if (/CrOS/.test(ua)) return "web";
-  if (/Linux/.test(ua)) return "linux";
-  return "web";
-}
-
-const mine = options.find((option) => option.dataset.os === detectPlatform()) ?? options[0];
-primary.href = mine.href;
-primary.querySelector("svg").replaceWith(mine.querySelector("svg").cloneNode(true));
-primary.querySelector(".cta").textContent = mine.dataset.cta;
-mine.parentElement.hidden = true;
-const shown = options.filter((option) => option !== mine);
 
 function highlight(option) {
   for (const each of options) each.classList.toggle("on", each === option);
@@ -63,7 +44,7 @@ function openMenu(focusFirst) {
     menu.classList.add("open");
     menuList.classList.add("ready");
   });
-  if (focusFirst && shown[0]) shown[0].focus();
+  if (focusFirst && options[0]) options[0].focus();
 }
 
 function closeMenu(returnFocus) {
@@ -110,11 +91,11 @@ document.addEventListener("keydown", (event) => {
   closeMenu(true);
 });
 menu.addEventListener("keydown", (event) => {
-  const index = shown.indexOf(document.activeElement);
-  const moves = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: shown.length - 1 };
+  const index = options.indexOf(document.activeElement);
+  const moves = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: options.length - 1 };
   if (!(event.key in moves)) return;
   event.preventDefault();
-  shown[Math.min(Math.max(moves[event.key], 0), shown.length - 1)].focus();
+  options[Math.min(Math.max(moves[event.key], 0), options.length - 1)].focus();
 });
 document.addEventListener("pointerdown", (event) => {
   if (!event.target.closest(".get")) closeMenu(false);

@@ -36,11 +36,10 @@ const AUTO_CLEAR_CHOICES: [u32; 5] = [0, 30, 60, 300, 3_600];
 const SETTINGS_WIDTH: i32 = 808;
 const SETTINGS_HEIGHT: i32 = 500;
 const SIDEBAR_WIDTH: i32 = 224;
-const SIDEBAR_FOOTER: &str = "Istanoz";
 const MENU_SPACING: i32 = 2;
 const MENU_ROW_SPACING: i32 = 10;
 const IDENTITY_NAME: &str = "Yank";
-const IDENTITY_WORD: &str = "Trail";
+const IDENTITY_WORD: &str = "by Istanoz";
 const IDENTITY_SPACING: i32 = 12;
 const IDENTITY_WORDS_SPACING: i32 = 2;
 const WAITING_FOR_DEVICE: &str = "Waiting for the other device";
@@ -147,12 +146,6 @@ pub fn present_preferences(
     sidebar.set_width_request(SIDEBAR_WIDTH);
     sidebar.append(&identity_block());
     sidebar.append(&menu);
-    let footer = gtk4::Label::new(Some(SIDEBAR_FOOTER));
-    footer.add_css_class("yank-sidebar-footer");
-    footer.set_xalign(0.0);
-    footer.set_vexpand(true);
-    footer.set_valign(gtk4::Align::End);
-    sidebar.append(&footer);
 
     let main = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     main.set_hexpand(true);

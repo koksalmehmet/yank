@@ -3,11 +3,11 @@
 
 package com.thepatientzero.yank.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,29 +35,15 @@ import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.yankPillFocus
 
 private val SMALL_TILE = 36.dp
-private val LARGE_MARK = 28.dp
-private val SMALL_MARK = 22.dp
 private val GROUND_ICON = 18.dp
 
 @Composable
 fun YankAppTile(small: Boolean = false) {
-    val colors = LocalYankColors.current
-    Box(
-        modifier = Modifier
-            .size(if (small) SMALL_TILE else YankControlTarget.button)
-            .background(
-                colors.highlight,
-                RoundedCornerShape(if (small) YankRadius.smallTile else YankRadius.field),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_tile_yank),
-            contentDescription = null,
-            tint = colors.ground,
-            modifier = Modifier.size(if (small) SMALL_MARK else LARGE_MARK),
-        )
-    }
+    Image(
+        painter = painterResource(R.drawable.yank_mark),
+        contentDescription = null,
+        modifier = Modifier.size(if (small) SMALL_TILE else YankControlTarget.button),
+    )
 }
 
 @Composable

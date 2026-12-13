@@ -110,7 +110,7 @@ struct ShareConfirmationView: View {
         HStack(spacing: Space.lg) {
             icon
             Text(outcome.headline)
-                .font(.yank(.body, weight: .semibold))
+                .font(.yank(.title3))
                 .foregroundStyle(.primary)
         }
     }

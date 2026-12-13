@@ -116,10 +116,6 @@ struct YankSettingsView: View {
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
                 Spacer()
-                Text("Istanoz")
-                    .font(.yankHeading(TypeScale.body, prominent: true))
-                    .foregroundStyle(Color.yankSand.opacity(0.65))
-                    .padding(.leading, Space.lg)
             } else {
                 searchResults
             }

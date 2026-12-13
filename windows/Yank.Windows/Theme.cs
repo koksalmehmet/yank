@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using System.Numerics;
 using Windows.System;
@@ -37,7 +38,6 @@ internal static class Radius
     public const double Card = 18;
     public const double Field = 14;
     public const double Inset = 12;
-    public const double Tile = 14;
     public const double Key = 8;
     public const double Swatch = 6;
     public const double Pill = 22;
@@ -81,7 +81,6 @@ internal static class Metrics
     public const double BannerHeight = 56;
     public const double DisabledOpacity = 0.45;
     public const double TileSize = 44;
-    public const double TileMarkSize = 28;
     public const double NoticeTileSize = 20;
     public const double MenuBlockInset = 8;
     public const double SettingsWidth = 808;
@@ -134,8 +133,8 @@ internal static class Theme
     public static readonly SolidColorBrush Fill = Make(231, 225, 213);
     public static readonly SolidColorBrush ControlBorder = Make(132, 127, 117);
     public static readonly SolidColorBrush Danger = Make(164, 43, 24);
-    public static readonly SolidColorBrush Ground = Make(4, 4, 68);
-    public static readonly SolidColorBrush Highlight = Make(255, 155, 66);
+    public static readonly SolidColorBrush Ground = Make(16, 16, 74);
+    public static readonly SolidColorBrush Highlight = Make(255, 172, 93);
     public static readonly SolidColorBrush OnHighlight = Make(20, 17, 15);
     public static readonly SolidColorBrush OnGround = Make(242, 238, 230);
     public static readonly SolidColorBrush OnGroundMuted = new(Color.FromArgb(Alpha(PlaceholderAlpha), 242, 238, 230));
@@ -447,25 +446,24 @@ internal static class Widgets
         control.FontSize = TypeScale.Body;
     }
 
-    public static Border Tile(double size)
+    public static BitmapImage TileSource(bool reverse)
     {
-        var markSize = size * Metrics.TileMarkSize / Metrics.TileSize;
-        var tile = new Border
+        var file = reverse ? "mark-reverse.png" : "mark.png";
+        var path = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Mark", file);
+        return new BitmapImage(new Uri(path));
+    }
+
+    public static Image Tile(double size, bool reverse = true)
+    {
+        var mark = new Image
         {
             Width = size,
             Height = size,
-            CornerRadius = new CornerRadius(size * Radius.Tile / Metrics.TileSize),
-            Background = Theme.Highlight,
-            Child = new Image
-            {
-                Width = markSize,
-                Height = markSize,
-                Source = Mark.Bitmap(Mark.TileSize, Theme.Ground.Color),
-                Stretch = Stretch.Uniform,
-            },
+            Source = TileSource(reverse),
+            Stretch = Stretch.Uniform,
         };
-        AutomationProperties.SetAccessibilityView(tile, AccessibilityView.Raw);
-        return tile;
+        AutomationProperties.SetAccessibilityView(mark, AccessibilityView.Raw);
+        return mark;
     }
 
     public static Button Primary(string label) => Pill(label, Theme.Ink, Theme.Canvas, null);

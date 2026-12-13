@@ -84,7 +84,7 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
         <yank-mark />
         <span class="identity-text">
           <span class="brand-name">Yank</span>
-          <span class="brand-word">Trail</span>
+          <span class="brand-word">by Istanoz</span>
         </span>
       </header>
       @if (state() === 'loading') {

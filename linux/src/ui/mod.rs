@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 const HOLD_DURATION_MS: u64 = 900;
 const MONITOR_EDGE_MARGIN: i32 = 32;
 const MIN_CLAMPED_WIDTH: i32 = 320;
-const APP_MARK_ICON: &str = "app.yank.Yank-symbolic";
+const APP_MARK: &[u8] = include_bytes!("../../data/mark-reverse.png");
 pub const SETTINGS_ACTION_GROUP: &str = "settings";
 pub const SETTINGS_PAGE_ACTION: &str = "page";
 
@@ -86,20 +86,18 @@ pub fn format_grouped_code(code: &str, groups_per_line: usize) -> String {
         .join("\n")
 }
 
-pub fn app_tile() -> gtk4::Box {
-    let tile = gtk4::Box::builder()
-        .accessible_role(gtk4::AccessibleRole::Presentation)
-        .valign(gtk4::Align::Center)
-        .halign(gtk4::Align::Center)
-        .build();
-    tile.add_css_class("yank-tile");
-    let mark = gtk4::Image::from_icon_name(APP_MARK_ICON);
-    mark.set_pixel_size(metrics::TILE_MARK_SIZE);
-    mark.set_hexpand(true);
-    mark.set_halign(gtk4::Align::Center);
+pub fn app_tile() -> gtk4::Image {
+    let mark = match gdk::Texture::from_bytes(&glib::Bytes::from_static(APP_MARK)) {
+        Ok(texture) => gtk4::Image::from_paintable(Some(&texture)),
+        Err(err) => {
+            eprintln!("yank: could not load the header mark: {err}");
+            gtk4::Image::from_icon_name("app.yank.Yank-symbolic")
+        }
+    };
+    mark.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    mark.set_pixel_size(metrics::TILE_SIZE);
     mark.set_valign(gtk4::Align::Center);
-    tile.append(&mark);
-    tile
+    mark
 }
 
 pub fn key_cap_group(keys: &[&str]) -> gtk4::Box {

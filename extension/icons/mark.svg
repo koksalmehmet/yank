@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048" viewBox="12 9 78 78" role="img" aria-label="Yank by Istanoz">
+
+<path d="M14 83Q40 75 64 52.6L75 66Q53 80 14 83Z" fill="#34356B"/>
+<circle cx="70" cy="59" r="8.8" fill="#F0602F"/>
+<g transform="translate(57 35) rotate(-24) scale(.9)">
+<path fill="#373778" d="M8-10C0-32-27-31-29-18Q-30-10-15-10Z"/>
+<path fill="#151447" d="M-27 1Q-24-5-17-6V12Q-24 10-27 4L-31 2Z M-13-6H-5V13H-13Z M-1-6Q11-6 11 3Q10 13-1 13Z"/>
+<circle cx="22.8" cy="1" r="8.2" fill="#F0602F"/>
+</g>
+</svg>

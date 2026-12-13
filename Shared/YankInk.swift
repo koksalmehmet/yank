@@ -10,8 +10,8 @@ enum YankInk {
 
     static let ink = 0x14110F
     static let sand = 0xF2EEE6
-    static let midnight = 0x040444
-    static let tangerine = 0xFF9B42
+    static let midnight = 0x10104A
+    static let tangerine = 0xFFAC5D
     static let sandDark = 0xE7E1D5
     static let surface = (light: sand, dark: 0x1B1815)
     static let raised = (light: 0xFFFFFF, dark: 0x26221E)

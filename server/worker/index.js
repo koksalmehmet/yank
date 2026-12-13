@@ -6,7 +6,11 @@ import { memfs } from "memfs";
 import "./wasm_exec.js";
 import module from "./yank.wasm";
 import { invitation } from "./invitation.js";
-import welcome from "./welcome.html?raw";
+import template from "./welcome.html?raw";
+import bodyFont from "./fonts/dm-sans-latin-400-normal.woff2?inline";
+import displayFont from "./fonts/bricolage-grotesque-latin-800-normal.woff2?inline";
+
+const welcome = template.replace("BODY_FONT", bodyFont).replace("DISPLAY_FONT", displayFont);
 
 const MiB = 1024 * 1024;
 const maxInput = 3 * MiB;
@@ -159,7 +163,7 @@ export class Yank extends DurableObject {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src data:; frame-ancestors 'none'",
       }});
     }
     const bytes = await request.bytes();

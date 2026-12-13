@@ -19,7 +19,6 @@ pub mod radius {
     pub const IDENTITY: i32 = 22;
     pub const CARD: i32 = 18;
     pub const INSET: i32 = 12;
-    pub const TILE: i32 = 14;
     pub const KEY: i32 = 8;
     pub const SWATCH: i32 = 6;
     pub const PILL: i32 = 22;
@@ -31,7 +30,6 @@ pub mod metrics {
     pub const SETTINGS_ROW_HEIGHT: i32 = 56;
     pub const BUTTON_HEIGHT: i32 = 44;
     pub const TILE_SIZE: i32 = 44;
-    pub const TILE_MARK_SIZE: i32 = 28;
     pub const TOGGLE_WIDTH: i32 = 44;
     pub const TOGGLE_HEIGHT: i32 = 26;
     pub const TOGGLE_KNOB: i32 = 20;
@@ -55,8 +53,8 @@ mod font {
     pub const DISPLAY: &str = "\"Bricolage Grotesque\", \"DM Sans\", sans-serif";
 }
 
-const GROUND: &str = "#040444";
-const HIGHLIGHT: &str = "#FF9B42";
+const GROUND: &str = "#10104A";
+const HIGHLIGHT: &str = "#FFAC5D";
 const ON_HIGHLIGHT: &str = "#14110F";
 const ON_GROUND: &str = "#F2EEE6";
 const ON_GROUND_MUTED: &str = "rgba(242, 238, 230, 0.62)";
@@ -250,7 +248,6 @@ fn install_css(is_dark: bool, animated: bool) {
     let r_identity = radius::IDENTITY;
     let r_card = radius::CARD;
     let r_inset = radius::INSET;
-    let r_tile = radius::TILE;
     let r_key = radius::KEY;
     let r_swatch = radius::SWATCH;
     let r_pill = radius::PILL;
@@ -349,14 +346,6 @@ entry.yank-search-entry {{
 entry.yank-search-entry > text > placeholder {{
   color: {ON_GROUND_MUTED};
   opacity: 1;
-}}
-
-.yank-tile {{
-  background-color: {HIGHLIGHT};
-  color: {GROUND};
-  border-radius: {r_tile}px;
-  min-width: {m_tile}px;
-  min-height: {m_tile}px;
 }}
 
 entry.yank-filter-entry {{
@@ -493,6 +482,11 @@ entry.yank-detail-title {{
   min-height: {m_tile}px;
 }}
 
+entry.yank-detail-title:focus-within {{
+  outline: 2px solid {HIGHLIGHT};
+  outline-offset: 2px;
+}}
+
 .yank-note-text,
 .yank-note-text text {{
   background: transparent;
@@ -581,13 +575,9 @@ button.yank-menu-row:checked {{
   font-weight: 700;
 }}
 
-.yank-sidebar-footer {{
-  color: rgba(242, 238, 230, 0.55);
+.heading, .title-2 {{
   font-family: {f_display};
-  font-size: {t_body};
   font-weight: 800;
-  letter-spacing: -0.02em;
-  padding: 0 14px 6px 14px;
 }}
 
 .yank-page-title {{
