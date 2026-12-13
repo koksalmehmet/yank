@@ -1,10 +1,13 @@
-<h1 align="center">Yank</h1>
+<h1 align="center">Yank by Istanoz</h1>
+
+<p align="center">Find copied text, links and screenshots, pin favourites and paste them again.</p>
 
 <p align="center">
-  <strong>Clipboard history for Mac, iPhone, and iPad, with a keyboard launcher on the Mac.</strong>
+  <a href="https://istanoz.com/open-source/yank/">Website</a> ·
+  <a href="https://github.com/koksalmehmet/yank/releases/latest">Download for Mac</a> ·
+  <a href="https://apps.apple.com/app/id6791990020">App Store</a> ·
+  <a href="SUPPORT.md">Get help</a>
 </p>
-
-<p align="center"><a href="https://koksalmehmet.github.io/yank/">koksalmehmet.github.io/yank</a></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14.0+-black?style=for-the-badge&logo=apple" alt="macOS 14+">
@@ -13,11 +16,14 @@
   <a href="https://scorecard.dev/viewer/?uri=github.com/koksalmehmet/yank"><img src="https://img.shields.io/ossf-scorecard/github.com/koksalmehmet/yank?style=for-the-badge&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard"></a>
 </p>
 
-> **Status: Yank is publicly available for macOS, iPhone, and iPad.** Yank started as a
-> clean-slate evolution of [Buffer](https://github.com/samirpatil2000/Buffer) (MIT, by
-> Samir Patil). The Mac ships as a signed, notarised app. The iOS app and its read-only
-> keyboard and Share extensions ship through the App Store. The launcher and server sync
-> are unreleased. The Windows app is unreleased. See the [Windows build guide](docs/WINDOWS-BUILD.md).
+The Mac app is signed and notarised. The iPhone and iPad app includes a keyboard
+and a Share extension.
+
+**This branch documents the preview.** Its new settings, Mac launcher and server sync
+may differ from the [current release](https://github.com/koksalmehmet/yank/blob/main/README.md).
+For other platforms, see the preview guides for [Windows](docs/WINDOWS-BUILD.md),
+[Android](android/README.md), [Linux](linux/README.md), the [web client](web/README.md)
+and the [browser extension](extension/README.md).
 
 <p align="center"><strong>Host your own Yank sync server</strong></p>
 
@@ -43,27 +49,29 @@
 - **Pins, bookmarks, and tags.** Use `#` to filter by tag.
 - **Multi-paste.** Select several items and paste them together.
 - **Large text clips.** Yank stores large clips in files and loads previews in chunks.
-- **Menu bar.** Click Yank for the launcher, clipboard history, and capture controls. **⇧⌘V** opens the clipboard picker.
+- **One Mac shortcut.** Press **⌥Space** to find a clip, open an app or run a command.
 
 Read the [Privacy Policy](PRIVACY.md) for details about what Yank stores and shares.
 For help or to report a problem, see [Yank Support](SUPPORT.md).
 
-## Yank home on Mac
+## Mac settings
 
-Choose **Settings** from the Yank menu or the gear in clipboard history. You can also
-reopen Yank from Finder, press **⌘,** in clipboard history, or run **Settings** in the
-launcher. The Dock icon is visible while the home window is open.
+Open **Settings** from the Yank menu or reopen Yank from Finder. Press **⌘F** to
+find a setting, even inside a collapsed group.
 
-**General** holds app-wide preferences and shortcuts. **Clipboard** holds capture, history and paste controls.
-Use **Pause capture** to stop recording new clips while keeping saved clips and sync available.
-**Launcher** holds commands, AI and permissions. Use **Sync** to manage your account and devices,
-**Tools** to make or manage tools, and **About** for the version and updates. Use **⌘F** to search settings.
+| Page | What you can do |
+| --- | --- |
+| General | Change the Yank key, start at login, manage dictation and check Mac permissions. |
+| History | Set how long clips stay, pause recording, exclude apps or clear history. |
+| Devices | Choose how to sync and add or remove a device. |
+| Commands | Choose search sources, manage built-in and custom commands, or connect an AI provider. |
+
+With Settings open, choose **Yank → About Yank** for the version or **Yank → Check for Updates…**.
 
 ## Mac launcher
 
-Choose **Open Yank** from the Yank menu bar menu. To open it with a key combination, go
-to **Settings → General → Open launcher** and choose **Record**. The launcher
-starts without a shortcut. The clipboard shortcut still defaults to **⇧⌘V**.
+Press **⌥Space** (Option and Space) or choose **Open Yank** from the menu bar.
+To use different keys, open **Settings → General → Yank key**.
 
 - Find and open apps and Spotlight-indexed files. Search clipboard history, paste reusable
   snippets, and open saved links with or without a search term.
@@ -77,18 +85,18 @@ starts without a shortcut. The clipboard shortcut still defaults to **⇧⌘V**.
   model you configure.
 
 See the [launcher reference](docs/LAUNCHER.md) for commands, keys, layouts, and permissions.
-Yank offers to turn on **Open snippets with ;** when you save a snippet. You can also turn it on under **Settings → Clipboard → Paste**.
+When you save a text snippet, choose **Turn on** or **Allow** in the prompt to use it while typing.
 In a supported text field, type `;` at the start of a word to find a snippet, text clip, date,
 time, or calculation without opening the launcher window.
 
 In the launcher or clipboard history, choose **Open Source** to reopen a clip’s saved page
 or document or reveal an executable file in Finder. Yank can save a source only when it
-already has Accessibility access and the app supplies the location. Turn off **Remember where
-clips come from** in **Settings → Clipboard → History** to clear saved locations on this Mac.
+already has Accessibility access and the app supplies the location. See the [privacy policy](PRIVACY.md) for how Yank stores source locations.
 
 ## Sync
 
-Sync is off by default. Choose a route under **Settings → Sync** on Mac, iPhone and iPad. **iCloud** syncs history between Apple
+Sync is off by default. On Mac, open **Settings → Devices**. On iPhone or iPad,
+open **Settings → Devices → Your devices**. **iCloud** syncs history between Apple
 devices on the same Apple Account. **Your server** encrypts content on the device before it is
 stored. Server sync is unreleased. The table lists server sync features by app.
 See the [self-hosting guide](server/README.md) to set up a server, and the [Privacy Policy](PRIVACY.md)
@@ -117,7 +125,7 @@ signing capabilities without a separate prompt for each one.
 
 | macOS access or capability | What uses it |
 | --- | --- |
-| Accessibility | Automatic paste, Paste Sequence, placement near a focused field, the caret list, clip sources, window commands, other apps' menus and selected text, and Firefox and Zen tabs. Grant it from **Settings → Clipboard → Paste**. |
+| Accessibility | Automatic paste, placement near a focused field, the caret list, clip sources, window commands, other apps' menus and selected text, and Firefox and Zen tabs. Grant it from **Settings → Clipboard → Paste**. |
 | Automation (Apple Events) | Apple Shortcuts, Safari and supported Chromium-based browser tabs, and system commands that use Finder or System Events. Yank declares the Apple Events entitlement, and macOS asks once for each app it controls. |
 | Full Disk Access | Safari bookmarks. Yank opens the Full Disk Access page in System Settings when you choose the access result. |
 | Browser bookmark files | For **Browser bookmarks**, Yank opens the bookmark files of supported Chromium-based browsers and Safari, and the bookmark database in Firefox and Zen profile folders. The Mac app is not sandboxed, so this limit is kept by Yank's code, not enforced by macOS. |
@@ -134,67 +142,21 @@ remote notifications for sync. The app, keyboard, and share extension share an A
 notification extension share a Keychain group for decrypting phone clip alerts. The keyboard
 does not request Full Access.
 
-## Keyboard Shortcuts
+## Mac keyboard shortcuts
 
 | Shortcut | Action |
-|----------|--------|
-| `⇧⌘V` | Open the Quick Picker. To change the shortcut, use **Open clipboard history** in **Settings → General**. To expand the picker, choose **Show all** when available or press `⌘O`. |
-| `↑` / `↓` | Navigate items |
-| `⇧↑` / `⇧↓` | Expand selection (multi‑select) |
-| `↵` Enter | Paste selected item |
-| `⌘C` | Copy selected item to clipboard |
-| `⌘P` | Pin / unpin selected item |
-| `⌘B` | Bookmark / unbookmark selected item |
-| `⌘T` | Add tag to selected item |
-| `⌘S` | Save image to disk (image items) |
-| `⌘⌫` | Delete selected item |
-| `⌘,` | Open the Yank home from any Yank window |
-| `⌘O` | Expand the Mac clipboard history window |
-| `⌥⌘1` / `⌥⌘2` | Switch the Mac clipboard history layout to List or Images |
-| `⎋` Esc | Clear the search text; press again to close the history window |
-| `⌘Z` | Undo a delete within 10 seconds (otherwise undoes typing in the search field) |
-| `⌘F` | Focus the search field |
-| `⌘1`–`⌘9` | Paste the first nine clips directly |
-| `⌥↵` | Paste as text |
-| `⇧↵` | Paste the other text version: cleaned when cleaning is off for the clip, original when it is on |
-| `Space` | Peek at the selected clip (when the search field is empty) |
-| `Tab` | Complete a tag (in the tag field or a `#tag` search) |
-| `←` / `→` | Move between tiles in Images |
-| `⌫` | In an empty search field, remove the active tag filter |
+| --- | --- |
+| **⌥Space** | Open the panel with the default Yank key. |
+| **↑** or **↓** | Move between results. |
+| **Return** | Paste a selected clip or run the selected command. |
+| **⌘K** | Show actions for the selected result. |
+| **⌘Y** | Preview a supported clip or snippet. |
+| **Escape** | Close the current action or return to the previous view. |
 
-These keys work in the expanded Mac clipboard history window. The Quick Picker shows the most common shortcuts in its footer.
+See [all launcher shortcuts](docs/LAUNCHER.md#keys-and-layouts) for editing,
+numbered results and quicklinks.
 
-### Quick Picker
-
-The Quick Picker is the compact chooser the shortcut opens. Its footer lists the main keys.
-
-| Key | Action |
-|-----|--------|
-| `↑` / `↓` | Move the selection |
-| `↵` Enter | Paste the selected clip |
-| `⌥↵` | Paste the selected clip as text (the text of a text clip, or the text recognized in an image) |
-| `⇧↵` | Paste the other text version: cleaned when cleaning is off for the clip, original when it is on |
-| `⌘↵` | Copy the selected clip without pasting; a "Copied." note confirms it |
-| `⌘1`–`⌘9` | Paste the first nine clips directly |
-| `⌘F` | Focus the search field |
-| `⌘O` | Expand the clipboard history window |
-| `⎋` Esc | Close the preview or clear the filter first, then close the picker |
-
-Right-click a clip for Paste, Copy, Pin to top (or Unpin) and, where available, Smart Paste.
-
-The iPhone layout picker offers **List**, **Grid**, **Masonry** and **Gallery**. **Split** is unavailable on iPhone.
-
-### Paste Sequence
-
-A Paste Sequence collects text as you copy it and pastes it back one item at a time. Start one with
-**Start Paste Sequence** in the clipboard picker’s Actions or in the Yank menu bar menu.
-While it runs, the shortcut (`⇧⌘V` by default) pastes the next item instead of opening the picker,
-and a small panel at the top of the screen shows the status. To cancel, click "Cancel" on that
-panel, choose "Cancel paste sequence" in the Yank menu bar menu,
-or let it expire after 10 minutes without activity. Cancelling leaves your clipboard and history as
-they are. Paste Sequence needs Accessibility access to send the paste.
-
-## Install
+## Install the stable release
 
 Grab the notarized DMG from
 [Releases](https://github.com/koksalmehmet/yank/releases/latest), or use Homebrew:
@@ -216,7 +178,7 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release history.
 ## Building from Source
 
 ```bash
-git clone https://github.com/koksalmehmet/yank.git
+git clone --branch preview https://github.com/koksalmehmet/yank.git
 cd yank
 XCODEGEN_BIN="$(scripts/install_xcodegen.sh)"
 "$XCODEGEN_BIN" generate   # project.yml is the source of truth
@@ -224,8 +186,7 @@ open Yank.xcodeproj
 # Build & run: ⌘R   (set your own Development Team in Signing & Capabilities)
 ```
 
-**Requirements:** macOS 14+ to run, Xcode 26+ to build (the UI adopts Liquid Glass with
-runtime fallbacks below macOS 26), and Swift 6. The repository installer builds and
+**Requirements:** macOS 14+ to run, Xcode 26+ and Swift 6 to build. The repository installer builds and
 checksum-verifies the pinned [XcodeGen](https://github.com/yonaskolb/XcodeGen) release; the iOS app
 targets iOS 17+. Use the `Yank` scheme for macOS and `YankiOS` for iPhone and iPad.
 CloudKit sync requires signing with access to the configured iCloud container. iOS features

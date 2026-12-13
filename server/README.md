@@ -1,5 +1,9 @@
 # Yank sync server and push relay
 
+[Yank by Istanoz](https://istanoz.com/open-source/yank/) can sync through a server you run.
+Use the address of your own deployment when connecting devices. The product website
+lists downloads and does not host your library.
+
 Three programs share a Go 1.27 module. `cmd/yank-sync` uses `github.com/go-webauthn/webauthn` for
 passkeys and `github.com/coreos/go-oidc/v3` for the optional OIDC gate.
 `cmd/yank-send` seals inbox items with that same server package.
@@ -51,15 +55,15 @@ authorization headers, enrolment tokens, and request bodies out of proxy logs.
 
 ## Connect your devices
 
-In Yank's Sync settings, choose **Your server**. On your first device, choose **New account**,
-enter the server address and enrolment token, and choose **Create Account**. Save the recovery
-key before continuing. The enrolment token creates an account on the server. The recovery key
-lets you recover an existing account and decrypt its contents.
+Open **Devices → Add device** and choose **Your server**. For the first device, use
+the invitation from your server. If you deployed a Worker, follow the
+[Cloudflare sign-in steps](worker/README.md#deploy-and-connect). On clients that
+ask for an address and enrolment token, use the values from your deployment.
 
-To pair another device, choose **Add a Device** on a connected device and **Join with a code**
-on the new one. Type the pairing code or scan it on iPhone or iPad. Confirm the code shown on
-the new device from the connected device. If you have no connected device, choose
-**Use recovery key** and enter the saved key.
+Save your recovery key. To pair another device, start in **Devices** on a connected
+device. Open the pairing link on the new device or scan the code on iPhone or iPad.
+Check that the numbers match before approving. If you have no connected device,
+use the saved recovery key.
 
 The server can sync without a relay. For Apple push, the iOS build needs a relay address in
 `YANK_PUSH_RELAY_URL` and the sync server must forward to that relay through
@@ -98,7 +102,7 @@ a file you mount.
 
 ## Email into the inbox
 
-Create an inbox token of kind **Email** in Yank Settings › Sync (or on the web under Devices).
+Create an inbox token of kind **Email** under **Devices** in Yank or the web client.
 Forward incoming mail to `POST /v1/inbox/email` with `Authorization: Bearer <token>` and
 `Content-Type: message/rfc822` carrying the raw RFC 822 message. The server extracts the subject,
 sender, plain-text body (converting HTML to plain text when needed) and attachments within

@@ -6,6 +6,9 @@
 
 Cloudflare builds Yank and creates its storage in your account. You don’t need a separate server, domain or tunnel. This option is experimental and intended for one small personal library.
 
+For [Yank by Istanoz](https://istanoz.com/open-source/yank/), use a [preview client](../../README.md) with server sync. The Worker address
+belongs to your Cloudflare account.
+
 ## Deploy and connect
 
 1. Click **Deploy to Cloudflare** and sign in. Connect GitHub or GitLab so Cloudflare can save a copy of the server code.

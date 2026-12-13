@@ -21,15 +21,15 @@ Yank stores clipboard history on the device by default:
 - Launcher aliases and usage data used to rank results stay on the Mac. Snippets and
   quicklinks are stored locally and sync through iCloud or your own server when you choose that route.
 
-On macOS, **Remember where clips come from** is on by default. When Yank already has
+On macOS, Yank remembers where clips come from by default. When Yank already has
 Accessibility access and the source app supplies a location, Yank saves the full HTTP or
 HTTPS page address (including query and fragment) or the local file path, associated with
 the clip's identifier. Values over 2,048 characters are skipped. Sources are kept in a
 private file at `~/Library/Application Support/Yank/ClipSources/sources.json` on the
 Mac. On iPhone and iPad, synced sources are stored in the private App Group container.
 Yank asks the system to exclude source files from device backups. Either sync route
-encrypts these locations when syncing the clip. Turn the setting off under **Tools → Clipboard history** in the Yank home to stop recording and remove saved locations from this Mac. This does not erase
-locations already synced to iCloud, your server or another device.
+encrypts these locations when syncing the clip. Removing saved locations from this Mac does
+not erase locations already synced to iCloud, your server or another device.
 
 On iPhone and iPad, you choose between automatic foreground capture and explicit-only
 capture. Automatic mode checks the latest eligible clipboard generation (plain text, or an image
@@ -39,7 +39,7 @@ continuously read the clipboard while suspended. The share extension and Save Cl
 action capture only the item you explicitly provide. The keyboard does not capture clipboard
 content.
 
-On Mac, set retention limits and automatic deletion under **Tools → Clipboard history**.
+On Mac, set retention limits and automatic deletion under **Settings → History**.
 On iPhone and iPad, use **Settings**. Pinned, bookmarked, or
 tagged clips are retained until you remove their protection or delete them.
 
@@ -72,7 +72,7 @@ that reads that field:
   iCloud, so older versions of Yank keep working. Apple can read those copies.
 - Yank stops writing readable copies, and then erases the ones already in iCloud, after at
   least 14 days since your first updated device reported in and when it has seen no activity
-  from an older version of Yank in the last 60 days. The Mac home’s **Devices** page and iOS **Settings → Sync** show the progress.
+  from an older version of Yank in the last 60 days. The Mac home’s **Devices** page and iOS **Settings → Devices → Your devices** show the progress.
   Yank cannot see an older device that only reads your clips, so it cannot be certain that
   every device is updated.
 - A device that still runs an older version of Yank and stays signed in cannot read the
@@ -237,13 +237,13 @@ under its own privacy terms. Yank does not attach clipboard content to update re
 
 Yank does not operate a service that receives your launcher AI requests.
 
-On macOS, the optional local MCP server under **Settings › Launcher › Agents** is off by default and listens only on `127.0.0.1`. It rejects requests with non-loopback `Host` or `Origin` headers and requires a per-agent bearer token whose SHA-256 hash is stored in the Mac Keychain. Connected agents never receive concealed, expiring, excluded-app, or local-only clips, and actions other than on-device translation require your approval in the launcher before running.
+On macOS, the optional local MCP server under **Settings → Commands → Connected agents** is off by default and listens only on `127.0.0.1`. It rejects requests with non-loopback `Host` or `Origin` headers and requires a per-agent bearer token whose SHA-256 hash is stored in the Mac Keychain. Connected agents never receive concealed, expiring, excluded-app, or local-only clips, and actions other than on-device translation require your approval in the launcher before running.
 
 ## Your controls
 
 You can:
 
-- pause clipboard capture or exclude selected Mac apps under **Tools → Clipboard history**;
+- pause clipboard capture or exclude selected Mac apps under **Settings → History**;
 - choose automatic foreground capture or explicit-only capture on iPhone and iPad;
 - keep sync, Spotlight indexing, and background tag suggestions off;
 - delete clips in the history window on Mac, or clear history in iOS Settings;

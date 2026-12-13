@@ -1,5 +1,9 @@
 # Yank for iOS
 
+[Yank by Istanoz](https://istanoz.com/open-source/yank/) · [Design system](../docs/DESIGN-SYSTEM.md)
+
+The [App Store](https://apps.apple.com/app/id6791990020) carries the stable iPhone and iPad app. These build steps cover the preview.
+
 The iOS app is built on shared `YankCore` logic for the clipboard model, retention policy, capture
 rules, and CloudKit mapping. The Mac captures continuously. On iOS, the user chooses automatic
 foreground capture or explicit-only capture. Automatic mode checks the latest eligible clipboard

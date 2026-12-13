@@ -1,6 +1,10 @@
 # Yank Support
 
-Yank support is provided through this public GitHub repository.
+[Yank by Istanoz](https://istanoz.com/open-source/yank/) is available for
+[Mac](https://github.com/koksalmehmet/yank/releases/latest) and
+[iPhone and iPad](https://apps.apple.com/app/id6791990020).
+The steps below describe the preview. For the released apps, see
+[stable support](https://github.com/koksalmehmet/yank/blob/main/SUPPORT.md).
 
 ## Get help
 
@@ -23,12 +27,11 @@ details, pairing codes, recovery keys, enrolment tokens, or other sensitive data
 
 ## Mac help
 
-- **Open settings:** Choose **Settings** in the Yank menu bar menu, use the gear in
-  Clipboard History, or reopen Yank from Finder when the menu bar icon is hidden.
-- **Find a setting:** Press **⌘F** in the Yank home. **Tools** includes shortcuts and
-  capture settings. **Assistant** holds the AI provider and **Access** shows permissions.
-- **Manage sync:** Open **Devices** to choose a route, add a device, or see clips waiting to sync.
-- **Find the version or check for updates:** Open **Yank** in the home.
+- Choose **Settings** from Yank’s menu or reopen Yank from Finder.
+- Press **⌘F** to find a setting. Look in **General** for the Yank key and Mac permissions,
+  **History** for capture and retention, and **Commands** for search sources and AI.
+- Open **Devices** to choose a sync route or add a device.
+- With Settings open, use the **Yank** menu for **About Yank** and **Check for Updates…**.
 
 ## iPhone and iPad help
 
@@ -42,7 +45,7 @@ details, pairing codes, recovery keys, enrolment tokens, or other sensitive data
   item into history.
 - **Use iCloud sync:** Enable iCloud Sync in Yank on devices signed in to the same Apple
   Account. Sync is optional and off by default.
-- **Use your own server:** Choose **Your server** in Sync settings. See the
+- **Use your own server:** Open **Settings → Devices → Add device** and choose **Your server**. See the
   [server guide](server/README.md) for setup and pairing.
 
 ## Web client help

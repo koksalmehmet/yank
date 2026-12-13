@@ -1,6 +1,12 @@
 # Contributing to Yank
 
-Thanks for helping improve Yank. You can build both Apple apps from a clean checkout.
+[Yank by Istanoz](https://istanoz.com/open-source/yank/) is developed on `preview`. See the
+[design system](docs/DESIGN-SYSTEM.md) for type, colour and controls, and
+[trademark guidelines](TRADEMARK.md) for names and artwork.
+
+You can build both Apple apps from a clean checkout. Other guides cover
+[Windows](docs/WINDOWS-BUILD.md), [Linux](linux/README.md), [Android](android/README.md),
+[web](web/README.md), the [browser extension](extension/README.md) and [sync](server/README.md).
 
 Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 

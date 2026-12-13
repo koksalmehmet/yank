@@ -5,6 +5,7 @@ description: Walk through Yank settings and device pairing by hand.
 
 Use a separate app profile and a fresh server. Keep real clipboard history and sign-in links out of captures.
 
+- Compare the app icon, header and menu bar mark with the [design system](../../../docs/DESIGN-SYSTEM.md). Check both appearances and move through the controls with the keyboard.
 - In General and History, check shortcut recording, history retention and the privacy controls. Search for an option in a collapsed group. Open it and return to the unfiltered page.
 - In Devices, go back from the connection sheet, return and switch networks. Check keyboard focus, disabled buttons and long server names in light and dark appearance.
 - Start a private server, approve it in the provider's browser, then use its invitation on a new device. Cancel sign-in once and retry. A different account should not find the server.

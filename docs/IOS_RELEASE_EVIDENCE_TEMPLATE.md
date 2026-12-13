@@ -10,6 +10,7 @@
 | Archive path or organizer identifier | |
 | Archive created | |
 | TestFlight build | |
+| App icon, in-app header, keyboard and Share extension checks | |
 | Tester | |
 | Evidence date | |
 | Overall result | Pending / Pass / Fail |

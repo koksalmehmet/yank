@@ -38,7 +38,7 @@ The native apps carry the network code. A web browser requires an already reacha
 
 ## Cloudflare sign-in
 
-**Use Yank’s registration.** Sign in with the Cloudflare account that owns your server. Yank uses two public apps published by Istanoz. **Yank Devices** looks for your server. **Yank Sync Server** sets up the tunnel only when you run your own connector. Your server keeps its own domain. A [Worker](../worker/README.md) only needs the device app.
+**Use Yank’s registration.** Sign in with the Cloudflare account that owns your server. [Yank by Istanoz](https://istanoz.com/open-source/yank/) uses two public Cloudflare apps. The publisher name identifies Yank on the sign-in screen. Your deployment stays in your account. **Yank Devices** looks for your server. **Yank Sync Server** sets up the tunnel only when you run your own connector. Your server keeps its own domain. A [Worker](../worker/README.md) only needs the device app.
 
 **Use an invitation.** For a public HTTPS server, paste the invitation or pairing link and choose **Direct**. Yank skips Cloudflare sign-in. This works only when your server accepts direct connections.
 

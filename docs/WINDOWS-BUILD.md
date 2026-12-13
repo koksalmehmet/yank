@@ -1,5 +1,9 @@
 # Building Yank on Windows
 
+[Yank by Istanoz](https://istanoz.com/open-source/yank/) · [Design system](../docs/DESIGN-SYSTEM.md)
+
+Build the Windows preview from source.
+
 Yank for Windows is a WinUI 3 app in `windows/Yank.Windows`. The sync protocol, records, and search live in `windows/Yank.Core`, a plain .NET library with no Windows dependency. The app is unpackaged (`WindowsPackageType` is `None`) and the window layout is built in C#.
 
 ## Requirements
@@ -55,6 +59,7 @@ Dictation and meetings use transcribe.cpp, pinned at the commit in `docs/transcr
 
 ## First checks on Windows
 
+- Check the packaged navy icon in Explorer, the tray icon on light and dark taskbars and the Yank header in Settings.
 - Open the launcher with Alt+Space. It starts as one line, unfolds when you type or press Down, and Escape selects the query, then clears it, then folds, then closes.
 - Confirm the groups, the `;` `:` `=` `>` prefixes, Shell icons, and Ctrl+K on a row.
 - Copy text, a link, an image, and a file. Open the clipboard panel near the caret, paste with Enter, and paste plain text with Shift+Enter. A password-manager copy that sets an exclusion format must not appear.
