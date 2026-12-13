@@ -10,8 +10,9 @@ and passes that section to `gh release create --notes-file`.
 
 ### Redesign
 
-- Yank looks and reads the same on the Mac, iPhone, Windows, Linux, Android and the web: one panel, Recent and Saved lists, four pages of settings and a first-run screen drawn from the same boards. The website follows it.
-- The Mac launcher and clipboard panel are one panel on one key. The clip actions menu is amber, and the first Ask AI action offers a choice of model.
+- [Yank by Istanoz](https://istanoz.com/open-source/yank/) uses the flying bee, navy and amber across the apps and website.
+- On Mac, use one key for the launcher and clipboard history. The default is Option and Space. Find settings under General, History, Devices and Commands.
+- The first Ask AI action offers a choice of model.
 - Delete a clip from the panel with an Undo notice that names it. Keep clips for is one setting on every platform, and the history holds up to 10,000 clips.
 - Preview shows the clip name and a Paste button. Clip rows show the device a clip came from and how old it is.
 

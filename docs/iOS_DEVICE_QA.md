@@ -12,6 +12,8 @@ Record results in a copy of [`IOS_RELEASE_EVIDENCE_TEMPLATE.md`](IOS_RELEASE_EVI
 - [ ] Commit SHA and archive creation date are recorded.
 - [ ] Bundle identifiers for the host app and all four extensions match their distribution profiles.
 - [ ] The tested build was installed from the release archive or TestFlight.
+- [ ] Check the navy app icon on the Home Screen and the standalone bee in the app against the [design system](DESIGN-SYSTEM.md).
+- [ ] Check the Share extension, keyboard and device pairing sheet in light and dark mode. Verify the primary and secondary actions remain distinct with larger text.
 
 ## Device coverage
 

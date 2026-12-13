@@ -1,6 +1,9 @@
-# Yank Web Client
+# Yank web client
 
-Standalone static web client for Yank. It holds no server-specific settings: enter your sync server
+[Yank by Istanoz](https://istanoz.com/open-source/yank/) · [Design system](../docs/DESIGN-SYSTEM.md)
+
+Host this static web client on your own domain. The product website is for downloads.
+Enter your sync server
 address on first use (stored in browser `localStorage`) or open a link that suggests it. A link
 never silently replaces a saved sync server—the client shows both addresses and asks first. Your
 account seed lives only in tab memory and is never persisted by the browser; reloading the page asks

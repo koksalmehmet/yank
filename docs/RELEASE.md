@@ -26,6 +26,17 @@ with it. To recover a failed run for an existing tag, use Actions â†’ Release â†
 workflow with the branch set to `main` (or `preview` for a preview tag) and the tag name;
 a dispatch from any other branch is rejected.
 
+## Website and downloads
+
+Use [Yank by Istanoz](https://istanoz.com/open-source/yank/) as the homepage in release materials
+and the [Homebrew cask](../scripts/update_homebrew_cask.sh). Check both download destinations
+before announcing a release. [Download for Mac](https://github.com/koksalmehmet/yank/releases/latest)
+opens the latest stable release. [App Store](https://apps.apple.com/app/id6791990020) opens
+the iPhone and iPad listing. Keep preview build instructions separate from these downloads.
+
+Check the packaged icon, menu bar mark and in-app header against the
+[design system](DESIGN-SYSTEM.md). Keep existing identifiers and signing settings.
+
 ## Previews
 
 Preview versions are built from the protected `preview` branch, which merges into `main`
