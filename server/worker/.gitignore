@@ -1,0 +1,9 @@
+node_modules/
+.cf/
+.cloudflare/
+dist/
+Yank*.txt
+.wrangler/
+wasm_exec.js
+yank.wasm
+.dev.vars*
