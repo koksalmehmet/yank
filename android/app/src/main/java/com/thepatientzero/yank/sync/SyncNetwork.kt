@@ -50,10 +50,30 @@ internal class SyncNetwork(context: Context) {
     private val lock = Mutex()
     private var active: Bridge? = null
 
-    fun providerFor(address: String): SyncNetworkProvider {
+    fun providerFor(address: String, hint: String? = null): SyncNetworkProvider {
         val host = privateNetworkHost(URI(address)) ?: return SyncNetworkProvider.Direct
-        return SyncNetworkProvider.entries.firstOrNull { it.id == preferences.getString(host, null) }
+        val stored = SyncNetworkProvider.available.firstOrNull { it.id == preferences.getString(host, null) }
+        return stored?.takeUnless { it == SyncNetworkProvider.Direct && isMeshPeer(host) }
+            ?: SyncNetworkProvider.available.firstOrNull { it.id == hint }
+            ?: inferredProvider(host)
             ?: SyncNetworkProvider.Direct
+    }
+
+    suspend fun discoverCloudflareInvite(openSignIn: (String) -> Unit): SyncInviteLink = withContext(Dispatchers.IO) {
+        val provider = SyncNetworkProvider.Cloudflare
+        require(provider in SyncNetworkProvider.available) { "This connection is unavailable in this app." }
+        lock.withLock {
+            withNativeConnection("", provider, openSignIn) { event, _, _ ->
+                val host = event.opt("host") as? String
+                val rawInvite = event.opt("invite") as? String
+                val invite = rawInvite?.let { SyncLinks.parse(it) as? SyncInviteLink }
+                if (host == null || !isCloudflareHost(host) || invite?.serverAddress != "https://$host:$HTTPS_PORT") {
+                    throw IOException("Cloudflare returned an invalid invite. Paste your invite link to connect.")
+                }
+                saveProvider(host, provider)
+                invite
+            }
+        }
     }
 
     suspend fun connect(
@@ -65,14 +85,17 @@ internal class SyncNetwork(context: Context) {
         val host = privateNetworkHost(origin)
         lock.withLock {
             if (provider == SyncNetworkProvider.Direct) {
-                require(!isMeshPeer(origin)) { "Choose Tailscale or NetBird for this server." }
+                require(!isMeshPeer(origin.host)) { "Choose Tailscale or NetBird for this server." }
                 if (host != null) saveProvider(host, provider)
                 return@withLock
             }
             require(host != null) { "Enter an HTTPS server name on port 443." }
             require(provider in SyncNetworkProvider.available) { "This connection is unavailable in this app." }
-            require(provider != SyncNetworkProvider.Cloudflare || !isMeshPeer(origin)) {
+            require(provider != SyncNetworkProvider.Cloudflare || !isMeshPeer(origin.host)) {
                 "Choose Tailscale or NetBird for this server."
+            }
+            require(provider == SyncNetworkProvider.Cloudflare || meshName.containsMatchIn(host)) {
+                "Enter a private Yank server name."
             }
             connectNative(host, provider, openSignIn)
             saveProvider(host, provider)
@@ -82,10 +105,11 @@ internal class SyncNetwork(context: Context) {
     suspend fun bridgeFor(origin: URI): Bridge? = lock.withLock {
         val provider = providerFor(origin.toString())
         if (provider == SyncNetworkProvider.Direct || provider == SyncNetworkProvider.Cloudflare) {
-            if (isMeshPeer(origin)) throw IOException("Choose Tailscale or NetBird for this server.")
+            if (isMeshPeer(origin.host)) throw IOException("Choose Tailscale or NetBird for this server.")
             return@withLock null
         }
-        val host = privateNetworkHost(origin) ?: throw IOException("Invalid private server address.")
+        val host = privateNetworkHost(origin)?.takeIf(meshName::containsMatchIn)
+            ?: throw IOException("Invalid private server address.")
         connectNative(host, provider, openSignIn = null)
     }
 
@@ -109,6 +133,29 @@ internal class SyncNetwork(context: Context) {
     ): Bridge? {
         active?.takeIf { it.host == host && it.provider == provider && !it.failed.get() }?.let { return it }
         closeActive()
+        return withNativeConnection(host, provider, openSignIn) { event, connection, failed ->
+            if (provider == SyncNetworkProvider.Cloudflare) return@withNativeConnection null
+            val localAddress = event.getString("local")
+            val localPort = localAddress.removePrefix(LOOPBACK_AUTHORITY).toIntOrNull()
+            if (!localAddress.startsWith(LOOPBACK_AUTHORITY) || localPort == null || localPort !in 1..MAX_PORT) {
+                throw IOException("Invalid local server address.")
+            }
+            val local = "https://$LOOPBACK_AUTHORITY$localPort".toHttpUrl()
+            val session = event.getString("session")
+            val pin = Base64.decode(event.getString("leaf"), Base64.NO_WRAP)
+            if (session.isEmpty() || !session.all { it in '!'..'~' } || pin.isEmpty()) {
+                throw IOException("Invalid private server session.")
+            }
+            Bridge(host, provider, local, session, pinnedClient(pin), connection, failed).also { active = it }
+        }
+    }
+
+    private suspend fun <T> withNativeConnection(
+        host: String,
+        provider: SyncNetworkProvider,
+        openSignIn: ((String) -> Unit)?,
+        use: (JSONObject, Connection, AtomicBoolean) -> T,
+    ): T {
         val events = Channel<JSONObject>(Channel.UNLIMITED)
         val failed = AtomicBoolean()
         val state = File(stateRoot, provider.id)
@@ -130,21 +177,7 @@ internal class SyncNetwork(context: Context) {
             val timeout = if (openSignIn == null) RECONNECT_MS else CONNECT_MS
             val event = withTimeoutOrNull(timeout) { awaitReady(events, host, provider, openSignIn) }
                 ?: throw IOException("Connection timed out. Try again.")
-            if (provider == SyncNetworkProvider.Cloudflare) return null
-            val localAddress = event.getString("local")
-            val localPort = localAddress.removePrefix(LOOPBACK_AUTHORITY).toIntOrNull()
-            if (!localAddress.startsWith(LOOPBACK_AUTHORITY) || localPort == null || localPort !in 1..MAX_PORT) {
-                throw IOException("Invalid local server address.")
-            }
-            val local = "https://$LOOPBACK_AUTHORITY$localPort".toHttpUrl()
-            val session = event.getString("session")
-            val pin = Base64.decode(event.getString("leaf"), Base64.NO_WRAP)
-            if (session.isEmpty() || !session.all { it in '!'..'~' } || pin.isEmpty()) {
-                throw IOException("Invalid private server session.")
-            }
-            val bridge = Bridge(host, provider, local, session, pinnedClient(pin), connection, failed)
-            active = bridge
-            return bridge
+            return use(event, connection, failed)
         } finally {
             events.cancel()
             if (active?.connection !== connection) connection.close()
@@ -161,6 +194,10 @@ internal class SyncNetwork(context: Context) {
             val event = events.receive()
             when {
                 event.optString("error") == "notFound" -> throw IOException("Yank server not found on ${provider.label}.")
+                event.optString("error") == "noInvite" ->
+                    throw IOException("No setup invite found. Paste your invite link to connect.")
+                event.optString("error") == "multiple" ->
+                    throw IOException("More than one Yank server found. Paste the invite link for yours.")
                 event.has("error") -> throw IOException("Could not connect through ${provider.label}.")
                 event.has("signIn") -> {
                     if (openSignIn == null) throw IOException("Sign in to ${provider.label} to reconnect.")
@@ -178,6 +215,7 @@ internal class SyncNetwork(context: Context) {
                         throw IOException("Could not open the sign-in page.")
                     }
                 }
+                host.isEmpty() && provider == SyncNetworkProvider.Cloudflare -> return event
                 event.optString("host") == host -> return event
                 else -> throw IOException("Unexpected private server.")
             }
@@ -200,24 +238,56 @@ internal class SyncNetwork(context: Context) {
         }
     }
 
-    private companion object {
-        const val HTTPS_PORT = 443
-        const val LOOPBACK_AUTHORITY = "127.0.0.1:"
-        const val MAX_PORT = 65535
-        const val CONNECT_MS = 180_000L
-        const val RECONNECT_MS = 35_000L
-        val meshName = Regex("^yank-sync-[a-f0-9]{32}\\.")
-        val dnsName = Regex("[a-z0-9-]+(?:\\.[a-z0-9-]+)*")
-        val numericHost = Regex("[0-9.]+")
+    companion object {
+        private const val HTTPS_PORT = 443
+        private const val LOOPBACK_AUTHORITY = "127.0.0.1:"
+        private const val MAX_PORT = 65535
+        private const val CONNECT_MS = 180_000L
+        private const val RECONNECT_MS = 35_000L
+        private val meshName = Regex("^yank-sync-[a-f0-9]{32}\\.")
+        private val dnsName = Regex("[a-z0-9-]+(?:\\.[a-z0-9-]+)*")
+        private val numericHost = Regex("[0-9.]+")
 
-        fun isMeshPeer(uri: URI): Boolean = uri.host?.let(meshName::containsMatchIn) == true
+        private val cloudflareHost = Regex("yank-sync\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.workers\\.dev")
 
-        fun privateNetworkHost(uri: URI): String? {
+        private fun isCloudflareHost(host: String): Boolean = cloudflareHost.matches(host)
+
+        private fun meshProvider(host: String): SyncNetworkProvider? = when {
+            !isMeshPeer(host) -> null
+            host.endsWith(".ts.net") -> SyncNetworkProvider.Tailscale
+            host.endsWith(".netbird.cloud") -> SyncNetworkProvider.NetBird
+            else -> null
+        }
+
+        private fun isMeshPeer(host: String?): Boolean = host?.trimEnd('.')?.let(meshName::containsMatchIn) == true
+
+        private fun inferredProvider(host: String): SyncNetworkProvider? =
+            meshProvider(host) ?: SyncNetworkProvider.Cloudflare.takeIf {
+                it in SyncNetworkProvider.available && isCloudflareHost(host)
+            }
+
+        fun acceptsLink(address: String): Boolean {
+            val uri = URI(address)
+            if (!isMeshPeer(uri.host)) return true
+            return privateNetworkHost(uri)?.let(meshName::containsMatchIn) == true
+        }
+
+        fun acceptsHint(address: String, hint: String): Boolean {
+            val host = privateNetworkHost(URI(address)) ?: return false
+            return when (hint) {
+                SyncNetworkProvider.Cloudflare.id -> !isMeshPeer(host)
+                SyncNetworkProvider.Tailscale.id, SyncNetworkProvider.NetBird.id ->
+                    meshName.containsMatchIn(host) && (meshProvider(host)?.id ?: hint) == hint
+                else -> false
+            }
+        }
+
+        private fun privateNetworkHost(uri: URI): String? {
             if (uri.scheme != "https" || (uri.port != -1 && uri.port != HTTPS_PORT) || uri.userInfo != null) return null
             return uri.host?.takeIf { dnsName.matches(it) && !numericHost.matches(it) && it != "localhost" }
         }
 
-        fun pinnedClient(leaf: ByteArray): OkHttpClient {
+        private fun pinnedClient(leaf: ByteArray): OkHttpClient {
             val trust = object : X509TrustManager {
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 

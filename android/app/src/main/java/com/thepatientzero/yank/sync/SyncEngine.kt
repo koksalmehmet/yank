@@ -331,6 +331,25 @@ class SyncEngine(
 
     internal fun networkProvider(address: String): SyncNetworkProvider = http.network.providerFor(address)
 
+    internal fun networkProvider(link: SyncLink): SyncNetworkProvider =
+        http.network.providerFor(link.serverAddress, (link as? SyncInviteLink)?.networkHint)
+
+    internal suspend fun connectFirstDevice(
+        invite: SyncInviteLink?,
+        provider: SyncNetworkProvider,
+        openSignIn: (String) -> Unit,
+    ) {
+        check(vault.loadConfig() == null) { "This device already has an account." }
+        val link = if (invite == null) {
+            require(provider == SyncNetworkProvider.Cloudflare) { "Enter an invite link." }
+            http.network.discoverCloudflareInvite(openSignIn)
+        } else {
+            connectNetwork(invite.serverAddress, provider, openSignIn)
+            invite
+        }
+        createAccountFromInvite(link)
+    }
+
     internal suspend fun connectNetwork(address: String, provider: SyncNetworkProvider, openSignIn: (String) -> Unit) {
         http.network.connect(parseAddress(address).canonical, provider, openSignIn)
     }

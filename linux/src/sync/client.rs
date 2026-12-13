@@ -10,7 +10,7 @@ use crate::sync::models::{
     RemoteRecord, RotateBody, ServerDeviceList, ServerInfo, ServerRecoveryBlob, ServerSelfWrap,
     WrapKeyBody,
 };
-use crate::sync::private::{PrivateRoute, SESSION_HEADER, SyncProvider};
+use crate::sync::private::{LocalEndpoint, PrivateRoute, SESSION_HEADER, SyncProvider};
 use crate::sync::secret_store::{self, SecretStoreError, StoredGrant};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -215,7 +215,7 @@ fn key_change_message(status: u16, code: &str) -> Option<&'static str> {
 
 impl From<reqwest::Error> for SyncApiError {
     fn from(value: reqwest::Error) -> Self {
-        Self::Http(Arc::new(value))
+        Self::Http(Arc::new(value.without_url()))
     }
 }
 
@@ -1667,11 +1667,16 @@ impl SyncClient {
         headers: Vec<(&'static str, String)>,
         body: Option<Vec<u8>>,
     ) -> Result<RawResponse, SyncApiError> {
-        let mut request = self.request_builder(method, path, query, headers).await?;
+        let (mut request, local) = self.request_builder(method, path, query, headers).await?;
         if let Some(bytes) = body {
             request = request.body(bytes);
         }
-        raw_response(request.send().await?).await
+        let response = self.send_request(request, local.as_ref()).await?;
+        let result = raw_response(response).await;
+        if let Err(SyncApiError::Http(_)) = &result {
+            self.invalidate_route(local.as_ref()).await;
+        }
+        result
     }
 
     async fn request_builder(
@@ -1680,7 +1685,7 @@ impl SyncClient {
         path: &str,
         query: Option<&str>,
         headers: Vec<(&'static str, String)>,
-    ) -> Result<reqwest::RequestBuilder, SyncApiError> {
+    ) -> Result<(reqwest::RequestBuilder, Option<LocalEndpoint>), SyncApiError> {
         require_path(path)?;
         let local = match &self.state.private_route {
             Some(route) => route.endpoint(false, Self::http_builder()).await?,
@@ -1711,14 +1716,21 @@ impl SyncClient {
                 .map_err(|_| SyncApiError::Decode("invalid request header".to_string()))?;
             header_map.insert(header_name, header_value);
         }
-        let http = if let Some(endpoint) = local {
+        let http = if let Some(endpoint) = &local {
             header_map.remove(reqwest::header::COOKIE);
-            header_map.insert(HeaderName::from_static(SESSION_HEADER), endpoint.session);
-            endpoint.client
+            header_map.insert(HeaderName::from_static(SESSION_HEADER), endpoint.session.clone());
+            endpoint.client.clone()
         } else {
             self.state.http.clone()
         };
-        Ok(http.request(method, url).headers(header_map))
+        Ok((http.request(method, url).headers(header_map), local))
+    }
+
+    async fn invalidate_route(&self, failed: Option<&LocalEndpoint>) {
+        if let (Some(route), Some(endpoint)) = (&self.state.private_route, failed) {
+            // Reconnect on the next request without replaying an operation whose outcome is unknown.
+            route.invalidate(endpoint).await;
+        }
     }
 
     /// One request of a file transfer. The body, when there is one, is read from `upload` in pieces. A response
@@ -1764,10 +1776,8 @@ impl SyncClient {
         let proof = self.dpop(method.as_str(), path, Some(token), None).await?;
         headers.push(("Authorization", format!("DPoP {token}")));
         headers.push(("DPoP", proof));
-        let mut request = self
-            .request_builder(method, path, None, headers)
-            .await?
-            .timeout(Duration::from_secs(FILE_TRANSFER_TIMEOUT_SECONDS));
+        let (request, local) = self.request_builder(method, path, None, headers).await?;
+        let mut request = request.timeout(Duration::from_secs(FILE_TRANSFER_TIMEOUT_SECONDS));
         match upload {
             Some(FileBody::Bytes(bytes)) => request = request.body(bytes.to_vec()),
             Some(FileBody::Range { path, start, length }) => {
@@ -1787,7 +1797,30 @@ impl SyncClient {
             }
             None => {}
         }
-        Ok(request.send().await?)
+        self.send_request(request, local.as_ref()).await
+    }
+
+    async fn send_request(
+        &self,
+        request: reqwest::RequestBuilder,
+        local: Option<&LocalEndpoint>,
+    ) -> Result<reqwest::Response, SyncApiError> {
+        match request.send().await {
+            Ok(response) => {
+                // The local reverse proxy emits an empty 502 if the peer cannot be reached.
+                if response.status() == reqwest::StatusCode::BAD_GATEWAY
+                    && response.content_length() == Some(0)
+                    && !response.headers().contains_key(reqwest::header::CONTENT_TYPE)
+                {
+                    self.invalidate_route(local).await;
+                }
+                Ok(response)
+            }
+            Err(err) => {
+                self.invalidate_route(local).await;
+                Err(err.into())
+            }
+        }
     }
 }
 

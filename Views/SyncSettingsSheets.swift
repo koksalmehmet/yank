@@ -436,8 +436,12 @@ struct SyncConnectSheet: View {
     let clearProblem: () -> Void
     @FocusState private var focused: Bool
 
+    private var firstDevice: Bool {
+        network.choice == .cloudflare && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var canConnect: Bool {
-        !busy && !network.connecting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !busy && !network.connecting && (firstDevice || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
@@ -445,18 +449,24 @@ struct SyncConnectSheet: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 SyncNetworkPicker(network: network)
                     .padding(.bottom, Space.sm)
-                Text("Invite or pairing link").font(.yankBody(TypeScale.caption)).foregroundStyle(.secondary)
+                Text(network.choice == .cloudflare ? "Invite or pairing link (optional)" : "Invite or pairing link").font(.yankBody(TypeScale.caption)).foregroundStyle(.secondary)
                 TextField("Invite or pairing link", text: $text, prompt: Text("https://"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .disableAutocorrection(true)
                     .focused($focused)
                     .onSubmit { if canConnect { connect() } }
-                    .onChange(of: text) { clearProblem() }
+                    .onChange(of: text, initial: true) {
+                        network.detect(text)
+                        clearProblem()
+                    }
                     .onChange(of: network.choice) { clearProblem() }
                 Group {
                     if let problem {
                         Text(problem).foregroundStyle(Color.yankDanger)
+                    } else if firstDevice {
+                        Text("Sign in to find your first device invitation. Cloudflare will ask for read access to Workers KV in your account.")
+                            .foregroundStyle(.secondary)
                     } else {
                         Text(network.choice == .direct
                              ? "Paste your invitation, pairing link or saved recovery key."

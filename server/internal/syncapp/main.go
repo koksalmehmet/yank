@@ -31,6 +31,7 @@ const (
 
 // Network provides an exclusive listener and the canonical address used in invitations and proofs.
 type Network interface {
+	Provider() string
 	Open(context.Context, syncserver.Config) (net.Listener, string, error)
 	Address(syncserver.Config) (string, error)
 }
@@ -72,6 +73,7 @@ func runCommand(args []string, network Network) error {
 		return err
 	}
 	if network != nil {
+		cfg.InviteNetwork = network.Provider()
 		cfg.PublicAddress, err = network.Address(cfg)
 		if err != nil {
 			return err

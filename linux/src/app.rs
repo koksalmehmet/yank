@@ -24,7 +24,7 @@ use crate::sync::{
     },
     links::{InviteLink, PairingLink},
     client::{OUT_OF_SPACE_MESSAGE, SyncClient},
-    private::SyncProvider,
+    private::{self, SyncProvider},
     models::{InboxToken, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
@@ -1191,14 +1191,58 @@ impl AppContext {
         });
     }
 
+    pub fn enroll_with_cloudflare<F: FnOnce(Result<(String, SyncPersistence), String>) + 'static>(
+        &self,
+        on_done: F,
+    ) {
+        if self.enrollment_reserved.replace(true) {
+            on_done(Err("Account creation is already in progress.".to_string()));
+            return;
+        }
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(private::discover_cloudflare().await);
+        });
+        let this = self.clone();
+        let mut callback = Some(on_done);
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            let result = match rx.try_recv() {
+                Ok(result) => result.map_err(|err| err.to_string()),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                    return glib::ControlFlow::Continue;
+                }
+                Err(_) => Err(CONNECTING_STOPPED.to_string()),
+            };
+            this.enrollment_reserved.set(false);
+            if let Some(done) = callback.take() {
+                match result {
+                    Ok(invite) => this.enroll_with_invite(invite, SyncProvider::Cloudflare, true, done),
+                    Err(err) => done(Err(err)),
+                }
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
     /// Connects with an invite link: keeps the headers and the web client address it names, then creates the
     /// account with the link's token.
     pub fn enroll_with_invite<F: FnOnce(Result<(String, SyncPersistence), String>) + 'static>(
         &self,
         invite: InviteLink,
         provider: SyncProvider,
+        cloudflare_validated: bool,
         on_done: F,
     ) {
+        if invite.provider.is_some_and(|required| {
+            provider != required && !(required == SyncProvider::Cloudflare && provider == SyncProvider::Direct)
+        }) {
+            on_done(Err("Choose the connection named in this invite.".to_string()));
+            return;
+        }
+        if let Err(err) = provider.validate_address(&invite.server_address) {
+            on_done(Err(err.to_string()));
+            return;
+        }
         if let Some(address) = invite.web_client_address.as_deref()
             && let Err(err) = self.set_web_client_address(address)
         {
@@ -1212,22 +1256,23 @@ impl AppContext {
             ..
         } = invite;
         if headers.is_empty() {
-            self.enroll_account(server_address, token, provider, on_done);
+            self.enroll_account(server_address, token, provider, cloudflare_validated, on_done);
             return;
         }
         let this = self.clone();
         let server = server_address.clone();
         self.save_custom_headers(server_address, headers, move |saved| match saved {
-            Ok(_) => this.enroll_account(server, token, provider, on_done),
+            Ok(_) => this.enroll_account(server, token, provider, cloudflare_validated, on_done),
             Err(err) => on_done(Err(err)),
         });
     }
 
-    pub fn enroll_account<F: FnOnce(Result<(String, SyncPersistence), String>) + 'static>(
+    fn enroll_account<F: FnOnce(Result<(String, SyncPersistence), String>) + 'static>(
         &self,
         server_address: String,
         enrol_token: String,
         provider: SyncProvider,
+        cloudflare_validated: bool,
         on_done: F,
     ) {
         let norm = match normalize_server_address(&server_address) {
@@ -1272,6 +1317,7 @@ impl AppContext {
                 norm,
                 provider,
                 enrol_token,
+                cloudflare_validated,
                 device_id,
                 device_name,
                 reuse_account,
@@ -2382,12 +2428,17 @@ async fn run_enroll(
     norm: String,
     provider: SyncProvider,
     enrol_token: String,
+    cloudflare_validated: bool,
     device_id: [u8; ID_SIZE],
     device_name: String,
     reuse_account: Option<String>,
 ) {
     let client = match async {
-        let client = SyncClient::new(&norm, provider)?;
+        let client = if cloudflare_validated {
+            SyncClient::reconnect(&norm, provider)?
+        } else {
+            SyncClient::new(&norm, provider)?
+        };
         client.connect_from_form().await?;
         Ok::<_, crate::sync::client::SyncApiError>(client)
     }.await {

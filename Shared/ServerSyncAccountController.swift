@@ -950,8 +950,26 @@ extension ServerSyncController {
         }
     }
 
-    func createAccount(address: String, enrollmentToken: String) async {
-        await connect(address: address, field: .token) { coordinator, address in
+    func connectCloudflareWorker() async {
+        let invite: SyncInviteLink? = await runAction(returning: nil) { [self] in
+            setupIssue = nil
+            do {
+                return try await network.firstDevice()
+            } catch {
+                guard !Task.isCancelled else { return nil }
+                let message = (error as? SyncNetwork.Failure)?.message
+                    ?? (error is CancellationError ? "Sign-in cancelled." : "Couldn’t find your Cloudflare server. Try again.")
+                setupIssue = .init(field: .address, message: message)
+                return nil
+            }
+        }
+        guard let invite, !Task.isCancelled else { return }
+        // The account lookup has already verified the Worker and its invitation.
+        await createAccount(address: invite.address.text, enrollmentToken: invite.token, verifiedWorker: true)
+    }
+
+    private func createAccount(address: String, enrollmentToken: String, verifiedWorker: Bool = false) async {
+        await connect(address: address, field: .token, verifiedWorker: verifiedWorker) { coordinator, address in
             _ = try await coordinator.setUp(address: address, enrollmentToken: enrollmentToken,
                                             profile: try self.deviceProfile())
         }
@@ -1115,7 +1133,7 @@ extension ServerSyncController {
         }
     }
 
-    private func connect(address value: String, field: ServerSyncSetupIssue.Field,
+    private func connect(address value: String, field: ServerSyncSetupIssue.Field, verifiedWorker: Bool = false,
                          operation: @escaping @MainActor (SyncAccountCoordinator, SyncServerAddress) async throws -> Void) async {
         await runAction(returning: ()) { [self] in
             setupIssue = nil
@@ -1129,7 +1147,7 @@ extension ServerSyncController {
             do {
                 try await finishLeaving()
                 do {
-                    try await network.prepare(address)
+                    if !verifiedWorker { try await network.prepare(address) }
                 } catch {
                     guard !Task.isCancelled else { return }
                     setupIssue = .init(field: .address, message: (error as? SyncNetwork.Failure)?.message ?? "Couldn’t connect to this network.")

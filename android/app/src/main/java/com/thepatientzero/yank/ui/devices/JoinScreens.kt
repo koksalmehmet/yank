@@ -167,7 +167,7 @@ fun RecoveryKeyScreen(
     }
 }
 
-/** Connect to your Yank server: paste the invite link its owner sent. */
+/** Connect to your Yank server from an invite or through Cloudflare sign-in. */
 @Composable
 fun ConnectServerScreen(
     syncEngine: SyncEngine,
@@ -182,8 +182,8 @@ fun ConnectServerScreen(
     var invite by remember { mutableStateOf("") }
     var providerChoice by remember { mutableStateOf<SyncNetworkProvider?>(null) }
     val inviteLink = remember(invite) { SyncLinks.parse(invite) as? SyncInviteLink }
-    val provider = providerChoice ?: inviteLink?.let { syncEngine.networkProvider(it.serverAddress) }
-        ?: SyncNetworkProvider.Direct
+    val provider = providerChoice ?: inviteLink?.let(syncEngine::networkProvider) ?: SyncNetworkProvider.Direct
+    val discoverCloudflare = provider == SyncNetworkProvider.Cloudflare && invite.isBlank()
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -203,8 +203,9 @@ fun ConnectServerScreen(
             verticalArrangement = Arrangement.spacedBy(YankSpace.s4),
         ) {
             YankField(
-                label = "Invite link",
+                label = if (provider == SyncNetworkProvider.Cloudflare) "Invite link (optional)" else "Invite link",
                 value = invite,
+                enabled = !busy,
                 onValueChange = {
                     invite = it
                     errorText = null
@@ -212,22 +213,28 @@ fun ConnectServerScreen(
                 placeholder = INVITE_HINT,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
             )
-            Text(
-                text = "Whoever runs the server sends this link. It works once.",
-                fontSize = YankType.meta,
-                color = colors.text2,
-            )
             NetworkProviderPicker(provider, enabled = !busy) {
                 providerChoice = it
                 errorText = null
             }
+            if (discoverCloudflare) {
+                Text(
+                    text = "Allow Cloudflare Workers KV read access to find your setup invite.",
+                    fontSize = YankType.meta,
+                    color = colors.text2,
+                )
+            }
             errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
         }
         PrimaryButton(
-            label = if (busy) "Connecting…" else "Connect",
-            enabled = !busy && invite.isNotBlank(),
+            label = when {
+                busy -> "Connecting…"
+                discoverCloudflare -> "Sign in to Cloudflare"
+                else -> "Connect"
+            },
+            enabled = !busy && (discoverCloudflare || invite.isNotBlank()),
             onClick = {
-                if (inviteLink == null) {
+                if (!discoverCloudflare && inviteLink == null) {
                     errorText = "That is not an invite link"
                     performYankHaptic(view, YankHaptic.REJECT)
                     return@PrimaryButton
@@ -236,8 +243,7 @@ fun ConnectServerScreen(
                 errorText = null
                 scope.launch {
                     try {
-                        syncEngine.connectNetwork(inviteLink.serverAddress, provider, uriHandler::openUri)
-                        syncEngine.createAccountFromInvite(inviteLink)
+                        syncEngine.connectFirstDevice(inviteLink, provider, uriHandler::openUri)
                         performYankHaptic(view, YankHaptic.CONFIRM)
                         onDone()
                     } catch (cancelled: CancellationException) {

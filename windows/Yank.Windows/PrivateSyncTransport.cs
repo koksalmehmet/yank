@@ -4,11 +4,13 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Yank.Core;
 
 namespace Yank.Windows;
 
@@ -29,6 +31,7 @@ internal sealed class PrivateSyncTransport : IDisposable
     private const string SignInMessage = "Reconnect from Devices to sign in to your private network.";
     private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromMinutes(3);
     private static readonly Regex PeerName = new(@"\Ayank-sync-[0-9a-f]{32}\.", RegexOptions.CultureInvariant);
+    private static readonly Regex WorkerName = new(@"\Ayank-sync\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.workers\.dev\z", RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions EventJson = new(JsonSerializerDefaults.Web);
 
     private readonly YankDatabase _database;
@@ -39,17 +42,77 @@ internal sealed class PrivateSyncTransport : IDisposable
 
     public PrivateSyncTransport(YankDatabase database) => _database = database;
 
-    public async Task PrepareAsync(string server, SyncProvider provider, CancellationToken token)
+    public static bool IsAvailable(SyncProvider provider) =>
+        provider == SyncProvider.Direct || File.Exists(HelperPath(provider));
+
+    private static string HelperPath(SyncProvider provider) =>
+        Path.Combine(AppContext.BaseDirectory, "yank-" + provider.ToString().ToLowerInvariant() + ".exe");
+
+    private static bool IsHttpsOrigin(Uri origin) =>
+        origin.Scheme == Uri.UriSchemeHttps && origin.Port == 443 && origin.HostNameType == UriHostNameType.Dns;
+
+    private static SyncProvider? InferredProvider(Uri origin)
     {
-        var origin = new Uri(server);
+        var host = origin.IdnHost;
+        if (PeerName.IsMatch(host))
+        {
+            if (host.EndsWith(".ts.net", StringComparison.Ordinal)) return SyncProvider.Tailscale;
+            if (host.EndsWith(".netbird.cloud", StringComparison.Ordinal)) return SyncProvider.NetBird;
+        }
+
+        return WorkerName.IsMatch(host) && IsAvailable(SyncProvider.Cloudflare) ? SyncProvider.Cloudflare : null;
+    }
+
+    public SyncProvider ResolveProvider(Uri origin, string? hint, SyncProvider? selected)
+    {
+        var advertised = hint switch
+        {
+            "tailscale" => SyncProvider.Tailscale,
+            "netbird" => SyncProvider.NetBird,
+            "cloudflare" => SyncProvider.Cloudflare,
+            _ => (SyncProvider?)null,
+        };
+        var saved = SavedProvider(origin);
+        var provider = selected ?? advertised ?? saved ?? InferredProvider(origin) ?? SyncProvider.Direct;
+        if (advertised is { } network)
+        {
+            ValidateProvider(origin, network);
+        }
+
         if (provider == SyncProvider.Direct)
         {
             if (PeerName.IsMatch(origin.IdnHost))
             {
-                throw new HttpRequestException("Choose Tailscale or NetBird for this private server.");
+                throw new HttpRequestException("Choose the private network for this server.");
             }
+        }
+        else
+        {
+            ValidateProvider(origin, provider);
+        }
 
-            if (origin.Scheme == Uri.UriSchemeHttps && origin.Port == 443)
+        return provider;
+    }
+
+    private static void ValidateProvider(Uri origin, SyncProvider provider)
+    {
+        var host = origin.IdnHost;
+        if (!IsHttpsOrigin(origin)
+            || PeerName.IsMatch(host) != (provider is SyncProvider.Tailscale or SyncProvider.NetBird)
+            || (provider == SyncProvider.Tailscale && host.EndsWith(".netbird.cloud", StringComparison.Ordinal))
+            || (provider == SyncProvider.NetBird && host.EndsWith(".ts.net", StringComparison.Ordinal)))
+        {
+            throw new HttpRequestException("The link is not for an HTTPS server on that network.");
+        }
+    }
+
+    public async Task PrepareAsync(string server, SyncProvider provider, CancellationToken token)
+    {
+        var origin = new Uri(server);
+        ResolveProvider(origin, null, provider);
+        if (provider == SyncProvider.Direct)
+        {
+            if (SavedProvider(origin) == SyncProvider.Cloudflare)
             {
                 _database.DeleteSetting(ProviderKey(origin));
             }
@@ -60,6 +123,45 @@ internal sealed class PrivateSyncTransport : IDisposable
         await GetRouteAsync(origin, provider, allowSignIn: true, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         _database.SetSetting(ProviderKey(origin), provider.ToString());
+    }
+
+    public async Task<InviteLink> DiscoverCloudflareInviteAsync(CancellationToken token)
+    {
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token, _stopping.Token);
+        attempt.CancelAfter(ConnectionTimeout);
+        try
+        {
+            var ready = await StartAsync("", SyncProvider.Cloudflare, allowSignIn: true, attempt.Token).ConfigureAwait(false);
+            var invite = ready.Invite ?? throw new HttpRequestException(ConnectionMessage);
+            var origin = new Uri(invite.ServerAddress);
+
+            // Discovery already authorized this Worker. Save its route so account setup can reuse it.
+            await _routeGate.WaitAsync(attempt.Token).ConfigureAwait(false);
+            try
+            {
+                lock (_children)
+                {
+                    attempt.Token.ThrowIfCancellationRequested();
+                    if (_routes.Remove(origin.IdnHost, out var existing))
+                    {
+                        CloseRoute(existing);
+                    }
+
+                    _routes.Add(origin.IdnHost, new Route(SyncProvider.Cloudflare, new HttpMessageInvoker(CreateHandler())));
+                    _database.SetSetting(ProviderKey(origin), SyncProvider.Cloudflare.ToString());
+                }
+            }
+            finally
+            {
+                _routeGate.Release();
+            }
+
+            return invite;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && !_stopping.IsCancellationRequested)
+        {
+            throw new HttpRequestException("Cloudflare took too long to connect.");
+        }
     }
 
     public async Task ReconnectAsync(Uri origin, SyncProvider provider, CancellationToken token)
@@ -93,11 +195,7 @@ internal sealed class PrivateSyncTransport : IDisposable
             throw new HttpRequestException("Choose Tailscale or NetBird for this private server.");
         }
 
-        if (origin.Scheme != Uri.UriSchemeHttps || origin.Port != 443 || origin.HostNameType != UriHostNameType.Dns
-            || PeerName.IsMatch(host) != (provider is SyncProvider.Tailscale or SyncProvider.NetBird))
-        {
-            throw new HttpRequestException("The link is not for an HTTPS server on that network.");
-        }
+        ValidateProvider(origin, provider);
 
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token, _stopping.Token);
         attempt.CancelAfter(ConnectionTimeout);
@@ -121,7 +219,8 @@ internal sealed class PrivateSyncTransport : IDisposable
                     }
                 }
 
-                var connected = await StartAsync(host, provider, allowSignIn, attempt.Token).ConfigureAwait(false);
+                var ready = await StartAsync(host, provider, allowSignIn, attempt.Token).ConfigureAwait(false);
+                var connected = ready.Route ?? throw new HttpRequestException(ConnectionMessage);
                 lock (_children)
                 {
                     if (_stopping.IsCancellationRequested)
@@ -146,10 +245,10 @@ internal sealed class PrivateSyncTransport : IDisposable
         }
     }
 
-    private async Task<Route> StartAsync(string host, SyncProvider provider, bool allowSignIn, CancellationToken token)
+    private async Task<(Route? Route, InviteLink? Invite)> StartAsync(string host, SyncProvider provider, bool allowSignIn, CancellationToken token)
     {
         var name = provider.ToString().ToLowerInvariant();
-        var executable = Path.Combine(AppContext.BaseDirectory, "yank-" + name + ".exe");
+        var executable = HelperPath(provider);
         if (!File.Exists(executable))
         {
             var label = provider == SyncProvider.NetBird ? "NetBird" : provider.ToString();
@@ -191,7 +290,13 @@ internal sealed class PrivateSyncTransport : IDisposable
                 var message = JsonSerializer.Deserialize<HelperEvent>(line, EventJson) ?? throw new HttpRequestException(ConnectionMessage);
                 if (message.Error is { } error)
                 {
-                    throw new HttpRequestException(error == "notFound" ? NotFoundMessage : ConnectionMessage);
+                    throw new HttpRequestException(error switch
+                    {
+                        "notFound" => NotFoundMessage,
+                        "noInvite" => "This Cloudflare server has no first-device invite. Use a pairing link from an existing device.",
+                        "multiple" => "More than one Yank server was found. Paste the invite link for the one you want.",
+                        _ => ConnectionMessage,
+                    });
                 }
 
                 if (message.SignIn is { } signIn)
@@ -210,6 +315,20 @@ internal sealed class PrivateSyncTransport : IDisposable
                     continue;
                 }
 
+                if (host.Length == 0)
+                {
+                    if (message is not { Host: { } worker, Invite: { } link, Local: null, Leaf: null, Session: null }
+                        || !WorkerName.IsMatch(worker) || !link.StartsWith("https://", StringComparison.Ordinal)
+                        || SyncLinks.Parse(link) is not InviteLink invite || invite.Network is not (null or "cloudflare")
+                        || new Uri(invite.ServerAddress) is not { Scheme: "https", Port: 443 } address
+                        || !string.Equals(address.IdnHost, worker, StringComparison.Ordinal))
+                    {
+                        throw new HttpRequestException("Cloudflare returned an invalid first-device invite.");
+                    }
+
+                    return (null, invite);
+                }
+
                 if (!string.Equals(message.Host, host, StringComparison.Ordinal))
                 {
                     throw new HttpRequestException(ConnectionMessage);
@@ -217,7 +336,7 @@ internal sealed class PrivateSyncTransport : IDisposable
 
                 if (provider == SyncProvider.Cloudflare && message is { Local: null, Leaf: null, Session: null })
                 {
-                    return new Route(provider, new HttpMessageInvoker(CreateHandler()));
+                    return (new Route(provider, new HttpMessageInvoker(CreateHandler())), null);
                 }
 
                 if (provider == SyncProvider.Cloudflare || !TryEndpoint(message.Local, out var endpoint)
@@ -236,7 +355,7 @@ internal sealed class PrivateSyncTransport : IDisposable
                 };
                 var route = new Route(provider, new HttpMessageInvoker(handler), endpoint, session, child);
                 child = null;
-                return route;
+                return (route, null);
             }
 
             throw new HttpRequestException(ConnectionMessage);
@@ -324,11 +443,12 @@ internal sealed class PrivateSyncTransport : IDisposable
         }
     }
 
-    private sealed record HelperEvent(string? SignIn, string? Error, string? Host, string? Local, string? Leaf, string? Session);
+    private sealed record HelperEvent(string? SignIn, string? Error, string? Host, string? Local, string? Leaf, string? Session, string? Invite);
 
     private sealed record Route(SyncProvider Provider, HttpMessageInvoker Http, Uri? Local = null, string? Session = null, Process? Child = null)
     {
-        public bool IsActive => Child is null || !Child.HasExited;
+        public bool Failed { get; set; }
+        public bool IsActive => !Failed && (Child is null || !Child.HasExited);
     }
 
     private sealed class Router(PrivateSyncTransport owner, Uri origin, SyncProvider provider) : HttpMessageHandler
@@ -352,12 +472,32 @@ internal sealed class PrivateSyncTransport : IDisposable
             request.Headers.Add(LocalSessionHeader, route.Session);
             try
             {
-                return await route.Http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                var response = await route.Http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.BadGateway)
+                {
+                    Invalidate(route);
+                }
+
+                return response;
+            }
+            catch (HttpRequestException)
+            {
+                Invalidate(route);
+                throw;
             }
             finally
             {
                 request.Headers.Remove(LocalSessionHeader);
                 request.RequestUri = target;
+            }
+        }
+
+        private void Invalidate(Route route)
+        {
+            // The next operation can reconnect. This request may already have reached the server.
+            lock (owner._children)
+            {
+                route.Failed = true;
             }
         }
     }

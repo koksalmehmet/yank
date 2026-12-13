@@ -10,9 +10,12 @@ Cloudflare builds Yank and creates its storage in your account. You don’t need
 
 1. Click **Deploy to Cloudflare** and sign in. Connect GitHub or GitLab so Cloudflare can save a copy of the server code.
 2. Choose your Cloudflare account. Keep the Worker name **yank-sync** and select **Deploy**. If you already have a Worker with that name, stop unless you intend to update it.
-3. Open the deployed address, such as `https://yank-sync.example.workers.dev`. This creates a private invitation. The public page never displays it.
-4. Select **Open Workers KV**. In the namespace for **YANK_SETUP**, copy the value of **First device**. Anyone with this link can use it once, so keep it private.
-5. In Yank, open **Devices → Add device**, choose your own server, select **Direct** and paste the link. Direct uses HTTPS. To add more devices, share a pairing link from Yank.
+3. In Yank, open **Devices → Add device** and choose your own server. Select **Cloudflare**, leave the link blank and sign in. Choose only the account that hosts your Worker.
+4. Approve read access to Workers KV for that account. Yank finds the Worker and retrieves its private first-device invitation. To add more devices, use a pairing link from Yank.
+
+### Use a link instead
+
+If your app lacks [Cloudflare sign-in](../networks/README.md#building-the-apps) or you prefer to skip account access, open the deployed address, such as `https://yank-sync.example.workers.dev`. Select **Open Workers KV** and copy the **First device** value from **YANK_SETUP**. In Yank, choose **Direct** and paste the link. Anyone with this link can use it once, so keep it private.
 
 The invitation expires after 24 hours. If you haven’t connected a device yet, reopen the deployed address after expiry to create a new invitation. Reloading the page won’t replace a valid link.
 
@@ -32,7 +35,7 @@ npx cf auth login
 npx cf build && npx cf deploy --prebuilt
 ```
 
-Open the deployed URL and follow steps 4 and 5 above. For local development, use `npx cf dev`. The build compiles WebAssembly automatically. Local state stays in the ignored `.cloudflare` directory.
+Follow steps 3 and 4 above or use the link option. For local development, use `npx cf dev`. The build compiles WebAssembly automatically. Local state stays in the ignored `.cloudflare` directory.
 
 To keep the initial invitation on your computer instead of in Workers KV, run the following **before** the first build, replacing `example` with your workers.dev subdomain.
 
@@ -40,4 +43,4 @@ To keep the initial invitation on your computer instead of in Workers KV, run th
 export YANK_INVITE_DIGEST="$(node worker/invite.mjs https://yank-sync.example.workers.dev)"
 ```
 
-The command saves a private link in a new `Yank-*.txt` file. Only its hash goes into the build. Paste the link from that file in step 5. It expires 24 hours after the server starts. Keep the same Worker name and Durable Object class for upgrades. Unset `YANK_INVITE_DIGEST` before rebuilding. Redeploying the same hash does not renew the link.
+The command saves a private link in a new `Yank-*.txt` file. Only its hash goes into the build. Paste the link from that file using Direct. It expires 24 hours after the server starts. Keep the same Worker name and Durable Object class for upgrades. Unset `YANK_INVITE_DIGEST` before rebuilding. Redeploying the same hash does not renew the link.

@@ -1264,33 +1264,74 @@ internal sealed partial class Host
         Changed?.Invoke();
     }
 
-    /// <summary>Connects with what the person pasted: an invite link, a pairing link or a saved recovery key.</summary>
-    public void Connect(string text, SyncProvider provider)
+    public SyncProvider? SuggestedSyncProvider(string text)
     {
-        if (!RequireUnlocked(SyncLockedMessage))
+        var (server, hint) = SyncLinks.Parse(text) switch
+        {
+            InviteLink invite => (invite.ServerAddress, invite.Network),
+            PairingLink pairing => (pairing.ServerAddress, null),
+            _ => (SyncLinks.ParseRecoveryNote(text)?.ServerAddress, null),
+        };
+        if (server is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return _privateSync.ResolveProvider(new Uri(server), hint, selected: null);
+        }
+        catch (HttpRequestException)
+        {
+            // Connect reports the validation error when the person submits the form.
+            return null;
+        }
+    }
+
+    /// <summary>Connects with an invite, a pairing link, a saved recovery key or Cloudflare discovery.</summary>
+    public void Connect(string text, SyncProvider? selected)
+    {
+        if (SyncBusy || !RequireUnlocked(SyncLockedMessage))
         {
             return;
         }
 
-        if (SyncLinks.ParseRecoveryNote(text) is { } note)
+        try
         {
-            _ = RecoveryAsync(note.ServerAddress, note.Key, provider);
-            return;
+            if (string.IsNullOrWhiteSpace(text) && selected == SyncProvider.Cloudflare)
+            {
+                _ = CreateAccountAsync(null, SyncProvider.Cloudflare);
+                return;
+            }
+
+            if (SyncLinks.ParseRecoveryNote(text) is { } note)
+            {
+                var provider = _privateSync.ResolveProvider(new Uri(note.ServerAddress), null, selected);
+                _ = RecoveryAsync(note.ServerAddress, note.Key, provider);
+                return;
+            }
+
+            switch (SyncLinks.Parse(text))
+            {
+                case InviteLink invite:
+                    var inviteProvider = _privateSync.ResolveProvider(new Uri(invite.ServerAddress), invite.Network, selected);
+                    _ = CreateAccountAsync(invite, inviteProvider);
+                    return;
+                case PairingLink pairing:
+                    var pairProvider = _privateSync.ResolveProvider(new Uri(pairing.ServerAddress), null, selected);
+                    _ = JoinAsync(pairing, pairProvider);
+                    return;
+                default:
+                    SyncError = ConnectNotRecognised;
+                    break;
+            }
+        }
+        catch (HttpRequestException ex)
+        {
+            SyncError = ex.Message;
         }
 
-        switch (SyncLinks.Parse(text))
-        {
-            case InviteLink:
-                _ = CreateAccountAsync(text, provider);
-                break;
-            case PairingLink:
-                _ = JoinAsync(text, provider);
-                break;
-            default:
-                SyncError = ConnectNotRecognised;
-                Changed?.Invoke();
-                break;
-        }
+        Changed?.Invoke();
     }
 
     public async Task ReconnectPrivateSyncAsync()
@@ -2481,7 +2522,7 @@ internal sealed partial class Host
         }
     }
 
-    private async Task CreateAccountAsync(string inviteLink, SyncProvider provider)
+    private async Task CreateAccountAsync(InviteLink? invite, SyncProvider provider)
     {
         if (SyncBusy)
         {
@@ -2496,20 +2537,18 @@ internal sealed partial class Host
         string? webClient = null;
         try
         {
-            if (string.IsNullOrWhiteSpace(inviteLink))
+            if (invite is null)
             {
-                throw new InvalidOperationException("Paste the invite link from your server.");
+                invite = await _privateSync.DiscoverCloudflareInviteAsync(CancellationToken.None).ConfigureAwait(false);
             }
-
-            if (SyncLinks.Parse(inviteLink) is not InviteLink invite)
+            else
             {
-                throw new InvalidOperationException("That invite link is not valid.");
+                await _privateSync.PrepareAsync(invite.ServerAddress, provider, CancellationToken.None).ConfigureAwait(false);
             }
 
             var server = invite.ServerAddress;
             var token = invite.Token;
             webClient = invite.WebClientAddress;
-            await _privateSync.PrepareAsync(server, provider, CancellationToken.None).ConfigureAwait(false);
             if (invite.Headers.Count > 0)
             {
                 _grants.SaveHeaders(invite.ServerAddress, invite.Headers);
@@ -2579,17 +2618,10 @@ internal sealed partial class Host
         }
     }
 
-    private async Task JoinAsync(string pairingLink, SyncProvider provider)
+    private async Task JoinAsync(PairingLink link, SyncProvider provider)
     {
         if (SyncBusy)
         {
-            return;
-        }
-
-        if (SyncLinks.Parse(pairingLink) is not PairingLink link)
-        {
-            SyncError = "That is not a pairing link.";
-            Changed?.Invoke();
             return;
         }
 

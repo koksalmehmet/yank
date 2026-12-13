@@ -25,6 +25,8 @@ var clientID, operatorID string
 
 type tunnel struct{}
 
+func (tunnel) Provider() string { return "cloudflare" }
+
 func main() {
 	if len(os.Args) == 4 && os.Args[1] == "client" {
 		mesh.Client(func(ctx context.Context, events *json.Encoder, dir, host string) error {

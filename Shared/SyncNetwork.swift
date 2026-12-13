@@ -25,6 +25,26 @@ enum SyncNetworkChoice: String, CaseIterable {
         Bundle.main.object(forInfoDictionaryKey: "YankCloudflareClientID") as? String ?? ""
     }
 
+    static func workerHost(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts[0] == "yank-sync" && !parts[1].isEmpty
+            && parts[2] == "workers" && parts[3] == "dev"
+    }
+
+    static func suggested(for address: SyncServerAddress, hint: String? = nil) -> Self? {
+        guard let url = URL(string: address.text), url.scheme == "https", url.port == 443,
+              let host = url.host else { return nil }
+        if privateHost(host) {
+            if hint == "tailscale" { return .tailscale }
+            if hint == "netbird" { return .netbird }
+            if host.hasSuffix(".ts.net") { return .tailscale }
+            if host.hasSuffix(".netbird.cloud") { return .netbird }
+        } else if !cloudflareID.isEmpty && (hint == "cloudflare" || workerHost(host)) {
+            return .cloudflare
+        }
+        return nil
+    }
+
     static func privateHost(_ host: String) -> Bool {
         guard let label = host.split(separator: ".").first else { return false }
         return label.hasPrefix("yank-sync-") && label.count == 42 && label.suffix(32).allSatisfy(\.isHexDigit)
@@ -33,15 +53,21 @@ enum SyncNetworkChoice: String, CaseIterable {
 
 struct SyncNetworkPicker: View {
     @Bindable var network: SyncNetwork
+    var scanChoice: Binding<SyncNetworkChoice?>? = nil
+
+    private var selection: Binding<SyncNetworkChoice?> {
+        scanChoice ?? Binding(get: { network.choice }, set: { if let value = $0 { network.choice = value } })
+    }
 
     var body: some View {
         HStack {
             Text("Connect via")
             Spacer()
-            Picker("Connect via", selection: $network.choice) {
+            Picker("Connect via", selection: selection) {
+                if scanChoice != nil { Text("Automatic").tag(nil as SyncNetworkChoice?) }
                 ForEach(SyncNetworkChoice.allCases, id: \.self) { item in
                     if item != .cloudflare || !SyncNetworkChoice.cloudflareID.isEmpty {
-                        Text(item.title).tag(item)
+                        Text(item.title).tag(Optional(item))
                     }
                 }
             }
@@ -54,6 +80,7 @@ struct SyncNetworkPicker: View {
 
 private struct NetworkEvent: Decodable, Sendable {
     let signIn: String?
+    let invite: String?
     let host: String?
     let local: String?
     let session: String?
@@ -62,9 +89,9 @@ private struct NetworkEvent: Decodable, Sendable {
 }
 
 private final class NetworkListener: NSObject, YanknetListenerProtocol {
-    let events: AsyncStream<NetworkEvent>.Continuation
+    let events: AsyncThrowingStream<NetworkEvent, Error>.Continuation
 
-    init(_ events: AsyncStream<NetworkEvent>.Continuation) { self.events = events }
+    init(_ events: AsyncThrowingStream<NetworkEvent, Error>.Continuation) { self.events = events }
 
     func onEvent(_ message: String?) {
         guard let message, let event = try? JSONDecoder().decode(NetworkEvent.self, from: Data(message.utf8)) else {
@@ -82,6 +109,23 @@ final class SyncNetwork: SyncHTTPTransport {
     var choice: SyncNetworkChoice = .direct
     private(set) var connecting = false
     private(set) var signInRequired: SyncNetworkChoice?
+
+    func detect(_ text: String) {
+        if let invite = SyncInviteLink(parsing: text) {
+            select(for: invite.address, hint: invite.network)
+        } else if let pairing = SyncPairingLink(parsing: text) {
+            select(for: pairing.address)
+        }
+    }
+
+    func select(for address: SyncServerAddress, hint: String? = nil) {
+        if let suggested = SyncNetworkChoice.suggested(for: address, hint: hint) {
+            choice = suggested
+        } else if let host = URL(string: address.text)?.host, !SyncNetworkChoice.privateHost(host),
+                  choice == .tailscale || choice == .netbird {
+            choice = .direct
+        }
+    }
 
     var retryTitle: String {
         signInRequired.map { "Sign in to \($0.title)" } ?? SyncCopy.tryAgain
@@ -114,6 +158,7 @@ final class SyncNetwork: SyncHTTPTransport {
         let localPort: Int
         let token: String
         let transport: URLSessionSyncTransport
+        var invite: SyncInviteLink? = nil
     }
 
     func stop() {
@@ -127,6 +172,17 @@ final class SyncNetwork: SyncHTTPTransport {
         #if os(iOS)
         browser = nil
         #endif
+    }
+
+    func firstDevice() async throws -> SyncInviteLink {
+        guard !SyncNetworkChoice.cloudflareID.isEmpty else {
+            throw Failure(message: "Cloudflare sign-in is unavailable. Use a link with Direct.")
+        }
+        stop()
+        signInRequired = nil
+        let route = try await start(.cloudflare, host: "", interactive: true)
+        guard let invite = route.invite else { throw SyncHTTPError.badRequest }
+        return invite
     }
 
     func prepare(_ address: SyncServerAddress) async throws {
@@ -155,8 +211,9 @@ final class SyncNetwork: SyncHTTPTransport {
     private func start(_ provider: SyncNetworkChoice, host: String, interactive: Bool) async throws -> Route {
         if let current, current.host == host { return current }
         if let pending {
+            let id = generation
             let route = try await pending.value
-            guard route.host == host else { throw SyncHTTPError.unreachable }
+            guard id == generation, route.host == host else { throw SyncHTTPError.unreachable }
             return route
         }
         let id = generation
@@ -180,7 +237,7 @@ final class SyncNetwork: SyncHTTPTransport {
             } onCancel: { task.cancel() }
             guard generation == id else { throw CancellationError() }
             signInRequired = nil
-            current = route
+            if route.localPort > 0 { current = route }
             return route
         } catch {
             if generation == id { connection?.close(); connection = nil }
@@ -189,6 +246,7 @@ final class SyncNetwork: SyncHTTPTransport {
     }
 
     private func open(_ provider: SyncNetworkChoice, host: String, interactive: Bool) async throws -> Route {
+        try Task.checkCancellation()
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                appropriateFor: nil, create: true)
         var directory = base.appending(path: (Bundle.main.bundleIdentifier ?? "Yank") + "/Networks/" + provider.rawValue)
@@ -197,14 +255,21 @@ final class SyncNetwork: SyncHTTPTransport {
         var attributes = URLResourceValues()
         attributes.isExcludedFromBackup = true
         try directory.setResourceValues(attributes)
-        let (stream, events) = AsyncStream.makeStream(of: NetworkEvent.self)
+        let (stream, events) = AsyncThrowingStream.makeStream(of: NetworkEvent.self)
+        let timeout = Task {
+            // Allow three minutes for browser approval, plus discovery.
+            do { try await Task.sleep(for: .seconds(interactive ? 240 : 60)) }
+            catch { return }
+            events.finish(throwing: Failure(message: "Connecting to \(provider.title) timed out. Try again."))
+        }
+        defer { timeout.cancel() }
         let listener = NetworkListener(events)
         connection = YanknetConnect(provider.rawValue, directory.path, host, SyncNetworkChoice.cloudflareID, listener)
         guard connection != nil else { throw SyncHTTPError.unreachable }
-        for await event in stream {
+        for try await event in stream {
             try Task.checkCancellation()
             if let link = event.signIn {
-                signInRequired = provider
+                if !interactive { signInRequired = provider }
                 guard interactive, let url = URL(string: link), url.scheme == "https", url.host != nil, url.user == nil else {
                     throw Failure(message: "Sign in to \(provider.title) again.")
                 }
@@ -215,8 +280,22 @@ final class SyncNetwork: SyncHTTPTransport {
                 #endif
                 continue
             }
+            if event.error == "multiple" {
+                throw Failure(message: "Choose just one Cloudflare account when signing in.")
+            }
+            if event.error == "noInvite" {
+                throw Failure(message: "No first-device invitation is available. Use a pairing link from a connected device.")
+            }
             if event.error == "notFound" {
+                if host.isEmpty { throw Failure(message: "No Yank Worker was found in this Cloudflare account.") }
                 throw Failure(message: "This server wasn’t found in your \(provider.title) account. Check the account and try again.")
+            }
+            if provider == .cloudflare, host.isEmpty {
+                guard let found = event.host, SyncNetworkChoice.workerHost(found),
+                      let link = event.invite, let invite = SyncInviteLink(parsing: link),
+                      invite.address.text == "https://\(found):443",
+                      invite.headers.isEmpty, invite.webClientAddress == nil else { break }
+                return Route(host: found, localPort: 0, token: "", transport: direct, invite: invite)
             }
             guard event.host == host else { break }
             if provider == .cloudflare {
@@ -250,19 +329,43 @@ final class SyncNetwork: SyncHTTPTransport {
         return (route.transport, routed)
     }
 
-    func send(_ request: URLRequest) async throws(SyncHTTPError) -> SyncHTTPResponse {
+    // A dead bridge must not stay cached. Let sync retry with fresh signed
+    // requests, never replay a write whose result may have been lost.
+    private func perform(_ request: URLRequest,
+                         _ operation: (URLSessionSyncTransport, URLRequest) async throws(SyncHTTPError) -> SyncHTTPResponse)
+        async throws(SyncHTTPError) -> SyncHTTPResponse {
         let (session, routed) = try await route(request)
-        return try await session.send(routed)
+        do {
+            let response = try await operation(session, routed)
+            if response.status == 502, current?.transport === session { stop() }
+            return response
+        } catch {
+            if current?.transport === session {
+                switch error {
+                case .network, .unreachable: stop()
+                default: break
+                }
+            }
+            throw error
+        }
+    }
+
+    func send(_ request: URLRequest) async throws(SyncHTTPError) -> SyncHTTPResponse {
+        try await perform(request) { (session, routed) async throws(SyncHTTPError) in
+            try await session.send(routed)
+        }
     }
 
     func upload(_ request: URLRequest, from file: URL) async throws(SyncHTTPError) -> SyncHTTPResponse {
-        let (session, routed) = try await route(request)
-        return try await session.upload(routed, from: file)
+        try await perform(request) { (session, routed) async throws(SyncHTTPError) in
+            try await session.upload(routed, from: file)
+        }
     }
 
     func download(_ request: URLRequest, to file: URL) async throws(SyncHTTPError) -> SyncHTTPResponse {
-        let (session, routed) = try await route(request)
-        return try await session.download(routed, to: file)
+        try await perform(request) { (session, routed) async throws(SyncHTTPError) in
+            try await session.download(routed, to: file)
+        }
     }
 }
 

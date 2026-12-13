@@ -140,7 +140,7 @@ func tunnelHosts(ctx context.Context, token, accountPath string) ([]string, erro
 	return hosts, lookupError
 }
 
-func workerHosts(ctx context.Context, token, accountPath string) ([]string, error) {
+func workerOrigin(ctx context.Context, token, accountPath string) (string, error) {
 	var worker struct {
 		Name      string `json:"name"`
 		Subdomain struct {
@@ -152,22 +152,39 @@ func workerHosts(ctx context.Context, token, accountPath string) ([]string, erro
 	if err != nil {
 		var apiErr *responseError
 		if errors.As(err, &apiErr) && (apiErr.status == http.StatusNotFound || apiErr.code == workerNotFound || apiErr.code == workersDisabled) {
-			return nil, nil
+			return "", nil
 		}
-		return nil, err
+		return "", err
 	}
 	if worker.Name != resourceName {
-		return nil, nil
+		return "", nil
 	}
 
-	var hosts []string
 	if worker.Subdomain.Enabled {
 		address, err := url.Parse(worker.Subdomain.URL)
 		if err == nil && address.Scheme == "https" && address.User == nil &&
-			address.Path == "" && !address.ForceQuery &&
-			address.RawQuery == "" && address.Fragment == "" && strings.HasSuffix(address.Host, ".workers.dev") {
-			hosts = appendHostname(hosts, address.Host)
+			(address.Path == "" || address.Path == "/") && !address.ForceQuery &&
+			address.RawQuery == "" && address.Fragment == "" && isWorkerHost(address.Host) {
+			return address.Host, nil
 		}
+	}
+	return "", nil
+}
+
+func isWorkerHost(host string) bool {
+	subdomain, found := strings.CutPrefix(host, resourceName+".")
+	name, suffix := strings.CutSuffix(subdomain, ".workers.dev")
+	return found && suffix && dnsLabel.MatchString(name)
+}
+
+func workerHosts(ctx context.Context, token, accountPath string) ([]string, error) {
+	origin, err := workerOrigin(ctx, token, accountPath)
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	if origin != "" {
+		hosts = append(hosts, origin)
 	}
 	domains, err := list[struct {
 		Enabled  bool   `json:"enabled"`
@@ -309,6 +326,9 @@ func readJSON(request *http.Request, operation string, result any) error {
 }
 
 func Start(ctx context.Context, events *json.Encoder, clientID, host string) error {
+	if host == "" {
+		return firstDevice(ctx, events, clientID)
+	}
 	hosts, err := Discover(ctx, clientID, func(link string) error { return events.Encode(map[string]string{"signIn": link}) })
 	if !slices.Contains(hosts, host) {
 		if err != nil {

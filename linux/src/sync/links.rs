@@ -5,6 +5,7 @@
 //! `<server>/invite#<payload>`, a single-use link that sets up the first device of a server.
 
 use crate::sync::crypto::{normalize_server_address, pairing_code_capability};
+use crate::sync::private::SyncProvider;
 use crate::sync::secret_store::{CustomHeader, validate_custom_headers};
 use crate::sync::strip_default_port;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -30,6 +31,7 @@ pub struct PairingLink {
 pub struct InviteLink {
     pub server_address: String,
     pub token: String,
+    pub provider: Option<SyncProvider>,
     pub web_client_address: Option<String>,
     pub headers: Vec<CustomHeader>,
 }
@@ -47,6 +49,17 @@ pub enum SyncLink {
     Invite(InviteLink),
 }
 
+impl SyncLink {
+    pub fn preferred_provider(&self) -> Option<SyncProvider> {
+        match self {
+            Self::Pairing(link) => SyncProvider::infer(&link.server_address),
+            Self::Invite(link) => link
+                .provider
+                .or_else(|| SyncProvider::infer(&link.server_address)),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct InvitePayload {
     v: u8,
@@ -55,6 +68,8 @@ struct InvitePayload {
     w: Option<String>,
     #[serde(default)]
     h: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    n: Option<SyncProvider>,
 }
 
 /// The text the QR code and the copied link carry. The code stays after the `#`, so no server sees it.
@@ -115,6 +130,7 @@ fn parse_invite(raw_address: &str, fragment: &str) -> Option<InviteLink> {
     let decoded = URL_SAFE_NO_PAD.decode(fragment).ok()?;
     let payload: InvitePayload = serde_json::from_slice(&decoded).ok()?;
     if payload.v != INVITE_VERSION
+        || payload.n == Some(SyncProvider::Direct)
         || payload.t.is_empty()
         || !payload.t.bytes().all(|byte| PRINTABLE_ASCII.contains(&byte))
     {
@@ -130,6 +146,7 @@ fn parse_invite(raw_address: &str, fragment: &str) -> Option<InviteLink> {
     Some(InviteLink {
         server_address,
         token: payload.t,
+        provider: payload.n,
         web_client_address: payload.w.filter(|address| !address.is_empty()),
         headers,
     })

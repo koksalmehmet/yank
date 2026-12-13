@@ -188,7 +188,7 @@ func InviteLink(cfg Config, token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return encodeInviteLink(address, inviteLinkPayload{Version: 1, Token: token, Web: web, Headers: cfg.InviteHeaders})
+	return encodeInviteLink(address, inviteLinkPayload{Version: 1, Token: token, Network: cfg.InviteNetwork, Web: web, Headers: cfg.InviteHeaders})
 }
 
 // CreateInvite stores a new single-use enrolment token that works for the given time and

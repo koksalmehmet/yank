@@ -1706,8 +1706,14 @@ class SyncHttpClient internal constructor(
                 .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
                 .writeTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
                 .build()
-            return client.newCall(request).execute().use { response ->
-                consume(WireResponse(response.code, { response.header(it) }, response.body?.byteStream()))
+            try {
+                return client.newCall(request).execute().use { response ->
+                    if (response.code == HttpURLConnection.HTTP_BAD_GATEWAY) bridge.failed.set(true)
+                    consume(WireResponse(response.code, { response.header(it) }, response.body?.byteStream()))
+                }
+            } catch (error: IOException) {
+                bridge.failed.set(true)
+                throw error
             }
         }
 

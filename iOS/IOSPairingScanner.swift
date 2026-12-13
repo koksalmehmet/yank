@@ -28,6 +28,7 @@ enum IOSPairingCamera {
 enum IOSScannedLink {
     case pairing(address: SyncServerAddress, code: String)
     case invite(SyncInviteLink)
+    case cloudflare
 
     private static let legacyPairingPrefix = "yank-pair:"
 
@@ -88,6 +89,7 @@ struct IOSPairingScanner: View {
     var network: SyncNetwork? = nil
     @State private var invalid = false
     @State private var finished = false
+    @State private var scanChoice: SyncNetworkChoice?
 
     private static let invalidMessage = "That is not a Yank pairing code."
     private static let viewportSize: CGFloat = 280
@@ -103,7 +105,9 @@ struct IOSPairingScanner: View {
     var body: some View {
         VStack(spacing: Space.xxxl) {
             IOSAddDeviceHeader(close: cancel)
-            if let network { SyncNetworkPicker(network: network).padding(.horizontal, Space.xl) }
+            if let network {
+                SyncNetworkPicker(network: network, scanChoice: $scanChoice).padding(.horizontal, Space.xl)
+            }
             Spacer(minLength: 0)
             Text("Scan the code on your other device")
                 .font(.yank(.title3))
@@ -118,6 +122,21 @@ struct IOSPairingScanner: View {
                     .onAppear { AccessibilityNotification.Announcement(message).post() }
             }
             Spacer(minLength: 0)
+            if scanChoice == .cloudflare {
+                VStack(spacing: Space.sm) {
+                    Button("Set up with Cloudflare") {
+                        guard !finished else { return }
+                        finished = true
+                        scanned(.cloudflare)
+                    }
+                    .font(.yank(.body, weight: .semibold))
+                    Text("Find your first invitation with read access to Workers KV in your Cloudflare account.")
+                        .font(.yank(.footnote))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, Space.xl)
+            }
             Button { recognize(UIPasteboard.general.string) } label: {
                 Text("Paste link")
                     .font(.yank(.body, weight: .semibold))
@@ -152,6 +171,18 @@ struct IOSPairingScanner: View {
         guard let link = payload.flatMap(IOSScannedLink.init(parsing:)) else {
             invalid = true
             return
+        }
+        if let network {
+            if let scanChoice {
+                network.choice = scanChoice
+            } else {
+                network.choice = .direct
+                switch link {
+                case .pairing(let address, _): network.select(for: address)
+                case .invite(let invite): network.select(for: invite.address, hint: invite.network)
+                case .cloudflare: break
+                }
+            }
         }
         finished = true
         scanned(link)

@@ -44,6 +44,8 @@ const prefix = "yank-sync-"
 
 var peerName = regexp.MustCompile(`^yank-sync-[a-f0-9]{32}(\.[a-z0-9][a-z0-9-]{0,62})+$`)
 
+func (n Network) Provider() string { return n.Name }
+
 func (n Network) dir(cfg syncserver.Config) string {
 	return filepath.Join(cfg.DataDir, "network", n.Name)
 }

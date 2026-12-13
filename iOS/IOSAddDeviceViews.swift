@@ -80,7 +80,7 @@ struct IOSAddDeviceView: View {
         server.clearActionError()
         switch link {
         case .pairing: step = .waiting(result: .deviceAdded)
-        case .invite: step = .waiting(result: .accountCreated)
+        case .invite, .cloudflare: step = .waiting(result: .accountCreated)
         }
         joining = Task {
             defer { joining = nil }
@@ -93,6 +93,8 @@ struct IOSAddDeviceView: View {
                 await server.joinWithCode(address: address.text, code: code)
             case .invite(let invite):
                 await server.connect(invite: invite)
+            case .cloudflare:
+                await server.connectCloudflareWorker()
             }
             guard !Task.isCancelled, case .waiting(let result) = step else { return }
             if isActive {

@@ -701,12 +701,11 @@ private fun JoinDevice(
         joining = true
         joinJob = scope.launch {
             try {
-                syncEngine.connectNetwork(invite.serverAddress, provider, uriHandler::openUri)
-                syncEngine.createAccountFromInvite(invite)
+                syncEngine.connectFirstDevice(invite, provider, uriHandler::openUri)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                Log.w(ADD_DEVICE_TAG, "Could not use the invite: ${error.message}", error)
+                Log.w(ADD_DEVICE_TAG, "Could not use the invite")
                 failJoin(token, error.message ?: "Could not connect")
             }
         }
@@ -714,7 +713,7 @@ private fun JoinDevice(
 
     fun openLink(link: SyncLink) {
         performYankHaptic(view, YankHaptic.CONFIRM)
-        provider = syncEngine.networkProvider(link.serverAddress)
+        provider = syncEngine.networkProvider(link)
         selectedLink = link
     }
 

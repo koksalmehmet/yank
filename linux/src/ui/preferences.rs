@@ -85,6 +85,7 @@ const REMOVE_DEVICE_BODY: &str = "It stops syncing. Your other devices keep work
 const RECOVERY_KEY_KEPT: &str = "Your recovery key was made. Save it.";
 const INVITE_TITLE: &str = "Connect to your Yank server";
 const INVITE_HINT: &str = "Whoever runs the server sends this link. It works once.";
+const CLOUDFLARE_HINT: &str = "Leave the link blank to find your Yank Worker. Cloudflare asks for permission to read Workers KV in your account.";
 /// Commands that already have a page or a control of their own are not listed again on Commands.
 const COMMANDS_WITH_OWN_CONTROL: [CommandId; 5] = [
     CommandId::OpenPreferences,
@@ -793,6 +794,54 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
         .selected(providers.iter().position(|provider| *provider == saved_provider).unwrap_or_default() as u32)
         .build();
     connect_group.add(&provider_row);
+    {
+        let providers = providers.clone();
+        let connect_group = connect_group.downgrade();
+        let update_hint = move |row: &adw::ComboRow| {
+            if let Some(group) = connect_group.upgrade() {
+                let hint = if providers.get(row.selected() as usize) == Some(&SyncProvider::Cloudflare) {
+                    CLOUDFLARE_HINT
+                } else {
+                    INVITE_HINT
+                };
+                group.set_description(Some(hint));
+            }
+        };
+        update_hint(&provider_row);
+        provider_row.connect_selected_notify(update_hint);
+    }
+    {
+        let providers = providers.clone();
+        let provider_row = provider_row.clone();
+        let manual_selection = Rc::new(Cell::new(false));
+        let setting_detected_provider = Rc::new(Cell::new(false));
+        {
+            let manual_selection = manual_selection.clone();
+            let setting_detected_provider = setting_detected_provider.clone();
+            provider_row.connect_selected_notify(move |_| {
+                if !setting_detected_provider.get() {
+                    manual_selection.set(true);
+                }
+            });
+        }
+        invite_row.connect_changed(move |entry| {
+            if manual_selection.get() {
+                return;
+            }
+            let text = entry.text();
+            let detected = if let Some(link) = parse_link(&text) {
+                link.preferred_provider().unwrap_or_default()
+            } else if let Some(note) = parse_recovery_note(&text) {
+                SyncProvider::infer(&note.server_address).unwrap_or_default()
+            } else {
+                return;
+            };
+            let index = providers.iter().position(|provider| *provider == detected).unwrap_or_default();
+            setting_detected_provider.set(true);
+            provider_row.set_selected(index as u32);
+            setting_detected_provider.set(false);
+        });
+    }
 
     let connect_error_row = adw::ActionRow::builder()
         .title("Could not connect")
@@ -1131,6 +1180,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                     ctx_sub.enroll_with_invite(
                         invite,
                         provider,
+                        false,
                         enrollment_handler(
                             btn,
                             &busy,
@@ -1141,6 +1191,20 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                             "Connect",
                         ),
                     );
+                }
+                (None, None) if pasted.trim().is_empty() && provider == SyncProvider::Cloudflare => {
+                    busy.set(true);
+                    btn.set_sensitive(false);
+                    btn.set_label("Connecting…");
+                    ctx_sub.enroll_with_cloudflare(enrollment_handler(
+                        btn,
+                        &busy,
+                        &err_r,
+                        &dlg,
+                        &ctx_sub,
+                        &apply_vis,
+                        "Connect",
+                    ));
                 }
                 (None, None) => {
                     err_r.set_subtitle(NOT_A_CONNECT_LINK);

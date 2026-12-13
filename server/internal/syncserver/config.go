@@ -47,6 +47,7 @@ type Config struct {
 	WebOrigins        []string          `json:"webOrigins"`
 	PublicAddress     string            `json:"publicAddress"`
 	WebClientAddress  string            `json:"webClientAddress"`
+	InviteNetwork     string            `json:"-"`
 	InviteHeaders     map[string]string `json:"inviteHeaders"`
 	OIDCIssuer        string            `json:"oidcIssuer"`
 	OIDCClientID      string            `json:"oidcClientID"`

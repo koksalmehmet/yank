@@ -8,6 +8,7 @@ import com.thepatientzero.yank.BuildConfig
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -32,6 +33,7 @@ data class SyncInviteLink(
     val token: String,
     val webClientAddress: String?,
     val headers: List<SyncRequestHeader>,
+    val networkHint: String? = null,
 ) : SyncLink
 
 object SyncLinks {
@@ -71,6 +73,7 @@ object SyncLinks {
         if (rawCode.isEmpty() || rawCode.any { it.isWhitespace() || it == '-' }) return null
         return try {
             val address = SyncServerAddress.parse(rawAddress, allowEmulatorHost = BuildConfig.DEBUG).canonical
+            if (!SyncNetwork.acceptsLink(address)) return null
             val (commitment, capability) = SyncCrypto.decodePairingCode(rawCode)
             SyncPairingLink(address, SyncCrypto.encodePairingCode(commitment, capability), SyncCrypto.isScannedCode(capability))
         } catch (error: IllegalArgumentException) {
@@ -85,6 +88,7 @@ object SyncLinks {
     private fun parseInvite(rawAddress: String, fragment: String): SyncInviteLink? {
         return try {
             val address = SyncServerAddress.parse(rawAddress, allowEmulatorHost = BuildConfig.DEBUG).canonical
+            if (!SyncNetwork.acceptsLink(address)) return null
             val payload = json.parseToJsonElement(String(SyncCrypto.base64UrlDecode(fragment), Charsets.UTF_8)).jsonObject
             if (payload["v"]?.jsonPrimitive?.intOrNull != INVITE_VERSION) return null
             val token = payload["t"]?.jsonPrimitive?.contentOrNull
@@ -95,12 +99,17 @@ object SyncLinks {
                 ?.sortedBy { it.name }
                 .orEmpty()
             SyncRequestHeaders.validate(headers)
-            SyncInviteLink(address, token, web, headers)
-        } catch (error: IllegalArgumentException) {
-            Log.d(TAG, "Rejected invite link: ${error.message}")
+            val hint = payload["n"]?.let {
+                val hint = (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content ?: return null
+                if (!SyncNetwork.acceptsHint(address, hint)) return null
+                hint
+            }
+            SyncInviteLink(address, token, web, headers, hint)
+        } catch (_: IllegalArgumentException) {
+            Log.d(TAG, "Rejected invite link")
             null
-        } catch (error: SyncCryptoException) {
-            Log.d(TAG, "Rejected invite link: ${error.message}")
+        } catch (_: SyncCryptoException) {
+            Log.d(TAG, "Rejected invite link")
             null
         }
     }

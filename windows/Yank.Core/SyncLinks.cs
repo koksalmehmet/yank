@@ -16,7 +16,10 @@ public sealed record PairingLink(string ServerAddress, string Code) : SyncLink;
 public sealed record RecoveryNote(string ServerAddress, string Key);
 
 /// <summary><c>&lt;server address&gt;/invite#&lt;payload&gt;</c>: a single-use link that sets up the first device of a server.</summary>
-public sealed record InviteLink(string ServerAddress, string Token, string? WebClientAddress, IReadOnlyList<SyncRequestHeader> Headers) : SyncLink;
+public sealed record InviteLink(string ServerAddress, string Token, string? WebClientAddress, IReadOnlyList<SyncRequestHeader> Headers) : SyncLink
+{
+    public string? Network { get; init; }
+}
 
 public static class SyncLinks
 {
@@ -110,6 +113,7 @@ public static class SyncLinks
             var payload = document.RootElement;
             if (payload.ValueKind != JsonValueKind.Object
                 || !payload.TryGetProperty("v", out var version)
+                || version.ValueKind != JsonValueKind.Number
                 || !version.TryGetInt32(out var number)
                 || number != InviteVersion
                 || !payload.TryGetProperty("t", out var tokenElement)
@@ -144,8 +148,20 @@ public static class SyncLinks
                 }
             }
 
+            string? network = null;
+            if (payload.TryGetProperty("n", out var networkElement))
+            {
+                if (networkElement.ValueKind != JsonValueKind.String
+                    || networkElement.GetString() is not ("tailscale" or "netbird" or "cloudflare"))
+                {
+                    return null;
+                }
+
+                network = networkElement.GetString();
+            }
+
             SyncRequestHeader.Validate(headers);
-            return new InviteLink(address, token, web, headers);
+            return new InviteLink(address, token, web, headers) { Network = network };
         }
         catch (Exception ex) when (ex is FormatException or JsonException or ArgumentException)
         {

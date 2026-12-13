@@ -15,6 +15,7 @@ const inviteLinkVersion = 1
 type inviteLinkPayload struct {
 	Version int               `json:"v"`
 	Token   string            `json:"t"`
+	Network string            `json:"n,omitempty"`
 	Web     string            `json:"w,omitempty"`
 	Headers map[string]string `json:"h,omitempty"`
 }
