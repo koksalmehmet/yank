@@ -119,7 +119,7 @@ export class RecordWriterService {
       if (replay === null) {
         return current;
       }
-      const next = merge && lost !== null && current !== null ? merge(lost, replay, current.envelope) : replay;
+      const next: RecordEnvelope = merge && lost !== null && current !== null ? merge(lost, replay, current.envelope) : replay;
       const sealed = await sealRecord(
         utf8Encode(canonicalJsonString(next)),
         active.keys.accountId,
