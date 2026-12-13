@@ -317,18 +317,28 @@ pub struct SyncClient {
 }
 
 impl SyncClient {
-    pub fn new(server_address: &str, provider: SyncProvider) -> Result<Self, SyncApiError> {
-        Self::configured(server_address, provider, false)
+    pub fn new(
+        server_address: &str,
+        provider: SyncProvider,
+        cloudflare_client_id: Option<String>,
+    ) -> Result<Self, SyncApiError> {
+        Self::configured(server_address, provider, false, cloudflare_client_id)
     }
 
     pub fn reconnect(server_address: &str, provider: SyncProvider) -> Result<Self, SyncApiError> {
-        Self::configured(server_address, provider, true)
+        Self::configured(server_address, provider, true, None)
     }
 
-    fn configured(server_address: &str, provider: SyncProvider, previously_validated: bool) -> Result<Self, SyncApiError> {
+    fn configured(
+        server_address: &str,
+        provider: SyncProvider,
+        previously_validated: bool,
+        cloudflare_client_id: Option<String>,
+    ) -> Result<Self, SyncApiError> {
         let base_url =
             normalize_server_address(server_address).map_err(SyncApiError::InvalidAddress)?;
-        let private_route = PrivateRoute::new(&base_url, provider, previously_validated)?;
+        let private_route =
+            PrivateRoute::new(&base_url, provider, previously_validated, cloudflare_client_id)?;
         let http = Self::http_builder().build()?;
         Ok(Self {
             state: Arc::new(ClientState {

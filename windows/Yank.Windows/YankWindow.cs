@@ -15,6 +15,7 @@ internal sealed partial class YankWindow
 {
     private const string PasteLinkName = "Link the other device shows";
     private const string ConnectFieldName = "Invite link";
+    private const string CloudflareClientIdFieldName = "Cloudflare device client ID";
     private const double TitleBarHeight = 32;
     private const string TrailName = "Trail";
     private const string SidebarFooter = "Istanoz";
@@ -95,6 +96,8 @@ internal sealed partial class YankWindow
     private string _tryText = "";
     private string _connectText = "";
     private SyncProvider? _connectProvider;
+    private string? _cloudflareClientIdDraft;
+    private bool _cloudflareAdvancedOpen;
     private string _pairingConfirmDraft = "";
     private bool _offerRenderedExpired;
     private Action? _copyRecoveryKeyAction;
@@ -1262,11 +1265,16 @@ internal sealed partial class YankWindow
         {
             var reconnect = Widgets.Quiet(_host.SyncBusy ? "Connecting…" : "Reconnect");
             reconnect.IsEnabled = !_host.SyncBusy;
-            reconnect.Click += async (_, _) => await _host.ReconnectPrivateSyncAsync();
+            reconnect.Click += async (_, _) => await _host.ReconnectPrivateSyncAsync(CloudflareClientId);
             rows.Add(Row("Private network", reconnect));
         }
 
         section.Children.Add(Form(rows));
+        if (_host.CanReconnectCloudflare)
+        {
+            section.Children.Add(CloudflareAdvanced());
+        }
+
         if (_host.OtherTokens.Count > 0)
         {
             section.Children.Add(OtherTokens(_host.OtherTokens));
@@ -1634,6 +1642,8 @@ internal sealed partial class YankWindow
         link.Text = _connectText;
         link.IsEnabled = !_host.SyncBusy;
         var help = Widgets.Text("", TypeScale.Small, secondary: true);
+        help.TextWrapping = TextWrapping.Wrap;
+        var advanced = CloudflareAdvanced();
 
         var back = Widgets.Quiet("Back");
         back.IsEnabled = !_host.SyncBusy;
@@ -1641,6 +1651,8 @@ internal sealed partial class YankWindow
         {
             _connectText = "";
             _connectProvider = null;
+            _cloudflareClientIdDraft = null;
+            _cloudflareAdvancedOpen = false;
             _host.ClearSyncError();
             _connecting = false;
             RefreshSettingsContent(activate: false);
@@ -1651,12 +1663,14 @@ internal sealed partial class YankWindow
         var caption = Widgets.Text(_host.SyncBusy ? "Connecting…" : "Connect", TypeScale.Body, strong: true);
         caption.Foreground = Theme.Canvas;
         primary.Content = caption;
-        primary.Click += (_, _) => _host.Connect(_connectText, _connectProvider);
+        primary.Click += (_, _) => _host.Connect(_connectText, _connectProvider, CloudflareClientId);
 
         void UpdateHelp()
         {
             var suggested = _connectProvider is null ? _host.SuggestedSyncProvider(_connectText) : null;
-            help.Text = _connectProvider == SyncProvider.Cloudflare
+            var cloudflare = (_connectProvider ?? suggested) == SyncProvider.Cloudflare;
+            advanced.Visibility = cloudflare ? Visibility.Visible : Visibility.Collapsed;
+            help.Text = _connectProvider == SyncProvider.Cloudflare || (cloudflare && string.IsNullOrWhiteSpace(_connectText))
                 ? "For the first device, leave the link blank. Cloudflare will ask for permission to read Workers KV."
                 : suggested is { } provider && provider != SyncProvider.Direct
                     ? $"This link uses {provider}."
@@ -1686,6 +1700,7 @@ internal sealed partial class YankWindow
         form.Children.Add(Row("Connection", network));
         form.Children.Add(link);
         form.Children.Add(help);
+        form.Children.Add(advanced);
         if (_host.SyncError.Length > 0)
         {
             form.Children.Add(ErrorText(_host.SyncError));
@@ -1693,6 +1708,40 @@ internal sealed partial class YankWindow
 
         form.Children.Add(buttons);
         return form;
+    }
+
+    private string CloudflareClientId => _cloudflareClientIdDraft ?? _host.CloudflareClientId;
+
+    private Expander CloudflareAdvanced()
+    {
+        var field = Field(CloudflareClientIdFieldName);
+        field.PlaceholderText = "";
+        field.IsSpellCheckEnabled = false;
+        field.IsTextPredictionEnabled = false;
+        field.Text = CloudflareClientId;
+        field.IsEnabled = !_host.SyncBusy;
+        field.TextChanged += (_, _) => _cloudflareClientIdDraft = field.Text;
+
+        var help = Widgets.Text("Leave the client ID blank to use the default.", TypeScale.Small, secondary: true);
+        help.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetHelpText(field, help.Text);
+
+        var content = new StackPanel { Spacing = Space.Sm };
+        content.Children.Add(Widgets.Text(CloudflareClientIdFieldName, TypeScale.Body));
+        content.Children.Add(field);
+        content.Children.Add(help);
+
+        var advanced = new Expander
+        {
+            Header = Widgets.Text("Advanced", TypeScale.Small),
+            Content = content,
+            IsExpanded = _cloudflareAdvancedOpen,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        advanced.Expanding += (_, _) => _cloudflareAdvancedOpen = true;
+        advanced.Collapsed += (_, _) => _cloudflareAdvancedOpen = false;
+        return advanced;
     }
 
     private static TextBlock ErrorText(string message)

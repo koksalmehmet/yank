@@ -781,30 +781,47 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
 
     let invite_row = adw::EntryRow::builder().title("Invite link").build();
     connect_group.add(&invite_row);
-    let saved_provider = {
-        let settings = ctx.settings.borrow();
-        settings.sync_provider(&settings.sync_server_address)
-    };
     let providers = SyncProvider::available();
+    let initial_provider = {
+        let settings = ctx.settings.borrow();
+        if settings.sync_server_address.is_empty() && providers.contains(&SyncProvider::Cloudflare) {
+            SyncProvider::Cloudflare
+        } else {
+            settings.sync_provider(&settings.sync_server_address)
+        }
+    };
     let labels = providers.iter().copied().map(SyncProvider::label).collect::<Vec<_>>();
     let provider_row = adw::ComboRow::builder()
         .visible(providers.len() > 1)
         .title("Connection")
         .model(&gtk4::StringList::new(&labels))
-        .selected(providers.iter().position(|provider| *provider == saved_provider).unwrap_or_default() as u32)
+        .selected(providers.iter().position(|provider| *provider == initial_provider).unwrap_or_default() as u32)
         .build();
     connect_group.add(&provider_row);
+    let advanced_row = adw::ExpanderRow::builder().title("Advanced").build();
+    let client_id_row = adw::EntryRow::builder()
+        .title("Cloudflare device client ID")
+        .input_hints(gtk4::InputHints::NO_SPELLCHECK | gtk4::InputHints::NO_EMOJI)
+        .build();
+    client_id_row.set_text(ctx.settings.borrow().cloudflare_client_id.as_deref().unwrap_or_default());
+    advanced_row.add_row(&client_id_row);
+    advanced_row.connect_expanded_notify(|row| {
+        row.set_subtitle(if row.is_expanded() {
+            "Leave the client ID blank to use the default."
+        } else {
+            ""
+        });
+    });
+    connect_group.add(&advanced_row);
     {
         let providers = providers.clone();
         let connect_group = connect_group.downgrade();
+        let advanced_row = advanced_row.clone();
         let update_hint = move |row: &adw::ComboRow| {
+            let cloudflare = providers.get(row.selected() as usize) == Some(&SyncProvider::Cloudflare);
+            advanced_row.set_visible(cloudflare);
             if let Some(group) = connect_group.upgrade() {
-                let hint = if providers.get(row.selected() as usize) == Some(&SyncProvider::Cloudflare) {
-                    CLOUDFLARE_HINT
-                } else {
-                    INVITE_HINT
-                };
-                group.set_description(Some(hint));
+                group.set_description(Some(if cloudflare { CLOUDFLARE_HINT } else { INVITE_HINT }));
             }
         };
         update_hint(&provider_row);
@@ -829,7 +846,9 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                 return;
             }
             let text = entry.text();
-            let detected = if let Some(link) = parse_link(&text) {
+            let detected = if text.trim().is_empty() {
+                initial_provider
+            } else if let Some(link) = parse_link(&text) {
                 link.preferred_provider().unwrap_or_default()
             } else if let Some(note) = parse_recovery_note(&text) {
                 SyncProvider::infer(&note.server_address).unwrap_or_default()
@@ -1122,7 +1141,23 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
             err_r.set_visible(false);
             let pasted = invite_r.text().to_string();
             let provider = providers.get(provider_row.selected() as usize).copied().unwrap_or_default();
-            match (parse_recovery_note(&pasted), parse_link(&pasted)) {
+            let recovery = parse_recovery_note(&pasted);
+            let link = parse_link(&pasted);
+            if provider == SyncProvider::Cloudflare
+                && (pasted.trim().is_empty() || recovery.is_some() || link.is_some())
+            {
+                if let Err(err) = ctx_sub.save_cloudflare_client_id(&client_id_row.text()) {
+                    err_r.set_subtitle(&err);
+                    err_r.set_visible(true);
+                    advanced_row.set_expanded(true);
+                    client_id_row.grab_focus();
+                    return;
+                }
+                client_id_row.set_text(
+                    ctx_sub.settings.borrow().cloudflare_client_id.as_deref().unwrap_or_default(),
+                );
+            }
+            match (recovery, link) {
                 (None, Some(SyncLink::Pairing(link))) => {
                     let (server, code) = (link.server_address, link.code);
                     busy.set(true);

@@ -127,6 +127,8 @@ internal sealed partial class Host
     public bool Quitting { get; private set; }
     public bool SyncNeedsAttention { get; private set; }
     public bool CanReconnectPrivateSync => SyncNeedsAttention && SavedPrivateProvider is not null;
+    public bool CanReconnectCloudflare => SyncNeedsAttention && SavedPrivateProvider == SyncProvider.Cloudflare;
+    public string CloudflareClientId => _privateSync.CloudflareClientId ?? "";
     private SyncProvider? SavedPrivateProvider => HasAccount && !_serverEndedAccount && Server.Length > 0
         ? _privateSync.SavedProvider(new Uri(Server)) : null;
 
@@ -1266,6 +1268,11 @@ internal sealed partial class Host
 
     public SyncProvider? SuggestedSyncProvider(string text)
     {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return PrivateSyncTransport.IsAvailable(SyncProvider.Cloudflare) ? SyncProvider.Cloudflare : null;
+        }
+
         var (server, hint) = SyncLinks.Parse(text) switch
         {
             InviteLink invite => (invite.ServerAddress, invite.Network),
@@ -1289,24 +1296,36 @@ internal sealed partial class Host
     }
 
     /// <summary>Connects with an invite, a pairing link, a saved recovery key or Cloudflare discovery.</summary>
-    public void Connect(string text, SyncProvider? selected)
+    public void Connect(string text, SyncProvider? selected, string cloudflareClientId)
     {
         if (SyncBusy || !RequireUnlocked(SyncLockedMessage))
         {
             return;
         }
 
+        SyncProvider ResolveProvider(string server, string? hint)
+        {
+            var provider = _privateSync.ResolveProvider(new Uri(server), hint, selected);
+            if (provider == SyncProvider.Cloudflare)
+            {
+                _privateSync.SaveCloudflareClientId(cloudflareClientId);
+            }
+
+            return provider;
+        }
+
         try
         {
-            if (string.IsNullOrWhiteSpace(text) && selected == SyncProvider.Cloudflare)
+            if (string.IsNullOrWhiteSpace(text) && (selected ?? SuggestedSyncProvider(text)) == SyncProvider.Cloudflare)
             {
+                _privateSync.SaveCloudflareClientId(cloudflareClientId);
                 _ = CreateAccountAsync(null, SyncProvider.Cloudflare);
                 return;
             }
 
             if (SyncLinks.ParseRecoveryNote(text) is { } note)
             {
-                var provider = _privateSync.ResolveProvider(new Uri(note.ServerAddress), null, selected);
+                var provider = ResolveProvider(note.ServerAddress, null);
                 _ = RecoveryAsync(note.ServerAddress, note.Key, provider);
                 return;
             }
@@ -1314,11 +1333,11 @@ internal sealed partial class Host
             switch (SyncLinks.Parse(text))
             {
                 case InviteLink invite:
-                    var inviteProvider = _privateSync.ResolveProvider(new Uri(invite.ServerAddress), invite.Network, selected);
+                    var inviteProvider = ResolveProvider(invite.ServerAddress, invite.Network);
                     _ = CreateAccountAsync(invite, inviteProvider);
                     return;
                 case PairingLink pairing:
-                    var pairProvider = _privateSync.ResolveProvider(new Uri(pairing.ServerAddress), null, selected);
+                    var pairProvider = ResolveProvider(pairing.ServerAddress, null);
                     _ = JoinAsync(pairing, pairProvider);
                     return;
                 default:
@@ -1334,7 +1353,7 @@ internal sealed partial class Host
         Changed?.Invoke();
     }
 
-    public async Task ReconnectPrivateSyncAsync()
+    public async Task ReconnectPrivateSyncAsync(string cloudflareClientId)
     {
         if (SyncBusy || !RequireUnlocked(SyncLockedMessage) || !SyncNeedsAttention || SavedPrivateProvider is not { } provider)
         {
@@ -1347,6 +1366,11 @@ internal sealed partial class Host
         var token = _syncCts?.Token ?? CancellationToken.None;
         try
         {
+            if (provider == SyncProvider.Cloudflare)
+            {
+                _privateSync.SaveCloudflareClientId(cloudflareClientId);
+            }
+
             await _privateSync.ReconnectAsync(new Uri(Server), provider, token);
             SyncNow();
         }
