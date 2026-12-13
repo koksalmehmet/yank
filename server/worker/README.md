@@ -1,7 +1,7 @@
 # Host a personal Yank server on Cloudflare
 
 <p align="center">
-  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/koksalmehmet/yank/tree/main/server"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" width="260"></a>
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/koksalmehmet/yank/tree/preview/server"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" width="260"></a>
 </p>
 
 Cloudflare builds Yank and creates its storage in your account. You don’t need a separate server, domain or tunnel. This option is experimental and intended for one small personal library.
@@ -13,9 +13,13 @@ Cloudflare builds Yank and creates its storage in your account. You don’t need
 3. In Yank, open **Devices → Add device** and choose your own server. Select **Cloudflare**, leave the link blank and sign in. Choose only the account that hosts your Worker.
 4. Approve read access to Workers KV for that account. Yank finds the Worker and retrieves its private first-device invitation. To add more devices, use a pairing link from Yank.
 
+### Use your own Cloudflare app
+
+Yank uses its public device registration by default. To use a private one, select **Cloudflare** and enter your [device client ID](../networks/README.md#cloudflare-sign-in) under **Options** or **Advanced**. A Worker needs no server registration.
+
 ### Use a link instead
 
-The bundled [Cloudflare registrations](../networks/README.md#building-the-apps) currently allow only members of the registering account. If you’re outside that account or prefer to skip account access, open the deployed address, such as `https://yank-sync.example.workers.dev`. Select **Open Workers KV** and copy the **First device** value from **YANK_SETUP**. In Yank, paste the link, then choose **Direct** if Yank selected Cloudflare. Anyone with this link can use it once, so keep it private.
+To skip Cloudflare sign-in in Yank, open the deployed address, such as `https://yank-sync.example.workers.dev`. Select **Open Workers KV** and copy the **First device** value from **YANK_SETUP**. In Yank, paste the link, then choose **Direct** if Yank selected Cloudflare. Anyone with this link can use it once, so keep it private.
 
 The invitation expires after 24 hours. If you haven’t connected a device yet, reopen the deployed address after expiry to create a new invitation. Reloading the page won’t replace a valid link.
 

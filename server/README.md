@@ -13,7 +13,7 @@ passkeys and `github.com/coreos/go-oidc/v3` for the optional OIDC gate.
 ## Choose where to run Yank
 
 <p align="center">
-  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/koksalmehmet/yank/tree/main/server"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" width="260"></a>
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/koksalmehmet/yank/tree/preview/server"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" width="260"></a>
 </p>
 
 For Cloudflare hosting, keep the Worker name `yank-sync`. Open the deployed address for instructions to [connect your first device](worker/README.md).
