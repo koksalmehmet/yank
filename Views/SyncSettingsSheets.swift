@@ -464,8 +464,9 @@ struct SyncConnectSheet: View {
                         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         if value.isEmpty {
                             network.choice = .cloudflare
-                        } else if SyncRecoveryKeySheet.savedKey(in: value) != nil {
-                            network.choice = .direct
+                        } else if let saved = SyncRecoveryKeySheet.savedKey(in: value),
+                                  let address = try? SyncServerAddress(saved.address) {
+                            network.select(for: address)
                         } else {
                             network.detect(value)
                         }

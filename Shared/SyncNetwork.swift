@@ -188,7 +188,11 @@ final class SyncNetwork: SyncHTTPTransport {
     func select(for address: SyncServerAddress, hint: String? = nil) {
         if let suggested = SyncNetworkChoice.suggested(for: address, hint: hint) {
             choice = suggested
-        } else if let host = URL(string: address.text)?.host, !SyncNetworkChoice.privateHost(host) {
+        } else if let host = URL(string: address.text)?.host, SyncNetworkChoice.privateHost(host),
+                  let raw = UserDefaults.standard.string(forKey: Self.preference + host),
+                  let saved = SyncNetworkChoice(rawValue: raw), saved == .tailscale || saved == .netbird {
+            choice = saved
+        } else {
             choice = .direct
         }
     }
