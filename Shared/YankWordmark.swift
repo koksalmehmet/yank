@@ -12,28 +12,22 @@ struct YankWordmark: View {
                     .font(.yankHeading(TypeScale.display, prominent: true))
                     .tracking(-TypeScale.display * 0.03)
                     .foregroundStyle(Color.yankSand)
-                Text("Trail")
+                Text("by Istanoz")
                     .font(.yankBody(TypeScale.caption, weight: .bold))
                     .foregroundStyle(Color.yankHighlight)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Yank")
+        .accessibilityLabel("Yank by Istanoz")
     }
 }
 
 struct YankBrandGlyph: View {
-    var mark = YankTile.mark
-
     var body: some View {
-        Image("BrandGlyph")
-            .renderingMode(.template)
+        Image("YankMark")
             .resizable()
             .scaledToFit()
-            .frame(width: mark, height: mark)
-            .foregroundStyle(Color.yankGround)
             .frame(width: YankTile.size, height: YankTile.size)
-            .background(Color.yankHighlight, in: RoundedRectangle(cornerRadius: YankTile.radius))
             .accessibilityHidden(true)
     }
 }

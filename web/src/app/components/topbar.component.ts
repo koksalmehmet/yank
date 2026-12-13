@@ -26,11 +26,11 @@ import { ServerConfigService } from '../services/server-config.service';
         </button>
       }
 
-      <a class="brand" routerLink="/history" [class.desktop-only-nav]="mobileBackLabel()" aria-label="Yank">
+      <a class="brand" routerLink="/history" [class.desktop-only-nav]="mobileBackLabel()" aria-label="Yank by Istanoz">
         <yank-mark />
         <span class="identity-text">
           <span class="brand-name">Yank</span>
-          <span class="brand-word">Trail</span>
+          <span class="brand-word">by Istanoz</span>
         </span>
       </a>
 

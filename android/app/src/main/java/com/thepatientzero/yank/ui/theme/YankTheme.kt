@@ -74,7 +74,6 @@ object YankRadius {
     val field = 14.dp
     val inset = 12.dp
     val keyboardBar = 20.dp
-    val smallTile = 11.dp
 }
 
 object YankType {
@@ -130,8 +129,8 @@ data class YankColors(
     val groundWash = Color.White.copy(alpha = 0.10f)
 }
 
-private val Midnight = Color(0xFF040444)
-private val Tangerine = Color(0xFFFF9B42)
+private val Midnight = Color(0xFF10104A)
+private val Tangerine = Color(0xFFFFAC5D)
 private val Ink = Color(0xFF14110F)
 private val Forest = Color(0xFF0F3D2E)
 private val SafetyTint = Color(0xFFE8F0DE)

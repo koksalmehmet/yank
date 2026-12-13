@@ -34,8 +34,8 @@
   --fill: #E7E1D5;
   --control-border: #847F75;
   --hover: rgba(20, 17, 15, 0.06);
-  --app-ground: #040444;
-  --app-highlight: #FF9B42;
+  --app-ground: #10104A;
+  --app-highlight: #FFAC5D;
   --app-tint: #FFEBD9;
   --late-ink: #A42B18;
   --late-tint: #FFE1D8;
@@ -74,8 +74,6 @@
   --row: 44px;
   --top: 64px;
   --tile: 44px;
-  --tile-mark: 28px;
-  --r-tile: 14px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -152,21 +150,10 @@ textarea:focus-visible,
 }
 
 .tile {
-  display: grid;
-  place-items: center;
-  flex: none;
+  display: block;
   width: var(--tile);
   height: var(--tile);
-  border-radius: var(--r-tile);
-  background: var(--app-highlight);
-}
-
-.tile::before {
-  content: "";
-  width: var(--tile-mark);
-  height: var(--tile-mark);
-  background: var(--app-ground);
-  mask: url("/icons/symbolic.svg") center / contain no-repeat;
+  background: url("/icons/mark-reverse.svg") center / contain no-repeat;
 }
 
 .brand {
@@ -572,6 +559,11 @@ textarea.clip-textarea:focus {
 
 input.text-input.invalid {
   box-shadow: inset 0 0 0 2px var(--late-text);
+}
+
+input.text-input.invalid:focus {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 
 input.text-input::placeholder,
@@ -1135,21 +1127,6 @@ textarea.clip-textarea::placeholder {
   border-radius: var(--r-identity);
   background: var(--app-ground);
   color: var(--sand);
-}
-
-.settings-identity {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  padding: var(--s3) 6px var(--s4);
-}
-
-.settings-foot {
-  margin: auto 0 0;
-  padding: var(--s6) 14px 6px;
-  color: var(--on-ground-2);
-  font: var(--w-display) var(--t-16)/1 var(--font-heading);
-  letter-spacing: -0.02em;
 }
 
 .settings-title {
@@ -1774,11 +1751,6 @@ textarea.clip-textarea::placeholder {
   .settings-body {
     width: 100%;
     max-width: none;
-  }
-
-  .settings-identity,
-  .settings-foot {
-    display: none;
   }
 
   .settings-side {

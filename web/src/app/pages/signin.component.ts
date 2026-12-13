@@ -47,7 +47,7 @@ function buildProviderDiff(
           <yank-mark />
           <div class="identity-text">
             <h1 class="brand-name">Yank</h1>
-            <span class="brand-word">Trail</span>
+            <span class="brand-word">by Istanoz</span>
           </div>
           @if (!editingServer() && !serverConfig.pendingSwitch() && serverHost()) {
             <span class="server-bar">
@@ -120,7 +120,7 @@ function buildProviderDiff(
                 </p>
               }
               <p id="server-help" class="helper-text">
-                Find this address in Yank under Settings → Sync.
+                Find this address in Yank under Settings → Devices.
               </p>
             </div>
 

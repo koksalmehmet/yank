@@ -8,7 +8,7 @@ import UIKit
 /// Keep clip data out of the cover view.
 struct IOSPrivacyCoverView: View {
     var body: some View {
-        Color.yankSurface
+        Color.yankGround
             .ignoresSafeArea()
             .overlay {
                 YankBrandGlyph()
@@ -81,7 +81,7 @@ final class IOSPrivacyCover {
         let key = scene.session.persistentIdentifier
         if let existing = coverWindows[key] { return existing }
 
-        let surface = UIColor(Color.yankSurface)
+        let surface = UIColor(Color.yankGround)
         let host = UIHostingController(rootView: IOSPrivacyCoverView())
         host.view.backgroundColor = surface
 

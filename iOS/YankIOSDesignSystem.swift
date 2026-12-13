@@ -136,23 +136,12 @@ extension View {
 
 extension UIView {
     static func yankSmallTile() -> UIView {
-        let image = UIView()
-        image.backgroundColor = .yankHighlight
-        image.layer.cornerRadius = YankTile.smallRadius
+        let image = UIImageView(image: UIImage(named: "YankMark"))
+        image.contentMode = .scaleAspectFit
         image.isAccessibilityElement = false
-
-        let mark = UIImageView(image: UIImage(named: "BrandGlyph")?.withRenderingMode(.alwaysTemplate))
-        mark.tintColor = .yankGround
-        mark.contentMode = .scaleAspectFit
-        mark.translatesAutoresizingMaskIntoConstraints = false
-        image.addSubview(mark)
         NSLayoutConstraint.activate([
             image.widthAnchor.constraint(equalToConstant: YankTile.smallSize),
-            image.heightAnchor.constraint(equalToConstant: YankTile.smallSize),
-            mark.centerXAnchor.constraint(equalTo: image.centerXAnchor),
-            mark.centerYAnchor.constraint(equalTo: image.centerYAnchor),
-            mark.widthAnchor.constraint(equalToConstant: YankTile.smallMark),
-            mark.heightAnchor.constraint(equalToConstant: YankTile.smallMark)
+            image.heightAnchor.constraint(equalToConstant: YankTile.smallSize)
         ])
         return image
     }

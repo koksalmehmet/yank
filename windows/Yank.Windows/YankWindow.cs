@@ -17,8 +17,7 @@ internal sealed partial class YankWindow
     private const string ConnectFieldName = "Invite link";
     private const string CloudflareClientIdFieldName = "Cloudflare device client ID";
     private const double TitleBarHeight = 32;
-    private const string TrailName = "Trail";
-    private const string SidebarFooter = "Istanoz";
+    private const string BrandByline = "by Istanoz";
     private const double PagePadding = 32;
     private const double SidebarInset = 10;
     private const double SidebarRowInset = 14;
@@ -341,19 +340,9 @@ internal sealed partial class YankWindow
                 menu.Children.Add(button);
             }
 
-            var top = new StackPanel();
-            top.Children.Add(Identity());
-            top.Children.Add(menu);
-            var footer = Widgets.Heading(SidebarFooter, TypeScale.Body, display: true);
-            footer.Foreground = Theme.OnGroundMuted;
-            footer.VerticalAlignment = VerticalAlignment.Bottom;
-            footer.Margin = new Thickness(SidebarRowInset, 0, SidebarRowInset, Space.Sm);
-            var sidebar = new Grid { Padding = new Thickness(SidebarInset, 0, SidebarInset, SidebarInset) };
-            sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            sidebar.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            sidebar.Children.Add(top);
-            Grid.SetRow(footer, 1);
-            sidebar.Children.Add(footer);
+            var sidebar = new StackPanel { Padding = new Thickness(SidebarInset, 0, SidebarInset, SidebarInset) };
+            sidebar.Children.Add(Identity());
+            sidebar.Children.Add(menu);
             var block = new Border
             {
                 Background = Theme.Ground,
@@ -418,11 +407,11 @@ internal sealed partial class YankWindow
     {
         var name = Widgets.Heading("Yank", TypeScale.Heading, display: true);
         name.Foreground = Theme.OnGround;
-        var trail = Widgets.Text(TrailName, TypeScale.Small, strong: true);
-        trail.Foreground = Theme.Highlight;
+        var byline = Widgets.Text(BrandByline, TypeScale.Small, strong: true);
+        byline.Foreground = Theme.Highlight;
         var words = new StackPanel { Spacing = IdentityNameSpacing, VerticalAlignment = VerticalAlignment.Center };
         words.Children.Add(name);
-        words.Children.Add(trail);
+        words.Children.Add(byline);
         var identity = new StackPanel
         {
             Orientation = Orientation.Horizontal,

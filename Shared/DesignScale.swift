@@ -112,9 +112,5 @@ enum TypeScale {
 
 enum YankTile {
     static let size = ControlTarget.touch
-    static let radius = Radius.field
-    static let mark: CGFloat = 28
     static let smallSize: CGFloat = 36
-    static let smallRadius: CGFloat = 11
-    static let smallMark: CGFloat = 22
 }
