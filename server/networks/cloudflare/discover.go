@@ -35,10 +35,15 @@ var (
 	peerID    = regexp.MustCompile(`^yank-sync-[0-9a-f]{32}$`)
 )
 
-// Discover signs in with Cloudflare and returns candidate HTTPS hostnames for
-// yank-sync resources. Verify the Yank service over HTTPS before using a host.
-func Discover(ctx context.Context, clientID string, signIn func(string) error) ([]string, error) {
-	token, err := authorize(ctx, clientID, Scopes, signIn)
+// Only custom hostnames need Tunnel discovery. Standard Worker links can
+// be checked against the account's Worker subdomain using metadata alone.
+func discover(ctx context.Context, clientID, host string, signIn func(string) error) ([]string, error) {
+	workerOnly := isWorkerHost(host)
+	scopes := Scopes
+	if workerOnly {
+		scopes = workerScopes
+	}
+	token, err := authorize(ctx, clientID, scopes, signIn)
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +62,14 @@ func Discover(ctx context.Context, clientID string, signIn func(string) error) (
 			continue
 		}
 		accountPath := "/accounts/" + account.ID
+		if workerOnly {
+			origin, err := workerOrigin(ctx, token, accountPath)
+			if origin != "" {
+				hosts = append(hosts, origin)
+			}
+			lookupError = errors.Join(lookupError, err)
+			continue
+		}
 		tunnels, tunnelErr := tunnelHosts(ctx, token, accountPath)
 		workers, workerErr := workerHosts(ctx, token, accountPath)
 		hosts = append(hosts, tunnels...)
@@ -332,7 +345,7 @@ func Start(ctx context.Context, events *json.Encoder, clientID, host string) err
 	if host == "" {
 		return firstDevice(ctx, events, clientID)
 	}
-	hosts, err := Discover(ctx, clientID, func(link string) error { return events.Encode(map[string]string{"signIn": link}) })
+	hosts, err := discover(ctx, clientID, host, func(link string) error { return events.Encode(map[string]string{"signIn": link}) })
 	if !slices.Contains(hosts, host) {
 		if err != nil {
 			return err

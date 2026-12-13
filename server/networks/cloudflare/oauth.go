@@ -30,8 +30,9 @@ const (
 	deviceClientID = "ab81c5a54b7bc005b200cbec6178b1d3"
 	serverClientID = "8b71981c472de37fcb26cd67902debe2"
 
-	// Scopes is the read-only scope set to register with Cloudflare.
-	Scopes = "account-settings.read argotunnel.read workers-scripts.metadata_read"
+	workerScopes = "account-settings.read workers-scripts.metadata_read"
+	// Custom domains can belong to a Tunnel or a Worker.
+	Scopes = workerScopes + " argotunnel.read"
 
 	signInTimeout   = 3 * time.Minute
 	callbackTimeout = 5 * time.Second

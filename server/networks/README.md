@@ -46,11 +46,11 @@ The native apps carry the network code. A web browser requires an already reacha
 
 | Role | Required scopes | Optional scopes |
 | --- | --- | --- |
-| Device | `account-settings.read`, `workers-scripts.metadata_read` | `argotunnel.read` for discovery, `workers-kv-storage.read` for the first Worker device |
+| Device | `account-settings.read`, `workers-scripts.metadata_read` | `argotunnel.read` for custom hostnames and tunnels, `workers-kv-storage.read` for the first Worker device |
 | Tunnel server | `account-settings.read`, `argotunnel.write` | `zone.read`, `dns.write` for creating a hostname |
 
 - On a device, choose **Cloudflare** in the connection picker. Open **Options** or **Advanced** and enter the device client ID. Save or continue to connect. The ID stays on this device. Clear the field to restore the default.
-- On your tunnel server, export `YANK_CLOUDFLARE_OPERATOR_ID` before starting Compose. If the container already exists, run `docker compose up -d` with the same Compose files and project name. This changes future registration requests and keeps the existing connector. Unset the variable and repeat to restore the default.
+- On your tunnel server, export `YANK_CLOUDFLARE_OPERATOR_ID` before starting Compose. If the container already exists, run `docker compose up -d` with the same Compose files and project name. This changes future registration requests and keeps the existing connector. Unset the variable and repeat to restore the image’s default. Rebuild once if your image predates runtime overrides and includes an older custom ID.
 
 First-device setup requests permission to read Workers KV across the selected account. Yank uses it to retrieve the **First device** invitation in the Worker’s **YANK_SETUP** storage. Ordinary pairing and tunnel discovery do not request KV access.
 
