@@ -12,6 +12,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/koksalmehmet/yank/server/internal/mesh"
 	"github.com/koksalmehmet/yank/server/internal/syncapp"
@@ -23,6 +25,21 @@ import (
 // discover servers read-only. Only the server can request a connector.
 var clientID, operatorID string
 
+var cloudflareID = regexp.MustCompile("^[0-9a-f]{32}$")
+
+// Only explicit local settings may override the bundled public identifiers.
+// An invitation never controls which application asks for account access.
+func registration(key, builtIn string) (string, error) {
+	id := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if id == "" {
+		return builtIn, nil
+	}
+	if !cloudflareID.MatchString(id) {
+		return "", fmt.Errorf("%s must be a 32-character hexadecimal Cloudflare client ID", key)
+	}
+	return id, nil
+}
+
 type tunnel struct{}
 
 func (tunnel) Provider() string { return "cloudflare" }
@@ -30,7 +47,11 @@ func (tunnel) Provider() string { return "cloudflare" }
 func main() {
 	if len(os.Args) == 4 && os.Args[1] == "client" {
 		mesh.Client(func(ctx context.Context, events *json.Encoder, dir, host string) error {
-			return cloudflare.Start(ctx, events, clientID, host)
+			id, err := registration("YANK_CLOUDFLARE_CLIENT_ID", clientID)
+			if err != nil {
+				return err
+			}
+			return cloudflare.Start(ctx, events, id, host)
 		})
 		return
 	}
@@ -56,6 +77,10 @@ func (tunnel) Address(cfg syncserver.Config) (string, error) {
 	return "https://" + string(host), nil
 }
 func (tunnel) Open(ctx context.Context, cfg syncserver.Config) (net.Listener, string, error) {
+	id, err := registration("YANK_CLOUDFLARE_OPERATOR_ID", operatorID)
+	if err != nil {
+		return nil, "", err
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, "", err
@@ -70,7 +95,7 @@ func (tunnel) Open(ctx context.Context, cfg syncserver.Config) (net.Listener, st
 	ready := make(chan string, 1)
 	failed := make(chan error, 1)
 	go func() {
-		err := cloudflare.RunTunnel(ctx, cfg.DataDir, operatorID, filepath.Join(filepath.Dir(exe), "cloudflared"), func(link string) error {
+		err := cloudflare.RunTunnel(ctx, cfg.DataDir, id, filepath.Join(filepath.Dir(exe), "cloudflared"), func(link string) error {
 			if err := os.WriteFile(login, []byte(link), 0600); err != nil {
 				return err
 			}

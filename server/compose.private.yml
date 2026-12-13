@@ -5,7 +5,6 @@ services:
       dockerfile: networks/Dockerfile
       args:
         NETWORK: ${YANK_NETWORK:-tailscale}
-        YANK_CLOUDFLARE_OPERATOR_ID: ${YANK_CLOUDFLARE_OPERATOR_ID:-}
     volumes:
       - yank-private:/state
     read_only: true
