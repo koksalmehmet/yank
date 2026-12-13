@@ -749,7 +749,7 @@ private fun JoinDevice(
                         modifier = Modifier.padding(horizontal = YankSpace.s4),
                     )
                     Spacer(Modifier.height(YankSpace.s3))
-                    NetworkProviderPicker(provider) { provider = it }
+                    NetworkProviderPicker(syncEngine, provider) { provider = it }
                 }
                 PrimaryButton(
                     label = "Connect",

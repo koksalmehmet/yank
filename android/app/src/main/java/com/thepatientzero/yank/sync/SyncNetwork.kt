@@ -46,6 +46,21 @@ internal class SyncNetwork(context: Context) {
     private val lock = Mutex()
     private var active: Bridge? = null
 
+    fun cloudflareClientId(): String = preferences.getString(CLOUDFLARE_CLIENT_ID, null).orEmpty()
+
+    suspend fun setCloudflareClientId(value: String) = withContext(Dispatchers.IO) {
+        val clientId = value.trim()
+        require(clientId.isEmpty() || cloudflareClientIdPattern.matches(clientId)) {
+            "Enter 32 characters using 0–9 and A–F."
+        }
+        lock.withLock {
+            val edit = preferences.edit()
+            if (clientId.isEmpty()) edit.remove(CLOUDFLARE_CLIENT_ID)
+            else edit.putString(CLOUDFLARE_CLIENT_ID, clientId.lowercase())
+            if (!edit.commit()) throw IOException("Could not save the Cloudflare client ID.")
+        }
+    }
+
     fun providerFor(address: String, hint: String? = null): SyncNetworkProvider {
         val host = privateNetworkHost(URI(address)) ?: return SyncNetworkProvider.Direct
         val stored = SyncNetworkProvider.entries.firstOrNull { it.id == preferences.getString(host, null) }
@@ -150,11 +165,16 @@ internal class SyncNetwork(context: Context) {
         openSignIn: ((String) -> Unit)?,
         use: (JSONObject, Connection, AtomicBoolean) -> T,
     ): T {
+        val clientId = if (provider == SyncNetworkProvider.Cloudflare) {
+            cloudflareClientId().ifEmpty { BuildConfig.YANK_CLOUDFLARE_CLIENT_ID }
+        } else {
+            ""
+        }
         val events = Channel<JSONObject>(Channel.UNLIMITED)
         val failed = AtomicBoolean()
         val state = File(stateRoot, provider.id)
         val connection = try {
-            Yanknet.connect(provider.id, state.absolutePath, host, BuildConfig.YANK_CLOUDFLARE_CLIENT_ID) { payload ->
+            Yanknet.connect(provider.id, state.absolutePath, host, clientId) { payload ->
                 val event = try {
                     JSONObject(payload)
                 } catch (_: JSONException) {
@@ -238,6 +258,8 @@ internal class SyncNetwork(context: Context) {
         private const val MAX_PORT = 65535
         private const val CONNECT_MS = 180_000L
         private const val RECONNECT_MS = 35_000L
+        private const val CLOUDFLARE_CLIENT_ID = "cloudflare_client_id"
+        private val cloudflareClientIdPattern = Regex("[0-9a-fA-F]{32}")
         private val meshName = Regex("^yank-sync-[a-f0-9]{32}\\.")
         private val dnsName = Regex("[a-z0-9-]+(?:\\.[a-z0-9-]+)*")
         private val numericHost = Regex("[0-9.]+")

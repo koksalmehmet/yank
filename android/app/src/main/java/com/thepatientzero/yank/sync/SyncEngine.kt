@@ -334,6 +334,10 @@ class SyncEngine(
     internal fun networkProvider(link: SyncLink): SyncNetworkProvider =
         http.network.providerFor(link.serverAddress, (link as? SyncInviteLink)?.networkHint)
 
+    internal fun cloudflareClientId(): String = http.network.cloudflareClientId()
+
+    internal suspend fun setCloudflareClientId(value: String) = http.network.setCloudflareClientId(value)
+
     internal suspend fun connectFirstDevice(
         invite: SyncInviteLink?,
         provider: SyncNetworkProvider,
