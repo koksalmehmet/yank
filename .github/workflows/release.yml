@@ -150,6 +150,12 @@ jobs:
           bash scripts/extract_release_notes.sh "$RELEASE_TAG" > "$RUNNER_TEMP/release-notes.md"
           echo "RELEASE_NOTES_FILE=$RUNNER_TEMP/release-notes.md" >> "$GITHUB_ENV"
 
+      - name: Install Go for the embedded networks
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/networks/mobile/go.mod
+          cache: false
+
       - name: Install pinned XcodeGen before loading signing secrets
         run: scripts/install_xcodegen.sh
 
