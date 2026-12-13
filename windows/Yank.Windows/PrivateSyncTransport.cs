@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
 using Yank.Core;
 
 namespace Yank.Windows;
@@ -29,6 +30,9 @@ internal sealed class PrivateSyncTransport : IDisposable
     private const string NotFoundMessage = "The server was not found on that network.";
     private const string ConnectionMessage = "Could not connect to the private network.";
     private const string SignInMessage = "Reconnect from Devices to sign in to your private network.";
+    private const string CloudflareClientIdKey = "sync.cloudflare.clientId";
+    private const string CloudflareClientIdEnvironment = "YANK_CLOUDFLARE_CLIENT_ID";
+    private const int CloudflareClientIdLength = 32;
     private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromMinutes(3);
     private static readonly Regex PeerName = new(@"\Ayank-sync-[0-9a-f]{32}\.", RegexOptions.CultureInvariant);
     private static readonly Regex WorkerName = new(@"\Ayank-sync\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.workers\.dev\z", RegexOptions.CultureInvariant);
@@ -41,6 +45,40 @@ internal sealed class PrivateSyncTransport : IDisposable
     private readonly HashSet<Process> _children = [];
 
     public PrivateSyncTransport(YankDatabase database) => _database = database;
+
+    public string? CloudflareClientId => _database.GetSetting(CloudflareClientIdKey);
+
+    public void SaveCloudflareClientId(string text)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.Length != 0 && (trimmed.Length != CloudflareClientIdLength || !trimmed.All(char.IsAsciiHexDigit)))
+        {
+            throw new HttpRequestException("Enter a 32-character Cloudflare client ID using only 0–9 and A–F.");
+        }
+
+        var clientId = trimmed.Length == 0 ? null : trimmed.ToLowerInvariant();
+        try
+        {
+            if (CloudflareClientId == clientId)
+            {
+                return;
+            }
+
+            if (clientId is null)
+            {
+                _database.DeleteSetting(CloudflareClientIdKey);
+            }
+            else
+            {
+                _database.SetSetting(CloudflareClientIdKey, clientId);
+            }
+        }
+        catch (SqliteException ex)
+        {
+            Log.Write("Settings", ex);
+            throw new HttpRequestException("Could not save the Cloudflare client ID. Try again.");
+        }
+    }
 
     public static bool IsAvailable(SyncProvider provider) =>
         provider == SyncProvider.Direct || File.Exists(HelperPath(provider));
@@ -131,7 +169,8 @@ internal sealed class PrivateSyncTransport : IDisposable
         attempt.CancelAfter(ConnectionTimeout);
         try
         {
-            var ready = await StartAsync("", SyncProvider.Cloudflare, allowSignIn: true, attempt.Token).ConfigureAwait(false);
+            var clientId = CloudflareClientId;
+            var ready = await StartAsync("", SyncProvider.Cloudflare, allowSignIn: true, clientId, attempt.Token).ConfigureAwait(false);
             var invite = ready.Invite ?? throw new HttpRequestException(ConnectionMessage);
             var origin = new Uri(invite.ServerAddress);
 
@@ -147,7 +186,7 @@ internal sealed class PrivateSyncTransport : IDisposable
                         CloseRoute(existing);
                     }
 
-                    _routes.Add(origin.IdnHost, new Route(SyncProvider.Cloudflare, new HttpMessageInvoker(CreateHandler())));
+                    _routes.Add(origin.IdnHost, new Route(SyncProvider.Cloudflare, new HttpMessageInvoker(CreateHandler()), CloudflareClientId: clientId));
                     _database.SetSetting(ProviderKey(origin), SyncProvider.Cloudflare.ToString());
                 }
             }
@@ -204,12 +243,13 @@ internal sealed class PrivateSyncTransport : IDisposable
             await _routeGate.WaitAsync(attempt.Token).ConfigureAwait(false);
             try
             {
+                var clientId = provider == SyncProvider.Cloudflare ? CloudflareClientId : null;
                 lock (_children)
                 {
                     attempt.Token.ThrowIfCancellationRequested();
                     if (_routes.TryGetValue(host, out var route))
                     {
-                        if (route.Provider == provider && route.IsActive)
+                        if (route.Provider == provider && route.CloudflareClientId == clientId && route.IsActive)
                         {
                             return route;
                         }
@@ -219,7 +259,7 @@ internal sealed class PrivateSyncTransport : IDisposable
                     }
                 }
 
-                var ready = await StartAsync(host, provider, allowSignIn, attempt.Token).ConfigureAwait(false);
+                var ready = await StartAsync(host, provider, allowSignIn, clientId, attempt.Token).ConfigureAwait(false);
                 var connected = ready.Route ?? throw new HttpRequestException(ConnectionMessage);
                 lock (_children)
                 {
@@ -245,7 +285,8 @@ internal sealed class PrivateSyncTransport : IDisposable
         }
     }
 
-    private async Task<(Route? Route, InviteLink? Invite)> StartAsync(string host, SyncProvider provider, bool allowSignIn, CancellationToken token)
+    private async Task<(Route? Route, InviteLink? Invite)> StartAsync(
+        string host, SyncProvider provider, bool allowSignIn, string? cloudflareClientId, CancellationToken token)
     {
         var name = provider.ToString().ToLowerInvariant();
         var executable = HelperPath(provider);
@@ -269,6 +310,11 @@ internal sealed class PrivateSyncTransport : IDisposable
         foreach (var argument in new[] { "client", directory, host })
         {
             start.ArgumentList.Add(argument);
+        }
+
+        if (provider == SyncProvider.Cloudflare && cloudflareClientId is not null)
+        {
+            start.Environment[CloudflareClientIdEnvironment] = cloudflareClientId;
         }
 
         Process? child = null;
@@ -336,7 +382,7 @@ internal sealed class PrivateSyncTransport : IDisposable
 
                 if (provider == SyncProvider.Cloudflare && message is { Local: null, Leaf: null, Session: null })
                 {
-                    return (new Route(provider, new HttpMessageInvoker(CreateHandler())), null);
+                    return (new Route(provider, new HttpMessageInvoker(CreateHandler()), CloudflareClientId: cloudflareClientId), null);
                 }
 
                 if (provider == SyncProvider.Cloudflare || !TryEndpoint(message.Local, out var endpoint)
@@ -445,7 +491,9 @@ internal sealed class PrivateSyncTransport : IDisposable
 
     private sealed record HelperEvent(string? SignIn, string? Error, string? Host, string? Local, string? Leaf, string? Session, string? Invite);
 
-    private sealed record Route(SyncProvider Provider, HttpMessageInvoker Http, Uri? Local = null, string? Session = null, Process? Child = null)
+    private sealed record Route(
+        SyncProvider Provider, HttpMessageInvoker Http, Uri? Local = null, string? Session = null,
+        Process? Child = null, string? CloudflareClientId = null)
     {
         public bool Failed { get; set; }
         public bool IsActive => !Failed && (Child is null || !Child.HasExited);

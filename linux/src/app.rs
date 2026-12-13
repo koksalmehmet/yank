@@ -325,6 +325,20 @@ impl AppContext {
         }
     }
 
+    pub fn save_cloudflare_client_id(&self, text: &str) -> Result<(), String> {
+        let client_id = private::normalize_cloudflare_client_id(text).map_err(|err| err.to_string())?;
+        let mut settings = self.settings.borrow_mut();
+        if settings.cloudflare_client_id != client_id {
+            let previous = std::mem::replace(&mut settings.cloudflare_client_id, client_id);
+            if let Err(err) = save_settings(&settings) {
+                settings.cloudflare_client_id = previous;
+                eprintln!("yank: could not save the Cloudflare client ID: {err}");
+                return Err("Could not save the Cloudflare client ID. Try again.".to_string());
+            }
+        }
+        Ok(())
+    }
+
     pub fn capture_clipboard_now(&self) {
         self.clipboard.capture_now(&self.storage, &self.settings);
     }
@@ -1199,9 +1213,10 @@ impl AppContext {
             on_done(Err("Account creation is already in progress.".to_string()));
             return;
         }
+        let client_id = self.settings.borrow().cloudflare_client_id.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
-            let _ = tx.send(private::discover_cloudflare().await);
+            let _ = tx.send(private::discover_cloudflare(client_id.as_deref()).await);
         });
         let this = self.clone();
         let mut callback = Some(on_done);
@@ -1310,14 +1325,19 @@ impl AppContext {
         self.enrollment_reserved.set(true);
         let device_id = settings.device_id();
         let device_name = settings.device_name.clone();
+        let client_id = settings.cloudflare_client_id;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         self.runtime.spawn(async move {
+            let client = if cloudflare_validated {
+                SyncClient::reconnect(&norm, provider)
+            } else {
+                SyncClient::new(&norm, provider, client_id)
+            };
             run_enroll(
                 tx,
                 norm,
-                provider,
+                client,
                 enrol_token,
-                cloudflare_validated,
                 device_id,
                 device_name,
                 reuse_account,
@@ -1454,9 +1474,10 @@ impl AppContext {
     ) {
         let device_id = self.settings.borrow().device_id();
         let device_name = self.settings.borrow().device_name.clone();
+        let client_id = self.settings.borrow().cloudflare_client_id.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
-            let res = match SyncClient::new(&server_address, provider) {
+            let res = match SyncClient::new(&server_address, provider, client_id) {
                 Ok(client) => {
                     SyncSession::join_with_recovery_key(client, &recovery_key, device_id, device_name).await
                 }
@@ -1525,10 +1546,11 @@ impl AppContext {
         }
         let device_id = self.settings.borrow().device_id();
         let device_name = self.settings.borrow().device_name.clone();
+        let client_id = self.settings.borrow().cloudflare_client_id.clone();
         let (step_tx, mut step_rx) = tokio::sync::mpsc::unbounded_channel();
         let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
         let handle = self.runtime.spawn(async move {
-            let client = match SyncClient::new(&server_address, provider) {
+            let client = match SyncClient::new(&server_address, provider, client_id) {
                 Ok(client) => client,
                 Err(err) => {
                     let _ = done_tx.send(Err(err.to_string()));
@@ -2426,19 +2448,14 @@ fn logged<T>(what: &str, res: Result<T, SyncError>) -> Option<T> {
 async fn run_enroll(
     tx: tokio::sync::mpsc::UnboundedSender<EnrollNote>,
     norm: String,
-    provider: SyncProvider,
+    client: Result<SyncClient, crate::sync::client::SyncApiError>,
     enrol_token: String,
-    cloudflare_validated: bool,
     device_id: [u8; ID_SIZE],
     device_name: String,
     reuse_account: Option<String>,
 ) {
     let client = match async {
-        let client = if cloudflare_validated {
-            SyncClient::reconnect(&norm, provider)?
-        } else {
-            SyncClient::new(&norm, provider)?
-        };
+        let client = client?;
         client.connect_from_form().await?;
         Ok::<_, crate::sync::client::SyncApiError>(client)
     }.await {

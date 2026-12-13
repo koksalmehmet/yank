@@ -20,7 +20,24 @@ use url::Url;
 const EVENT_BYTES: u64 = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const PRIVATE_KEY_HEX_LENGTH: usize = 32;
+const CLOUDFLARE_CLIENT_ID_LENGTH: usize = 32;
+const CLOUDFLARE_CLIENT_ID_ENV: &str = "YANK_CLOUDFLARE_CLIENT_ID";
 pub(super) const SESSION_HEADER: &str = "yank-local-session";
+
+pub fn normalize_cloudflare_client_id(text: &str) -> Result<Option<String>, SyncApiError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() != CLOUDFLARE_CLIENT_ID_LENGTH
+        || !trimmed.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(SyncApiError::PrivateNetwork(
+            "Enter a 32-character Cloudflare client ID using only 0–9 and A–F.",
+        ));
+    }
+    Ok(Some(trimmed.to_ascii_lowercase()))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,7 +92,7 @@ impl SyncProvider {
     }
 
     pub fn validate_address(self, address: &str) -> Result<(), SyncApiError> {
-        PrivateRoute::new(address, self, false).map(|_| ())
+        PrivateRoute::new(address, self, false, None).map(|_| ())
     }
 
     fn helper(self) -> Option<&'static str> {
@@ -89,9 +106,9 @@ impl SyncProvider {
 }
 
 pub(super) struct PrivateRoute {
-    helper: &'static str,
     host: String,
     provider: SyncProvider,
+    cloudflare_client_id: Option<String>,
     connection: Mutex<Option<Connection>>,
 }
 
@@ -128,6 +145,7 @@ impl PrivateRoute {
         server: &str,
         provider: SyncProvider,
         previously_validated: bool,
+        cloudflare_client_id: Option<String>,
     ) -> Result<Option<Self>, SyncApiError> {
         let url = Url::parse(server).map_err(|_| connection_error())?;
         let host = url.host_str().ok_or_else(connection_error)?;
@@ -137,7 +155,7 @@ impl PrivateRoute {
                 "This link does not match the selected connection.",
             ));
         }
-        let Some(helper) = provider.helper() else {
+        if provider == SyncProvider::Direct {
             return if private_peer {
                 Err(SyncApiError::PrivateNetwork(
                     "Choose Tailscale or NetBird for this server.",
@@ -145,7 +163,7 @@ impl PrivateRoute {
             } else {
                 Ok(None)
             };
-        };
+        }
         if url.scheme() != "https" || url.port_or_known_default() != Some(443) {
             return Err(SyncApiError::PrivateNetwork(
                 "This connection requires an HTTPS link on port 443.",
@@ -164,9 +182,9 @@ impl PrivateRoute {
         let connection = (previously_validated && provider == SyncProvider::Cloudflare)
             .then_some(Connection::ValidatedHttps);
         Ok(Some(Self {
-            helper,
             host: host.to_owned(),
             provider,
+            cloudflare_client_id,
             connection: Mutex::new(connection),
         }))
     }
@@ -216,7 +234,8 @@ impl PrivateRoute {
         allow_sign_in: bool,
         client_builder: ClientBuilder,
     ) -> Result<Connection, SyncApiError> {
-        let (child, mut events) = start_helper(self.helper, &self.host)?;
+        let (child, mut events) =
+            start_helper(self.provider, &self.host, self.cloudflare_client_id.as_deref())?;
         let mut line = Vec::new();
         loop {
             let event = read_event(&mut events, &mut line).await?;
@@ -324,9 +343,9 @@ fn is_worker_host(host: &str) -> bool {
         })
 }
 
-pub async fn discover_cloudflare() -> Result<InviteLink, SyncApiError> {
+pub async fn discover_cloudflare(client_id: Option<&str>) -> Result<InviteLink, SyncApiError> {
     tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let (_child, mut events) = start_helper("yank-cloudflare", "")?;
+        let (_child, mut events) = start_helper(SyncProvider::Cloudflare, "", client_id)?;
         let mut line = Vec::new();
         loop {
             let Event { sign_in, error, host, local, leaf, session, invite } =
@@ -363,9 +382,11 @@ pub async fn discover_cloudflare() -> Result<InviteLink, SyncApiError> {
 }
 
 fn start_helper(
-    helper: &str,
+    provider: SyncProvider,
     host: &str,
+    cloudflare_client_id: Option<&str>,
 ) -> Result<(Child, BufReader<tokio::process::ChildStdout>), SyncApiError> {
+    let helper = provider.helper().ok_or_else(connection_error)?;
     let executable = std::env::current_exe()
         .map_err(|_| connection_error())?
         .with_file_name(helper);
@@ -377,7 +398,13 @@ fn start_helper(
             "This Yank installation is missing the selected connection helper.",
         ));
     }
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    if provider == SyncProvider::Cloudflare
+        && let Some(client_id) = cloudflare_client_id
+    {
+        command.env(CLOUDFLARE_CLIENT_ID_ENV, client_id);
+    }
+    let mut child = command
         .arg("client")
         .arg(state_directory(helper)?)
         .arg(host)
