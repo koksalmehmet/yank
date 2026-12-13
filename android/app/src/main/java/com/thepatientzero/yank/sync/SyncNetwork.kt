@@ -36,11 +36,7 @@ internal enum class SyncNetworkProvider(val id: String, val label: String) {
     Direct("direct", "Direct"),
     Tailscale("tailscale", "Tailscale"),
     NetBird("netbird", "NetBird"),
-    Cloudflare("cloudflare", "Cloudflare");
-
-    companion object {
-        val available = entries.filter { it != Cloudflare || BuildConfig.YANK_CLOUDFLARE_CLIENT_ID.isNotEmpty() }
-    }
+    Cloudflare("cloudflare", "Cloudflare")
 }
 
 /** The account and all of its proofs keep using the original server address. */
@@ -52,16 +48,15 @@ internal class SyncNetwork(context: Context) {
 
     fun providerFor(address: String, hint: String? = null): SyncNetworkProvider {
         val host = privateNetworkHost(URI(address)) ?: return SyncNetworkProvider.Direct
-        val stored = SyncNetworkProvider.available.firstOrNull { it.id == preferences.getString(host, null) }
+        val stored = SyncNetworkProvider.entries.firstOrNull { it.id == preferences.getString(host, null) }
         return stored?.takeUnless { it == SyncNetworkProvider.Direct && isMeshPeer(host) }
-            ?: SyncNetworkProvider.available.firstOrNull { it.id == hint }
+            ?: SyncNetworkProvider.entries.firstOrNull { it.id == hint }
             ?: inferredProvider(host)
             ?: SyncNetworkProvider.Direct
     }
 
     suspend fun discoverCloudflareInvite(openSignIn: (String) -> Unit): SyncInviteLink = withContext(Dispatchers.IO) {
         val provider = SyncNetworkProvider.Cloudflare
-        require(provider in SyncNetworkProvider.available) { "This connection is unavailable in this app." }
         lock.withLock {
             withNativeConnection("", provider, openSignIn) { event, _, _ ->
                 val host = event.opt("host") as? String
@@ -90,7 +85,6 @@ internal class SyncNetwork(context: Context) {
                 return@withLock
             }
             require(host != null) { "Enter an HTTPS server name on port 443." }
-            require(provider in SyncNetworkProvider.available) { "This connection is unavailable in this app." }
             require(provider != SyncNetworkProvider.Cloudflare || !isMeshPeer(origin.host)) {
                 "Choose Tailscale or NetBird for this server."
             }
@@ -262,9 +256,7 @@ internal class SyncNetwork(context: Context) {
         private fun isMeshPeer(host: String?): Boolean = host?.trimEnd('.')?.let(meshName::containsMatchIn) == true
 
         private fun inferredProvider(host: String): SyncNetworkProvider? =
-            meshProvider(host) ?: SyncNetworkProvider.Cloudflare.takeIf {
-                it in SyncNetworkProvider.available && isCloudflareHost(host)
-            }
+            meshProvider(host) ?: SyncNetworkProvider.Cloudflare.takeIf { isCloudflareHost(host) }
 
         fun acceptsLink(address: String): Boolean {
             val uri = URI(address)

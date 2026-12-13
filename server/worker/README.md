@@ -15,7 +15,7 @@ Cloudflare builds Yank and creates its storage in your account. You don’t need
 
 ### Use a link instead
 
-If your app lacks [Cloudflare sign-in](../networks/README.md#building-the-apps) or you prefer to skip account access, open the deployed address, such as `https://yank-sync.example.workers.dev`. Select **Open Workers KV** and copy the **First device** value from **YANK_SETUP**. In Yank, choose **Direct** and paste the link. Anyone with this link can use it once, so keep it private.
+The bundled [Cloudflare registrations](../networks/README.md#building-the-apps) currently allow only members of the registering account. If you’re outside that account or prefer to skip account access, open the deployed address, such as `https://yank-sync.example.workers.dev`. Select **Open Workers KV** and copy the **First device** value from **YANK_SETUP**. In Yank, paste the link, then choose **Direct** if Yank selected Cloudflare. Anyone with this link can use it once, so keep it private.
 
 The invitation expires after 24 hours. If you haven’t connected a device yet, reopen the deployed address after expiry to create a new invitation. Reloading the page won’t replace a valid link.
 

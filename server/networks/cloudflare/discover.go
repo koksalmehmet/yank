@@ -326,6 +326,9 @@ func readJSON(request *http.Request, operation string, result any) error {
 }
 
 func Start(ctx context.Context, events *json.Encoder, clientID, host string) error {
+	if clientID == "" {
+		clientID = deviceClientID
+	}
 	if host == "" {
 		return firstDevice(ctx, events, clientID)
 	}

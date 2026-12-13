@@ -40,8 +40,8 @@
     <Content Include="Assets\Fonts\**\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Native\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <SyncProvider Include="tailscale;netbird" />
-    <SyncProvider Include="cloudflare" Condition="'$(YANK_CLOUDFLARE_CLIENT_ID)' != ''">
-      <Flags>-ldflags="-X main.clientID=$(YANK_CLOUDFLARE_CLIENT_ID)"</Flags>
+    <SyncProvider Include="cloudflare">
+      <Flags Condition="'$(YANK_CLOUDFLARE_CLIENT_ID)' != ''">-ldflags="-X main.clientID=$(YANK_CLOUDFLARE_CLIENT_ID)"</Flags>
     </SyncProvider>
     <Content Include="@(SyncProvider->'Native/yank-%(Identity).exe')" Link="%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

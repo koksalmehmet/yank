@@ -39,7 +39,7 @@ enum SyncNetworkChoice: String, CaseIterable {
             if hint == "netbird" { return .netbird }
             if host.hasSuffix(".ts.net") { return .tailscale }
             if host.hasSuffix(".netbird.cloud") { return .netbird }
-        } else if !cloudflareID.isEmpty && (hint == "cloudflare" || workerHost(host)) {
+        } else if hint == "cloudflare" || workerHost(host) {
             return .cloudflare
         }
         return nil
@@ -66,9 +66,7 @@ struct SyncNetworkPicker: View {
             Picker("Connect via", selection: selection) {
                 if scanChoice != nil { Text("Automatic").tag(nil as SyncNetworkChoice?) }
                 ForEach(SyncNetworkChoice.allCases, id: \.self) { item in
-                    if item != .cloudflare || !SyncNetworkChoice.cloudflareID.isEmpty {
-                        Text(item.title).tag(Optional(item))
-                    }
+                    Text(item.title).tag(Optional(item))
                 }
             }
             .labelsHidden()
@@ -175,9 +173,6 @@ final class SyncNetwork: SyncHTTPTransport {
     }
 
     func firstDevice() async throws -> SyncInviteLink {
-        guard !SyncNetworkChoice.cloudflareID.isEmpty else {
-            throw Failure(message: "Cloudflare sign-in is unavailable. Use a link with Direct.")
-        }
         stop()
         signInRequired = nil
         let route = try await start(.cloudflare, host: "", interactive: true)

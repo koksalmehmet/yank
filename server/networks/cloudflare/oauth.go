@@ -25,8 +25,13 @@ const (
 	callbackPath    = "/cloudflare/callback"
 	// RedirectURI is the exact redirect URL to register with Cloudflare.
 	RedirectURI = "http://" + callbackAddress + callbackPath
+	// Public PKCE identifiers, shared by all builds. Operators can override
+	// these independently when using their own Cloudflare registrations.
+	deviceClientID = "ab81c5a54b7bc005b200cbec6178b1d3"
+	serverClientID = "8b71981c472de37fcb26cd67902debe2"
+
 	// Scopes is the read-only scope set to register with Cloudflare.
-	Scopes = "account-settings.read argotunnel.read workers-scripts.read"
+	Scopes = "account-settings.read argotunnel.read workers-scripts.metadata_read"
 
 	signInTimeout   = 3 * time.Minute
 	callbackTimeout = 5 * time.Second
@@ -72,7 +77,7 @@ func receiveCode(ctx context.Context, state, authorizationURL, scopes string, si
 	address := callbackAddress
 	// Only the operator image sets this flag. Docker publishes this single
 	// callback on the host's loopback. The registered redirect remains fixed.
-	if scopes == TunnelScopes && os.Getenv("YANK_CONTAINER_CALLBACK") == "1" {
+	if (scopes == TunnelScopes || scopes == ProvisionScopes) && os.Getenv("YANK_CONTAINER_CALLBACK") == "1" {
 		address = "0.0.0.0:45793"
 	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", address)

@@ -19,7 +19,7 @@ import (
 
 // Only the explicit first-device action needs KV access. Ordinary discovery
 // and Tunnel sign-in never request it. The OAuth grant stays in this process.
-const setupScopes = "account-settings.read workers-scripts.read workers-kv-storage.read"
+const setupScopes = "account-settings.read workers-scripts.metadata_read workers-kv-storage.read"
 
 func firstDevice(ctx context.Context, events *json.Encoder, clientID string) error {
 	token, err := authorize(ctx, clientID, setupScopes, func(link string) error {

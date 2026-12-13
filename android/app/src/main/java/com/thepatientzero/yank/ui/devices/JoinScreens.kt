@@ -280,7 +280,7 @@ internal fun NetworkProviderPicker(
         )
         DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
             Column(Modifier.selectableGroup()) {
-                for (provider in SyncNetworkProvider.available) {
+                for (provider in SyncNetworkProvider.entries) {
                     YankChoiceRow(selected = provider == selected, onClick = {
                         expanded = false
                         onChoose(provider)

@@ -110,6 +110,9 @@ func enrollConnector(ctx context.Context, clientID string, signIn func(string) e
 		}
 		scopes = ProvisionScopes
 	}
+	if clientID == "" {
+		clientID = serverClientID
+	}
 	token, err := authorize(ctx, clientID, scopes, signIn)
 	if err != nil {
 		return connector{}, err

@@ -9,8 +9,7 @@ COPY internal/syncserver ./internal/syncserver
 COPY internal/syncapp ./internal/syncapp
 COPY internal/mesh ./internal/mesh
 COPY networks/${NETWORK}/ ./networks/${NETWORK}/
-RUN if [ "$NETWORK" = cloudflare ] && [ -z "$YANK_CLOUDFLARE_OPERATOR_ID" ]; then echo "Set the public Cloudflare operator application ID" >&2; exit 1; fi \
-    && CGO_ENABLED=0 go -C networks/${NETWORK} build -mod=readonly -trimpath \
+RUN CGO_ENABLED=0 go -C networks/${NETWORK} build -mod=readonly -trimpath \
       -ldflags "-s -w -X main.operatorID=$YANK_CLOUDFLARE_OPERATOR_ID" -o /yank-sync ./cmd/yank-${NETWORK} \
     && mkdir -m 0700 /state
 

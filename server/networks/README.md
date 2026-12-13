@@ -24,7 +24,6 @@ Use a Cloudflare-managed domain. The server asks for your consent to create a de
 export COMPOSE_FILE=compose.private.yml:compose.cloudflare.yml
 export COMPOSE_PROJECT_NAME=yank-cloudflare
 export YANK_CLOUDFLARE_DOMAIN=example.com
-export YANK_CLOUDFLARE_OPERATOR_ID=your-public-operator-id
 docker compose up -d --build
 docker compose exec yank-sync /yank-sync sign-in
 ```
@@ -41,7 +40,9 @@ The native apps carry the network code. A web browser requires an already reacha
 
 XcodeGen and Gradle invoke the [mobile Makefile](mobile/Makefile). It builds the version of gomobile pinned in `go.mod`, the universal Apple framework and the Android arm64 library. The Windows x64 build packages its own helpers. For Linux see [the desktop packaging notes](../../linux/README.md).
 
-Cloudflare requires two [registered public OAuth clients](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/) with PKCE and redirect URL `http://127.0.0.1:45793/cloudflare/callback`. Use separate registrations for the operator and devices. Public distribution requires Cloudflare approval for users outside the registering account. Never put a client secret in an app.
+Yank includes two [Cloudflare OAuth registrations](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/), **Yank Devices** and **Yank Sync Server**. Both use Authorization Code with PKCE, no client secret, and the redirect URL `http://127.0.0.1:45793/cloudflare/callback`. Their IDs are public identifiers. While visibility is private, only members of the registering account can authorize them. External distribution requires domain verification and public visibility for each registration.
 
-- The operator registration uses `account-settings.read argotunnel.write`. Include `zone.read dns.write` to create DNS routes. Supply its public ID as the Compose build argument above.
-- The device registration uses `account-settings.read argotunnel.read workers-scripts.read`. Register `workers-kv-storage.read` as an optional scope for automatic first-device setup. That flow requests `account-settings.read workers-scripts.read workers-kv-storage.read` and reads only the `First device` value from the Worker’s `YANK_SETUP` binding. This permission covers KV storage across the selected account. Ordinary pairing and tunnel discovery do not request it. Supply its public ID through the Apple build setting or Windows and Linux environment variable `YANK_CLOUDFLARE_CLIENT_ID`, or the Android Gradle property `yankCloudflareClientId`. Without registration, use Direct for public HTTPS addresses.
+To use your own registrations, override the IDs at build time.
+
+- The operator registration uses `account-settings.read argotunnel.write`. Add `zone.read dns.write` as optional permissions to create DNS routes. Set `YANK_CLOUDFLARE_OPERATOR_ID` before building with Compose.
+- The device registration requires `account-settings.read workers-scripts.metadata_read`. Add `argotunnel.read` for discovery and `workers-kv-storage.read` for first-device setup as optional permissions. Automatic setup requests `account-settings.read workers-scripts.metadata_read workers-kv-storage.read` and reads only the `First device` value from the Worker’s `YANK_SETUP` binding. This permission covers KV storage across the selected account. Ordinary pairing and tunnel discovery do not request it. Supply its public ID through the Apple build setting or Windows and Linux environment variable `YANK_CLOUDFLARE_CLIENT_ID`, or the Android Gradle property `yankCloudflareClientId`. For public HTTPS addresses you can also choose Direct and paste a link.
