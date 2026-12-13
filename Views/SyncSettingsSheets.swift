@@ -436,6 +436,8 @@ struct SyncConnectSheet: View {
     let clearProblem: () -> Void
     @FocusState private var focused: Bool
 
+    @State private var choseNetwork = false
+
     private var firstDevice: Bool {
         network.choice == .cloudflare && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -447,7 +449,7 @@ struct SyncConnectSheet: View {
     var body: some View {
         SyncSheet(title: "Connect to your Yank server") {
             VStack(alignment: .leading, spacing: Space.xs) {
-                SyncNetworkPicker(network: network)
+                SyncNetworkPicker(network: network, onChoose: { choseNetwork = true })
                     .padding(.bottom, Space.sm)
                 Text(network.choice == .cloudflare ? "Invite or pairing link (optional)" : "Invite or pairing link").font(.yankBody(TypeScale.caption)).foregroundStyle(.secondary)
                 TextField("Invite or pairing link", text: $text, prompt: Text("https://"))
@@ -457,8 +459,16 @@ struct SyncConnectSheet: View {
                     .focused($focused)
                     .onSubmit { if canConnect { connect() } }
                     .onChange(of: text, initial: true) {
-                        network.detect(text)
                         clearProblem()
+                        guard !choseNetwork else { return }
+                        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if value.isEmpty {
+                            network.choice = .cloudflare
+                        } else if SyncRecoveryKeySheet.savedKey(in: value) != nil {
+                            network.choice = .direct
+                        } else {
+                            network.detect(value)
+                        }
                     }
                     .onChange(of: network.choice) { clearProblem() }
                 Group {

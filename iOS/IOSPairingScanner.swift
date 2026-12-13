@@ -103,48 +103,53 @@ struct IOSPairingScanner: View {
     }
 
     var body: some View {
-        VStack(spacing: Space.xxxl) {
+        VStack(spacing: Space.xl) {
             IOSAddDeviceHeader(close: cancel)
-            if let network {
-                SyncNetworkPicker(network: network, scanChoice: $scanChoice).padding(.horizontal, Space.xl)
-            }
-            Spacer(minLength: 0)
-            Text("Scan the code on your other device")
-                .font(.yank(.title3))
-                .multilineTextAlignment(.center)
-            viewport
-            if let message {
-                Text(message)
-                    .font(.yank(.subheadline))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white.opacity(0.7))
-                    .padding(.horizontal, Space.xl)
-                    .onAppear { AccessibilityNotification.Announcement(message).post() }
-            }
-            Spacer(minLength: 0)
-            if scanChoice == .cloudflare {
-                VStack(spacing: Space.sm) {
-                    Button("Set up with Cloudflare") {
-                        guard !finished else { return }
-                        finished = true
-                        scanned(.cloudflare)
+            ScrollView {
+                VStack(spacing: Space.xl) {
+                    if let network {
+                        SyncNetworkPicker(network: network, scanChoice: $scanChoice).padding(.horizontal, Space.xl)
                     }
-                    .font(.yank(.body, weight: .semibold))
-                    Text("Find your first invitation with read access to Workers KV in your Cloudflare account.")
-                        .font(.yank(.footnote))
-                        .foregroundStyle(.white.opacity(0.75))
+                    Text("Scan the code on your other device")
+                        .font(.yank(.title3))
                         .multilineTextAlignment(.center)
+                    viewport
+                    if let message {
+                        Text(message)
+                            .font(.yank(.subheadline))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.white.opacity(0.7))
+                            .padding(.horizontal, Space.xl)
+                            .onAppear { AccessibilityNotification.Announcement(message).post() }
+                    }
+                    if network != nil && (scanChoice == nil || scanChoice == .cloudflare) {
+                        VStack(spacing: Space.sm) {
+                            Button("Set up with Cloudflare") {
+                                guard !finished else { return }
+                                finished = true
+                                network?.choice = .cloudflare
+                                scanned(.cloudflare)
+                            }
+                            .font(.yank(.body, weight: .semibold))
+                            Text("Find your first invitation with read access to Workers KV in your Cloudflare account.")
+                                .font(.yank(.footnote))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(.horizontal, Space.xl)
+                    }
+                    Button { recognize(UIPasteboard.general.string) } label: {
+                        Text("Paste link")
+                            .font(.yank(.body, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
+                            .background(Self.pasteButtonFill, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+                    }
+                    .padding(.horizontal, Space.xxxl)
+                    .padding(.bottom, Space.xl)
                 }
-                .padding(.horizontal, Space.xl)
+                .frame(maxWidth: .infinity)
             }
-            Button { recognize(UIPasteboard.general.string) } label: {
-                Text("Paste link")
-                    .font(.yank(.body, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
-                    .background(Self.pasteButtonFill, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
-            }
-            .padding(.horizontal, Space.xxxl)
-            .padding(.bottom, Space.xl)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

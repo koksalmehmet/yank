@@ -21,8 +21,11 @@ enum SyncNetworkChoice: String, CaseIterable {
         }
     }
 
+    static let clientIDKey = "sync.cloudflare.deviceClientID"
+
     static var cloudflareID: String {
-        Bundle.main.object(forInfoDictionaryKey: "YankCloudflareClientID") as? String ?? ""
+        UserDefaults.standard.string(forKey: clientIDKey)
+            ?? Bundle.main.object(forInfoDictionaryKey: "YankCloudflareClientID") as? String ?? ""
     }
 
     static func workerHost(_ host: String) -> Bool {
@@ -54,15 +57,30 @@ enum SyncNetworkChoice: String, CaseIterable {
 struct SyncNetworkPicker: View {
     @Bindable var network: SyncNetwork
     var scanChoice: Binding<SyncNetworkChoice?>? = nil
+    var onChoose: () -> Void = {}
+    @State private var editingRegistration = false
+    @AppStorage(SyncNetworkChoice.clientIDKey) private var customID = ""
 
     private var selection: Binding<SyncNetworkChoice?> {
-        scanChoice ?? Binding(get: { network.choice }, set: { if let value = $0 { network.choice = value } })
+        scanChoice ?? Binding(get: { network.choice }, set: { value in
+            guard let value else { return }
+            network.choice = value
+            onChoose()
+        })
     }
 
     var body: some View {
         HStack {
             Text("Connect via")
             Spacer()
+            if selection.wrappedValue == .cloudflare {
+                Button(customID.isEmpty ? "Options…" : "Custom ID…") { editingRegistration = true }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Cloudflare options")
+                    .sheet(isPresented: $editingRegistration) {
+                        CloudflareRegistrationEditor(clientID: customID)
+                    }
+            }
             Picker("Connect via", selection: selection) {
                 if scanChoice != nil { Text("Automatic").tag(nil as SyncNetworkChoice?) }
                 ForEach(SyncNetworkChoice.allCases, id: \.self) { item in
@@ -73,6 +91,57 @@ struct SyncNetworkPicker: View {
             .fixedSize()
         }
         .disabled(network.connecting)
+    }
+}
+
+private struct CloudflareRegistrationEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var clientID: String
+
+    private var trimmed: String { clientID.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var valid: Bool {
+        trimmed.isEmpty || (trimmed.utf8.count == 32 && trimmed.allSatisfy { $0.isASCII && $0.isHexDigit })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            Text("Cloudflare options").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Device client ID").font(.subheadline)
+            TextField("Device client ID", text: $clientID, prompt: Text("Use Yank’s registration"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.asciiCapable)
+                #endif
+            Text(valid
+                 ? "Only enter an ID if you registered your own device app. Clear it to use Yank’s registration."
+                 : "Enter 32 hexadecimal characters (0–9, A–F) or clear the field.")
+                .font(.callout)
+                .foregroundStyle(valid ? Color.secondary : Color.yankDanger)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Space.md) {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(YankButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    guard valid else { return }
+                    UserDefaults.standard.set(trimmed.isEmpty ? nil : trimmed.lowercased(), forKey: SyncNetworkChoice.clientIDKey)
+                    dismiss()
+                }
+                .buttonStyle(YankButtonStyle(role: .primary))
+                .keyboardShortcut(.defaultAction)
+                .disabled(!valid)
+            }
+        }
+        .padding(Space.xxl)
+        #if os(macOS)
+        .frame(width: 440)
+        #else
+        .presentationDetents([.medium, .large])
+        #endif
     }
 }
 
@@ -119,8 +188,7 @@ final class SyncNetwork: SyncHTTPTransport {
     func select(for address: SyncServerAddress, hint: String? = nil) {
         if let suggested = SyncNetworkChoice.suggested(for: address, hint: hint) {
             choice = suggested
-        } else if let host = URL(string: address.text)?.host, !SyncNetworkChoice.privateHost(host),
-                  choice == .tailscale || choice == .netbird {
+        } else if let host = URL(string: address.text)?.host, !SyncNetworkChoice.privateHost(host) {
             choice = .direct
         }
     }
