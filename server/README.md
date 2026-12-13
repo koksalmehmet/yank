@@ -55,10 +55,17 @@ authorization headers, enrolment tokens, and request bodies out of proxy logs.
 
 ## Connect your devices
 
-Open **Devices → Add device** and choose **Your server**. For the first device, use
-the invitation from your server. If you deployed a Worker, follow the
-[Cloudflare sign-in steps](worker/README.md#deploy-and-connect). On clients that
-ask for an address and enrolment token, use the values from your deployment.
+For a Worker, follow the [Cloudflare sign-in steps](worker/README.md#deploy-and-connect).
+For a [private network](networks/README.md#add-your-devices), use the invitation
+from that deployment. If you run the standalone binary, run `./yank-sync invite`
+with the server’s configuration and data directory. Keep the invitation private.
+
+Open **Devices → Add device**.
+
+- On Mac, select the option labelled **Through your Yank server** and click
+  **Continue**, even if the other device is an iPhone or iPad. Paste the invitation.
+- On iPhone or iPad, choose **Paste link** or scan the code from another device.
+- If a client asks for an address and enrolment token, use the values from your deployment.
 
 Save your recovery key. To pair another device, start in **Devices** on a connected
 device. Open the pairing link on the new device or scan the code on iPhone or iPad.

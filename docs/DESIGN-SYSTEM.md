@@ -16,6 +16,10 @@ clip and the next action the most space.
 | Small search bars and keyboard headers | Keep the mark compact so the search field or keyboard controls have room. |
 | App lists, menu titles and system dialogs | Use the product name **Yank**. Preserve installed names, bundle identifiers and storage paths. |
 
+The SVG masters in `Assets/Brand/` are `mark.svg` for the standalone bee,
+`mark-reverse.svg` for dark surfaces, `app-icon.svg` for the packaged tile
+and `mark-symbolic.svg` for system templates.
+
 Keep the proportions of the bee and swoosh. Avoid extra tiles, shadows or lettering
 inside the artwork. Use the [trademark guidelines](../TRADEMARK.md) when distributing a fork.
 

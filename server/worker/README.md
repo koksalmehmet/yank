@@ -13,7 +13,10 @@ belongs to your Cloudflare account.
 
 1. Click **Deploy to Cloudflare** and sign in. Connect GitHub or GitLab so Cloudflare can save a copy of the server code.
 2. Choose your Cloudflare account. Set **Project name** to `yank-sync`, replacing `server`. Yank looks for that exact name. If a Worker already uses it, stop unless you intend to update it. Otherwise select **Deploy**.
-3. In Yank, open **Devices → Add device** and choose your own server. Select **Cloudflare**, leave the link blank and sign in. Choose only the account that hosts your Worker.
+3. In Yank, open **Devices → Add device**. Sign in with the account that hosts the Worker.
+   - On Mac, choose **Through your Yank server** and click **Continue**. Select **Cloudflare**, leave the link blank and choose **Continue with Cloudflare**.
+   - On iPhone or iPad, choose **Set up with Cloudflare** on the scan screen.
+   - On other native clients, select **Cloudflare** and sign in without an invitation link.
 4. Approve read access to Workers KV for that account. Yank finds the Worker and retrieves its private first-device invitation. To add more devices, use a pairing link from Yank.
 
 ### Use your own Cloudflare app

@@ -45,7 +45,7 @@ details, pairing codes, recovery keys, enrolment tokens, or other sensitive data
   item into history.
 - **Use iCloud sync:** Enable iCloud Sync in Yank on devices signed in to the same Apple
   Account. Sync is optional and off by default.
-- **Use your own server:** Open **Settings → Devices → Add device** and choose **Your server**. See the
+- **Use your own server:** Open **Settings → Devices → Add device**. Scan the code or choose **Paste link**. See the
   [server guide](server/README.md) for setup and pairing.
 
 ## Web client help
