@@ -107,6 +107,7 @@ struct YankToolsPage: View {
     private static let revealTick = Duration.milliseconds(16)
     private static let rowHeight: CGFloat = 56
     private static let providerSize = CGSize(width: 560, height: 420)
+    private static let compactProviderHeight: CGFloat = 216
 
     let model: YankWindowModel
 
@@ -150,16 +151,22 @@ struct YankToolsPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(isPresented: $configuringProvider) {
             VStack(alignment: .trailing, spacing: Space.lg) {
+                Text("Choose how Yank generates commands")
+                    .font(.yankHeading(TypeScale.title))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         SettingsAISection(settings: model.settings.launcherAI)
                     }
                 }
                 Button("Done") { configuringProvider = false }
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.cancelAction)
             }
             .padding(Space.xxxl)
-            .frame(width: Self.providerSize.width, height: Self.providerSize.height)
+            .frame(width: Self.providerSize.width, height: model.settings.launcherAI.provider == .ownService
+                   ? Self.providerSize.height : Self.compactProviderHeight)
         }
         .onDisappear { generation += 1 }
         .onChange(of: model.settingsNavigation.request, initial: true) { _, _ in
@@ -174,19 +181,22 @@ struct YankToolsPage: View {
 
     private var list: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            HStack {
-                Button("New command…") { startBuilder("") }
-                Spacer(minLength: 0)
-            }
             if let notice = library.notice {
                 Text(notice)
                     .foregroundStyle(Color.yankDanger)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if library.tools.isEmpty {
-                Text("No custom commands yet.")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("No custom commands yet", systemImage: "bolt")
+                } description: {
+                    Text("Describe a task you repeat, like turning a list into a table.")
+                } actions: {
+                    newCommandButton
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                newCommandButton
                 ScrollView {
                     VStack(spacing: Space.sm) {
                         ForEach(library.tools) { tool in
@@ -197,6 +207,11 @@ struct YankToolsPage: View {
             }
         }
         .buttonStyle(.bordered)
+    }
+
+    private var newCommandButton: some View {
+        Button("New command…") { startBuilder("") }
+            .buttonStyle(YankButtonStyle(role: .primary))
     }
 
     private func row(_ tool: YankLoadedTool) -> some View {

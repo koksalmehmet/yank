@@ -184,11 +184,7 @@ struct YankSettingsHistory: View {
                 .font(.yankHeading(TypeScale.title))
                 .tracking(-TypeScale.title * 0.02)
                 .accessibilityAddTraits(.isHeader)
-            ScrollView { CaptureExclusionSection(settings: settings) }
-            Button("Done") { editingExcludedApps = false }
-                .buttonStyle(YankButtonStyle(role: .primary))
-                .keyboardShortcut(.defaultAction)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            CaptureExclusionSection(settings: settings)
         }
         .padding(Space.xxxl)
         .frame(width: 420, height: 300)

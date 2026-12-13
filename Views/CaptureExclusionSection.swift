@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 
 struct CaptureExclusionSection: View {
     var settings: SettingsManager = .shared
+    @Environment(\.dismiss) private var dismiss
 
     private var excluded: [String] {
         settings.excludedBundleIDs.sorted {
@@ -21,7 +22,7 @@ struct CaptureExclusionSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
+        ScrollView {
             if excluded.isEmpty {
                 HStack(spacing: Space.sm) {
                     Image(systemName: "hand.raised").foregroundColor(.yankTextTertiary)
@@ -30,6 +31,7 @@ struct CaptureExclusionSection: View {
                 }
                 .font(.system(size: TypeScale.caption))
                 .padding(.vertical, Space.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 VStack(spacing: 0) {
                     ForEach(excluded, id: \.self) { bundleID in
@@ -37,8 +39,13 @@ struct CaptureExclusionSection: View {
                     }
                 }
             }
-
+        }
+        HStack {
             addMenu
+            Spacer()
+            Button("Done") { dismiss() }
+                .buttonStyle(YankButtonStyle(role: .primary))
+                .keyboardShortcut(.defaultAction)
         }
     }
 
