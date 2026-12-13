@@ -28,6 +28,7 @@ enum IOSPairingCamera {
 enum IOSScannedLink {
     case pairing(address: SyncServerAddress, code: String)
     case invite(SyncInviteLink)
+    case cloudflare
 
     private static let legacyPairingPrefix = "yank-pair:"
 
@@ -85,8 +86,10 @@ struct IOSPairingScanner: View {
     let cancel: () -> Void
     let unavailable: () -> Void
     let scanned: (IOSScannedLink) -> Void
+    var network: SyncNetwork? = nil
     @State private var invalid = false
     @State private var finished = false
+    @State private var scanChoice: SyncNetworkChoice?
 
     private static let invalidMessage = "That is not a Yank pairing code."
     private static let viewportSize: CGFloat = 280
@@ -100,30 +103,53 @@ struct IOSPairingScanner: View {
     }
 
     var body: some View {
-        VStack(spacing: Space.xxxl) {
+        VStack(spacing: Space.xl) {
             IOSAddDeviceHeader(close: cancel)
-            Spacer(minLength: 0)
-            Text("Scan the code on your other device")
-                .font(.yank(.title3))
-                .multilineTextAlignment(.center)
-            viewport
-            if let message {
-                Text(message)
-                    .font(.yank(.subheadline))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white.opacity(0.7))
-                    .padding(.horizontal, Space.xl)
-                    .onAppear { AccessibilityNotification.Announcement(message).post() }
+            ScrollView {
+                VStack(spacing: Space.xl) {
+                    if let network {
+                        SyncNetworkPicker(network: network, scanChoice: $scanChoice).padding(.horizontal, Space.xl)
+                    }
+                    Text("Scan the code on your other device")
+                        .font(.yank(.title3))
+                        .multilineTextAlignment(.center)
+                    viewport
+                    if let message {
+                        Text(message)
+                            .font(.yank(.subheadline))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.white.opacity(0.7))
+                            .padding(.horizontal, Space.xl)
+                            .onAppear { AccessibilityNotification.Announcement(message).post() }
+                    }
+                    if network != nil && (scanChoice == nil || scanChoice == .cloudflare) {
+                        VStack(spacing: Space.sm) {
+                            Button("Set up with Cloudflare") {
+                                guard !finished else { return }
+                                finished = true
+                                network?.choice = .cloudflare
+                                scanned(.cloudflare)
+                            }
+                            .font(.yank(.body, weight: .semibold))
+                            Text("Find your first invitation with read access to Workers KV in your Cloudflare account.")
+                                .font(.yank(.footnote))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(.horizontal, Space.xl)
+                    }
+                    Button { recognize(UIPasteboard.general.string) } label: {
+                        Text("Paste link")
+                            .font(.yank(.body, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
+                            .background(Self.pasteButtonFill, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+                    }
+                    .padding(.horizontal, Space.xxxl)
+                    .padding(.bottom, Space.xl)
+                }
+                .frame(maxWidth: .infinity)
             }
-            Spacer(minLength: 0)
-            Button { recognize(UIPasteboard.general.string) } label: {
-                Text("Paste link")
-                    .font(.yank(.body, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
-                    .background(Self.pasteButtonFill, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
-            }
-            .padding(.horizontal, Space.xxxl)
-            .padding(.bottom, Space.xl)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -150,6 +176,18 @@ struct IOSPairingScanner: View {
         guard let link = payload.flatMap(IOSScannedLink.init(parsing:)) else {
             invalid = true
             return
+        }
+        if let network {
+            if let scanChoice {
+                network.choice = scanChoice
+            } else {
+                network.choice = .direct
+                switch link {
+                case .pairing(let address, _): network.select(for: address)
+                case .invite(let invite): network.select(for: invite.address, hint: invite.network)
+                case .cloudflare: break
+                }
+            }
         }
         finished = true
         scanned(link)

@@ -29,7 +29,7 @@ struct SettingsAISection: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            if let unavailable {
+            if let unavailable, settings.provider != .ownService {
                 note(unavailable)
             }
             if showsService {
@@ -63,7 +63,8 @@ struct SettingsAISection: View {
 
     private var showsService: Bool {
         settings.provider == .ownService ||
-            [LauncherSetting.aiAddress, .aiModel, .aiSpeechModel, .aiKey].contains { $0.rawValue == setting }
+            [LauncherSetting.aiServiceKind, .aiAddress, .aiModel, .aiSpeechModel, .aiKey, .aiRemoveKeys,
+             .aiHideSecrets, .aiAgent, .aiFindAgents].contains { $0.rawValue == setting }
     }
 
     @ViewBuilder

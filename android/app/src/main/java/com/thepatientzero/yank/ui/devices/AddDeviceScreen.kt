@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +67,7 @@ import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncInviteLink
 import com.thepatientzero.yank.sync.SyncLink
 import com.thepatientzero.yank.sync.SyncLinks
+import com.thepatientzero.yank.sync.SyncNetworkProvider
 import com.thepatientzero.yank.sync.SyncPairingLink
 import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.GroupCard
@@ -582,6 +584,7 @@ private fun JoinDevice(
     onFailure: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val colors = LocalYankColors.current
@@ -592,6 +595,8 @@ private fun JoinDevice(
     var pendingRequest by remember { mutableStateOf<PairingRequestState?>(null) }
     var checkDigits by remember { mutableStateOf<String?>(null) }
     var joining by remember { mutableStateOf(false) }
+    var selectedLink by remember { mutableStateOf<SyncLink?>(null) }
+    var provider by remember { mutableStateOf(SyncNetworkProvider.Direct) }
     var nowEpochSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
 
     DisposableEffect(syncEngine) {
@@ -672,6 +677,7 @@ private fun JoinDevice(
         joining = true
         joinJob = scope.launch {
             try {
+                syncEngine.connectNetwork(targetAddress, provider, uriHandler::openUri)
                 val request = syncEngine.startPairingJoin(targetAddress, targetCode)
                 if (!isActive || token != joinToken) return@launch
                 pendingRequest = request
@@ -695,11 +701,11 @@ private fun JoinDevice(
         joining = true
         joinJob = scope.launch {
             try {
-                syncEngine.createAccountFromInvite(invite)
+                syncEngine.connectFirstDevice(invite, provider, uriHandler::openUri)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                Log.w(ADD_DEVICE_TAG, "Could not use the invite: ${error.message}", error)
+                Log.w(ADD_DEVICE_TAG, "Could not use the invite")
                 failJoin(token, error.message ?: "Could not connect")
             }
         }
@@ -707,10 +713,8 @@ private fun JoinDevice(
 
     fun openLink(link: SyncLink) {
         performYankHaptic(view, YankHaptic.CONFIRM)
-        when (link) {
-            is SyncPairingLink -> submitJoin(link.serverAddress, link.pairingCode)
-            is SyncInviteLink -> submitInvite(link)
-        }
+        provider = syncEngine.networkProvider(link)
+        selectedLink = link
     }
 
     fun pasteLink() {
@@ -724,12 +728,43 @@ private fun JoinDevice(
     }
 
     val request = pendingRequest
+    val link = selectedLink
     if (request == null && !joining) {
-        QrScannerScreen(
-            onScanned = { openLink(it) },
-            onPasteLink = { pasteLink() },
-            onClose = onClose,
-        )
+        if (link == null) {
+            QrScannerScreen(
+                onScanned = { openLink(it) },
+                onPasteLink = { pasteLink() },
+                onClose = onClose,
+            )
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                FormTopBar(title = "Add device", onClose = { selectedLink = null })
+                Column(
+                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
+                        .padding(horizontal = YankSpace.s4, vertical = YankSpace.s5),
+                ) {
+                    Text(
+                        text = link.serverAddress,
+                        fontSize = YankType.body,
+                        modifier = Modifier.padding(horizontal = YankSpace.s4),
+                    )
+                    Spacer(Modifier.height(YankSpace.s3))
+                    NetworkProviderPicker(syncEngine, provider) { provider = it }
+                }
+                PrimaryButton(
+                    label = "Connect",
+                    enabled = true,
+                    onClick = {
+                        when (link) {
+                            is SyncPairingLink -> submitJoin(link.serverAddress, link.pairingCode)
+                            is SyncInviteLink -> submitInvite(link)
+                        }
+                    },
+                    modifier = Modifier.navigationBarsPadding()
+                        .padding(start = YankSpace.s4, end = YankSpace.s4, bottom = YankSpace.s5),
+                )
+            }
+        }
         return
     }
 

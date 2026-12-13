@@ -54,6 +54,7 @@ final class ServerSyncController {
         return try await coordinator.typedTextLANAccount()
     }
 
+    let network = SyncNetwork()
     private(set) var accountStatus: SyncAccountStatus = .empty
     private(set) var status: SyncEngineStatus = .idle
     private(set) var statusMessage: String?
@@ -322,6 +323,7 @@ final class ServerSyncController {
     }
 
     func stop() {
+        network.stop()
         lifecycle = .stopped
         action?.cancel()
         pairingPoll?.cancel()
@@ -383,6 +385,7 @@ final class ServerSyncController {
             reportStatus(.failed(.state(.inputOutput)), message: actionError)
             return false
         }
+        network.stop()
         accountStatus = .empty
         status = .idle
         statusMessage = nil
@@ -429,7 +432,22 @@ final class ServerSyncController {
     }
 
     func retry() {
-        syncNow()
+        guard network.signInRequired != nil else { return syncNow() }
+        guard lifecycle.canRun, action == nil, !network.connecting else { return }
+        let address = serverAddress
+        Task {
+            do {
+                try await network.reconnect(SyncServerAddress(address))
+                guard serverAddress == address else { return }
+                actionError = nil
+                syncNow()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard serverAddress == address else { return }
+                actionError = (error as? SyncNetwork.Failure)?.message ?? "Couldn’t reconnect. Try signing in again."
+            }
+        }
     }
 
     func signalLocalChange() {
@@ -546,7 +564,7 @@ final class ServerSyncController {
         let coordinator = try SyncAccountCoordinator(
             directory: accountDirectory, sync: YankSync(primitives: AppleSyncPrimitives()), vault: vault,
             adapters: adapters + [sharedLibraries], inboxClips: InboxClipMaker(saved: savedAdapter),
-            deviceKeys: deviceKeys, grants: grants, requestHeaders: requestHeaders
+            transport: network, deviceKeys: deviceKeys, grants: grants, requestHeaders: requestHeaders
         )
         let runtime = AccountRuntime(coordinator: coordinator, clips: clips, launcher: launcher, memory: memory,
                                      saved: saved, notices: notices,
@@ -932,8 +950,26 @@ extension ServerSyncController {
         }
     }
 
-    func createAccount(address: String, enrollmentToken: String) async {
-        await connect(address: address, field: .token) { coordinator, address in
+    func connectCloudflareWorker() async {
+        let invite: SyncInviteLink? = await runAction(returning: nil) { [self] in
+            setupIssue = nil
+            do {
+                return try await network.firstDevice()
+            } catch {
+                guard !Task.isCancelled else { return nil }
+                let message = (error as? SyncNetwork.Failure)?.message
+                    ?? (error is CancellationError ? "Sign-in cancelled." : "Couldn’t find your Cloudflare server. Try again.")
+                setupIssue = .init(field: .address, message: message)
+                return nil
+            }
+        }
+        guard let invite, !Task.isCancelled else { return }
+        // The account lookup has already verified the Worker and its invitation.
+        await createAccount(address: invite.address.text, enrollmentToken: invite.token, verifiedWorker: true)
+    }
+
+    private func createAccount(address: String, enrollmentToken: String, verifiedWorker: Bool = false) async {
+        await connect(address: address, field: .token, verifiedWorker: verifiedWorker) { coordinator, address in
             _ = try await coordinator.setUp(address: address, enrollmentToken: enrollmentToken,
                                             profile: try self.deviceProfile())
         }
@@ -1097,7 +1133,7 @@ extension ServerSyncController {
         }
     }
 
-    private func connect(address value: String, field: ServerSyncSetupIssue.Field,
+    private func connect(address value: String, field: ServerSyncSetupIssue.Field, verifiedWorker: Bool = false,
                          operation: @escaping @MainActor (SyncAccountCoordinator, SyncServerAddress) async throws -> Void) async {
         await runAction(returning: ()) { [self] in
             setupIssue = nil
@@ -1110,6 +1146,13 @@ extension ServerSyncController {
             }
             do {
                 try await finishLeaving()
+                do {
+                    if !verifiedWorker { try await network.prepare(address) }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    setupIssue = .init(field: .address, message: (error as? SyncNetwork.Failure)?.message ?? "Couldn’t connect to this network.")
+                    return
+                }
                 let coordinator = try openAccount().coordinator
                 guard !Task.isCancelled else { return }
                 if field == .token, case .empty = accountStatus {

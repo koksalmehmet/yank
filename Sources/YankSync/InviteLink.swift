@@ -13,6 +13,8 @@ public struct SyncInviteLink: Equatable, Sendable {
     public let address: SyncServerAddress
     /// Pass to `SyncAccountCoordinator.setUp(enrollmentToken:)`.
     public let token: String
+    /// A suggestion for the connection picker, never proof of a server’s identity.
+    public let network: String?
     /// The address of the web client for this server, when the owner set one.
     public let webClientAddress: String?
     public let headers: [SyncRequestHeader]
@@ -38,6 +40,7 @@ public struct SyncInviteLink: Equatable, Sendable {
         }
         self.address = address
         token = invite.token
+        network = invite.network
         webClientAddress = invite.web
         self.headers = headers
     }
@@ -45,11 +48,12 @@ public struct SyncInviteLink: Equatable, Sendable {
     private struct Payload: Decodable {
         let version: Int
         let token: String
+        let network: String?
         let web: String?
         let headers: [String: String]?
 
         private enum CodingKeys: String, CodingKey {
-            case version = "v", token = "t", web = "w", headers = "h"
+            case version = "v", token = "t", network = "n", web = "w", headers = "h"
         }
     }
 }

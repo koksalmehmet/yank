@@ -28,7 +28,7 @@ var errInviteExpiry = errors.New("an invite lasts between one second and 30 days
 
 // forbiddenInviteHeaders are headers the sync protocol or the HTTP stack owns.
 var forbiddenInviteHeaders = map[string]struct{}{
-	"Authorization": {}, "Dpop": {}, "Host": {}, "Origin": {}, "Content-Length": {},
+	"Yank-Local-Session": {}, "Authorization": {}, "Dpop": {}, "Host": {}, "Origin": {}, "Content-Length": {},
 	"Content-Type": {}, "Connection": {}, "Transfer-Encoding": {}, "Cookie": {},
 }
 
@@ -188,7 +188,7 @@ func InviteLink(cfg Config, token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return encodeInviteLink(address, inviteLinkPayload{Version: 1, Token: token, Web: web, Headers: cfg.InviteHeaders})
+	return encodeInviteLink(address, inviteLinkPayload{Version: 1, Token: token, Network: cfg.InviteNetwork, Web: web, Headers: cfg.InviteHeaders})
 }
 
 // CreateInvite stores a new single-use enrolment token that works for the given time and

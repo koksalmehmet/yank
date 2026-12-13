@@ -95,15 +95,15 @@ extension YankSyncSettings {
             }
             ForEach(otherAppleDevices(besides: controller.serverDevices?.devices ?? [])) { appleDeviceRow($0) }
             let sync = YankSyncPresentation.status(controller.status, lastSynced: controller.lastSynced, now: .now)
-            if sync.isProblem {
+            if sync.isProblem || controller.network.signInRequired != nil {
                 syncStatusRow(sync.headline, reason: controller.statusMessage ?? sync.reason,
                               symbol: "exclamationmark.circle", isProblem: true)
                 syncRow(.syncNow) {
-                    Button(SyncCopy.tryAgain, action: controller.retry)
+                    Button(controller.network.retryTitle, action: controller.retry)
                         .buttonStyle(.bordered)
                         .focused($syncFocus, equals: .syncNow)
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                        .disabled(busy)
+                        .disabled(busy || controller.network.connecting)
                 }
             }
         }
@@ -288,11 +288,13 @@ extension YankSyncSettings {
 
     /// An invite link, a pairing link or a saved recovery key: whichever the person pastes.
     func connect() {
-        guard let controller = syncController, !controller.isBusy else { return }
+        guard let controller = syncController, !controller.isBusy, !controller.network.connecting else { return }
         let text = state.connectText.trimmingCharacters(in: .whitespacesAndNewlines)
         state.connectProblem = nil
         Task {
-            if let invite = SyncInviteLink(parsing: text) {
+            if text.isEmpty, controller.network.choice == .cloudflare {
+                await controller.connectCloudflareWorker()
+            } else if let invite = SyncInviteLink(parsing: text) {
                 await controller.connect(invite: invite)
             } else if let pairing = SyncPairingLink(parsing: text) {
                 await controller.joinWithCode(address: pairing.address.text, code: pairing.code)

@@ -56,12 +56,17 @@ extension YankSyncSettings {
                 onCancel: { state.showAddDevice = false },
                 onContinue: { continueAddingDevice($0) }
             )
-        } else if state.showConnect {
+        } else if state.showConnect, let controller = syncController {
             SyncConnectSheet(
+                network: controller.network,
                 text: $state.connectText, problem: state.connectProblem ?? syncController?.setupIssue?.message,
                 busy: syncController?.isBusy == true,
                 back: { state.showConnect = false; state.showAddDevice = true },
-                connect: connect
+                connect: connect,
+                clearProblem: {
+                    state.connectProblem = nil
+                    if let field = controller.setupIssue?.field { controller.clearSetupIssue(for: field) }
+                }
             )
         } else if state.showICloudAdd {
             SyncICloudAddSheet(done: { state.showICloudAdd = false })

@@ -47,6 +47,7 @@ type Config struct {
 	WebOrigins        []string          `json:"webOrigins"`
 	PublicAddress     string            `json:"publicAddress"`
 	WebClientAddress  string            `json:"webClientAddress"`
+	InviteNetwork     string            `json:"-"`
 	InviteHeaders     map[string]string `json:"inviteHeaders"`
 	OIDCIssuer        string            `json:"oidcIssuer"`
 	OIDCClientID      string            `json:"oidcClientID"`
@@ -73,6 +74,21 @@ func DefaultConfig() Config {
 		AccountBurst:      40,
 		RelayTimeout:      5 * time.Second,
 	}
+}
+
+// LoadPrivateConfig uses only one-time invitations. The legacy reusable
+// enrollment token is generated afresh and never shown or stored.
+func LoadPrivateConfig() (Config, error) {
+	unused, err := NewInviteToken()
+	if err != nil {
+		return Config{}, err
+	}
+	return loadConfig(func(key string) (string, bool) {
+		if key == "YANK_SYNC_ENROL_TOKEN" {
+			return unused, true
+		}
+		return os.LookupEnv(key)
+	})
 }
 
 func LoadConfig() (Config, error) {

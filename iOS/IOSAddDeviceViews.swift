@@ -49,9 +49,10 @@ struct IOSAddDeviceView: View {
             if case .waiting(let result) = step {
                 IOSAddDeviceConfirm(state: confirmation(for: result), close: cancel)
             } else {
-                IOSScanStage(notice: $notice, attempt: attempt, close: close, scanned: join)
+                IOSScanStage(notice: $notice, attempt: attempt, close: close, scanned: join, network: server?.network)
             }
         }
+        .networkSignIn(server?.network)
         .onChange(of: isActive) { _, active in
             if active, case .waiting(let result) = step { complete(result) }
         }
@@ -79,7 +80,7 @@ struct IOSAddDeviceView: View {
         server.clearActionError()
         switch link {
         case .pairing: step = .waiting(result: .deviceAdded)
-        case .invite: step = .waiting(result: .accountCreated)
+        case .invite, .cloudflare: step = .waiting(result: .accountCreated)
         }
         joining = Task {
             defer { joining = nil }
@@ -92,6 +93,8 @@ struct IOSAddDeviceView: View {
                 await server.joinWithCode(address: address.text, code: code)
             case .invite(let invite):
                 await server.connect(invite: invite)
+            case .cloudflare:
+                await server.connectCloudflareWorker()
             }
             guard !Task.isCancelled, case .waiting(let result) = step else { return }
             if isActive {
@@ -119,6 +122,7 @@ struct IOSAddDeviceView: View {
     }
 
     private func cancel() {
+        if server?.network.connecting == true { server?.network.stop() }
         joining?.cancel()
         Task { await server?.cancelPairing() }
         close()
@@ -217,6 +221,8 @@ struct IOSRecoveryKeyView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xl) {
             IOSAddDeviceHeader(title: "Use recovery key", close: cancel)
+                .networkSignIn(runtime.serverSync?.network)
+            if let network = runtime.serverSync?.network { SyncNetworkPicker(network: network) }
             VStack(alignment: .leading, spacing: Space.md) {
                 field("Server") {
                     TextField("Paste server", text: $serverText)
@@ -505,6 +511,7 @@ private struct IOSScanStage: View {
     let attempt: Int
     let close: () -> Void
     let scanned: (IOSScannedLink) -> Void
+    var network: SyncNetwork? = nil
 
     @State private var cameraAvailable: Bool?
 
@@ -520,7 +527,8 @@ private struct IOSScanStage: View {
                         self.cameraAvailable = false
                         notice = IOSPairingCamera.unavailableMessage
                     },
-                    scanned: scanned
+                    scanned: scanned,
+                    network: network
                 )
                 .id(attempt)
             } else {

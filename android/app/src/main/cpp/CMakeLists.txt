@@ -41,6 +41,7 @@ ExternalProject_Get_Property(transcribe_cpp SOURCE_DIR BINARY_DIR)
 add_library(yankspeech SHARED yankspeech.cpp)
 add_dependencies(yankspeech transcribe_cpp)
 target_compile_features(yankspeech PRIVATE cxx_std_17)
+set_target_properties(yankspeech PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 target_include_directories(yankspeech PRIVATE ${SOURCE_DIR}/include)
 target_link_libraries(yankspeech PRIVATE -Wl,--start-group ${BINARY_DIR}/src/libtranscribe.a ${BINARY_DIR}/ggml/src/libggml.a
     ${BINARY_DIR}/ggml/src/libggml-cpu.a ${BINARY_DIR}/ggml/src/libggml-base.a -Wl,--end-group android log)

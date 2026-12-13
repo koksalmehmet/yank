@@ -31,12 +31,18 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import okhttp3.MediaType
+import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
@@ -319,8 +325,9 @@ internal data class OauthTokenBody(
     @SerialName("grant_id") val grantId: String = "",
 )
 
-class SyncHttpClient(
+class SyncHttpClient internal constructor(
     private val vault: SyncSeedVault,
+    internal val network: SyncNetwork,
     private val deviceName: () -> String,
     private val deviceKeys: SyncDeviceKeyStore = SyncDeviceKeyStore(),
 ) {
@@ -506,36 +513,21 @@ class SyncHttpClient(
         sourceFile: File,
     ) = withAccountAttempt(serverAddress, "PUT", "/v1/files/$fileIdHex", keys) { headers, _ ->
         withContext(Dispatchers.IO) {
-            val length = sourceFile.length()
-            val connection = openConnection(
+            val body = OutgoingBody(sourceFile.length()) { output ->
+                FileInputStream(sourceFile).use { input -> input.copyTo(output, STREAM_BUFFER_SIZE) }
+            }
+            exchange(
                 method = "PUT",
                 url = "$serverAddress/v1/files/$fileIdHex",
                 headers = headers + ("Content-Type" to "application/octet-stream"),
                 readTimeoutMs = FILE_TRANSFER_TIMEOUT_MS,
-            ).apply {
-                doOutput = true
-                setFixedLengthStreamingMode(length)
-            }
-            try {
-                FileInputStream(sourceFile).use { input ->
-                    connection.outputStream.use { output ->
-                        val buffer = ByteArray(STREAM_BUFFER_SIZE)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                        }
-                    }
-                }
-                val status = connection.responseCode
-                val stream = if (status in 200..399) connection.inputStream else connection.errorStream
-                val body = stream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
-                if (isHtmlContentType(connection.contentType) || bodyLooksLikeHtml(body)) {
+                body = body,
+            ) { response ->
+                val errorBody = response.body?.let { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
+                if (isHtmlContentType(response.header("Content-Type")) || bodyLooksLikeHtml(errorBody)) {
                     throw IOException(UNREACHABLE)
                 }
-                if (status != 200 && status != 201) throw parseError(status, body)
-            } finally {
-                connection.disconnect()
+                if (response.status != 200 && response.status != 201) throw parseError(response.status, errorBody)
             }
         }
     }
@@ -652,55 +644,53 @@ class SyncHttpClient(
                 val have = destFile.takeIf { it.isFile }?.length() ?: 0L
                 val resumeFrom = have.takeIf { it in 1 until maxBytes } ?: 0L
                 val requestHeaders = if (resumeFrom > 0L) headers + (RANGE_HEADER to "bytes=$resumeFrom-") else headers
-                val connection = openConnection(
+                val downloaded = exchange(
                     method = "GET",
                     url = "$serverAddress/v1/files/$fileIdHex",
                     headers = requestHeaders,
                     readTimeoutMs = FILE_TRANSFER_TIMEOUT_MS,
-                )
-                try {
-                    val status = connection.responseCode
+                ) { response ->
+                    val status = response.status
                     if (status == STATUS_RANGE_NOT_SATISFIABLE && resumeFrom > 0L && !restarted) {
                         destFile.delete()
-                        restarted = true
-                        headers = newProof()
-                        continue
+                        return@exchange false
                     }
                     if (status != 200 && status != STATUS_PARTIAL_CONTENT) {
-                        val errorBody = connection.errorStream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
+                        val errorBody = response.body?.takeIf { status >= 400 }
+                            ?.let { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
                         if (status == STATUS_NOT_FOUND && yankErrorCode(errorBody) != null) destFile.delete()
                         throw parseError(status, errorBody)
                     }
-                    if (isHtmlContentType(connection.contentType)) throw IOException(UNREACHABLE)
+                    if (isHtmlContentType(response.header("Content-Type"))) throw IOException(UNREACHABLE)
                     val appending = status == STATUS_PARTIAL_CONTENT && resumeFrom > 0L &&
-                        connection.getHeaderField(CONTENT_RANGE_HEADER)?.startsWith("bytes $resumeFrom-") == true
+                        response.header(CONTENT_RANGE_HEADER)?.startsWith("bytes $resumeFrom-") == true
                     val already = if (appending) resumeFrom else 0L
-                    val declaredLength = connection.contentLengthLong
+                    val declaredLength = response.header("Content-Length")?.toLongOrNull() ?: -1L
                     if (declaredLength >= 0L && already + declaredLength > maxBytes) {
                         destFile.delete()
                         throw SyncHttpException(statusCode = 413, errorCode = "too-large")
                     }
                     var total = already
-                    connection.inputStream.use { input ->
-                        FileOutputStream(destFile, appending).use { output ->
-                            val buffer = ByteArray(STREAM_BUFFER_SIZE)
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                total += read
-                                if (total > maxBytes) {
-                                    destFile.delete()
-                                    throw SyncHttpException(statusCode = 413, errorCode = "too-large")
-                                }
-                                output.write(buffer, 0, read)
+                    val input = response.body ?: throw IOException(UNREACHABLE)
+                    FileOutputStream(destFile, appending).use { output ->
+                        val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) {
+                                destFile.delete()
+                                throw SyncHttpException(statusCode = 413, errorCode = "too-large")
                             }
-                            output.fd.sync()
+                            output.write(buffer, 0, read)
                         }
+                        output.fd.sync()
                     }
-                    return@withContext
-                } finally {
-                    connection.disconnect()
+                    true
                 }
+                if (downloaded) return@withContext
+                restarted = true
+                headers = newProof()
             }
         }
     }
@@ -1669,48 +1659,102 @@ class SyncHttpClient(
             sample.startsWith("<body")
     }
 
-    private fun openConnection(
+    private class OutgoingBody(val size: Long, val write: (OutputStream) -> Unit)
+
+    private class WireResponse(
+        val status: Int,
+        val header: (String) -> String?,
+        val body: InputStream?,
+    )
+
+    private suspend fun <T> exchange(
         method: String,
         url: String,
         headers: Map<String, String>,
         readTimeoutMs: Int,
         connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
-    ): HttpURLConnection {
+        body: OutgoingBody? = null,
+        consume: (WireResponse) -> T,
+    ): T {
+        val original = URI(url)
+        val bridge = network.bridgeFor(original)
+        val configuredHeaders = configuredHeaders(url, headers.keys)
+        if (bridge != null) {
+            val local = bridge.local.newBuilder()
+                .encodedPath(original.rawPath)
+                .encodedQuery(original.rawQuery)
+                .build()
+            val outgoing = body ?: when (method) {
+                "POST", "PUT", "PATCH" -> OutgoingBody(0) {}
+                else -> null
+            }
+            val requestBody = outgoing?.let {
+                object : RequestBody() {
+                    override fun contentType(): MediaType? = null
+                    override fun contentLength(): Long = it.size
+                    override fun isOneShot(): Boolean = true
+                    override fun writeTo(sink: BufferedSink) = it.write(sink.outputStream())
+                }
+            }
+            val request = Request.Builder().url(local).method(method, requestBody).apply {
+                for (header in configuredHeaders) addHeader(header.name, header.value)
+                for ((name, value) in headers) header(name, value)
+                header("Yank-Local-Session", bridge.session)
+            }.build()
+            val client = bridge.client.newBuilder()
+                .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .writeTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .build()
+            try {
+                return client.newCall(request).execute().use { response ->
+                    if (response.code == HttpURLConnection.HTTP_BAD_GATEWAY) bridge.failed.set(true)
+                    consume(WireResponse(response.code, { response.header(it) }, response.body?.byteStream()))
+                }
+            } catch (error: IOException) {
+                bridge.failed.set(true)
+                throw error
+            }
+        }
+
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             instanceFollowRedirects = false
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             useCaches = false
+            for (header in configuredHeaders) addRequestProperty(header.name, header.value)
+            for ((name, value) in headers) setRequestProperty(name, value)
+            if (body != null) {
+                doOutput = true
+                setFixedLengthStreamingMode(body.size)
+            }
         }
-        applyConfiguredHeaders(connection, url, headers.keys)
-        for ((name, value) in headers) connection.setRequestProperty(name, value)
-        return connection
+        try {
+            if (body != null) connection.outputStream.use(body.write)
+            val status = connection.responseCode
+            val stream = if (status in 200..399) connection.inputStream else connection.errorStream
+            return stream.use { consume(WireResponse(status, connection::getHeaderField, it)) }
+        } finally {
+            connection.disconnect()
+        }
     }
 
-    private fun applyConfiguredHeaders(
-        connection: HttpURLConnection,
-        url: String,
-        protocolHeaders: Set<String>,
-    ) {
+    private fun configuredHeaders(url: String, protocolHeaders: Set<String>): List<SyncRequestHeader> {
         val stored = try {
             vault.loadRequestHeaders()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             Log.w(TAG, "Could not read request headers")
-            return
-        } ?: return
-        if (!requestMatchesServer(url, stored.first)) return
+            return emptyList()
+        } ?: return emptyList()
+        if (!requestMatchesServer(url, stored.first)) return emptyList()
         val taken = protocolHeaders.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
-        var sent = 0
-        for (header in stored.second) {
-            if (sent >= SyncRequestHeaders.MAX_COUNT) break
-            if (!SyncRequestHeaders.canSend(header)) continue
-            if (header.name.lowercase(Locale.ROOT) in taken) continue
-            connection.addRequestProperty(header.name, header.value)
-            sent++
-        }
+        return stored.second.asSequence()
+            .filter { SyncRequestHeaders.canSend(it) && it.name.lowercase(Locale.ROOT) !in taken }
+            .take(SyncRequestHeaders.MAX_COUNT)
+            .toList()
     }
 
     private fun requestMatchesServer(requestUrl: String, serverAddress: String): Boolean {
@@ -1746,28 +1790,15 @@ class SyncHttpClient(
         maxResponseBytes: Long = MAX_CONTROL_RESPONSE_BYTES,
         connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     ): RawHttp = withContext(Dispatchers.IO) {
-        val connection = openConnection(method, url, headers, readTimeoutMs, connectTimeoutMs).apply {
-            if (body != null) {
-                doOutput = true
-                setFixedLengthStreamingMode(body.size)
-            }
-        }
-        try {
-            if (body != null) {
-                connection.outputStream.use { it.write(body) }
-            }
-            val status = connection.responseCode
-            val stream = if (status in 200..399) connection.inputStream else connection.errorStream
+        val outgoing = body?.let { OutgoingBody(it.size.toLong()) { output -> output.write(it) } }
+        exchange(method, url, headers, readTimeoutMs, connectTimeoutMs, outgoing) { response ->
+            val status = response.status
             val limit = if (status in 200..399) maxResponseBytes else MAX_ERROR_BODY_BYTES
-            val responseBytes = stream?.use { readBounded(it, limit) } ?: ByteArray(0)
-            if (isHtmlContentType(connection.contentType) || bodyLooksLikeHtml(responseBytes)) {
+            val responseBytes = response.body?.let { readBounded(it, limit) } ?: ByteArray(0)
+            if (isHtmlContentType(response.header("Content-Type")) || bodyLooksLikeHtml(responseBytes)) {
                 throw IOException(UNREACHABLE)
             }
-            val nonce = connection.getHeaderField("DPoP-Nonce")
-            val retryAfter = connection.getHeaderField("Retry-After")
-            RawHttp(status, responseBytes, nonce, retryAfter)
-        } finally {
-            connection.disconnect()
+            RawHttp(status, responseBytes, response.header("DPoP-Nonce"), response.header("Retry-After"))
         }
     }
 

@@ -8,17 +8,20 @@ import com.thepatientzero.yank.BuildConfig
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** A link the app opens: from a QR code, a copied link or a shared one. */
-sealed interface SyncLink
+sealed interface SyncLink {
+    val serverAddress: String
+}
 
 /** `<server address>/pair#<code>`: the other device offers this phone a place in its account. */
 data class SyncPairingLink(
-    val serverAddress: String,
+    override val serverAddress: String,
     val pairingCode: String,
     /** The code is shown by a new device and meant for an existing device to scan. */
     val shownByNewDevice: Boolean,
@@ -26,10 +29,11 @@ data class SyncPairingLink(
 
 /** `<server address>/invite#<payload>`: a single-use link that sets up the first device of a server. */
 data class SyncInviteLink(
-    val serverAddress: String,
+    override val serverAddress: String,
     val token: String,
     val webClientAddress: String?,
     val headers: List<SyncRequestHeader>,
+    val networkHint: String? = null,
 ) : SyncLink
 
 object SyncLinks {
@@ -69,6 +73,7 @@ object SyncLinks {
         if (rawCode.isEmpty() || rawCode.any { it.isWhitespace() || it == '-' }) return null
         return try {
             val address = SyncServerAddress.parse(rawAddress, allowEmulatorHost = BuildConfig.DEBUG).canonical
+            if (!SyncNetwork.acceptsLink(address)) return null
             val (commitment, capability) = SyncCrypto.decodePairingCode(rawCode)
             SyncPairingLink(address, SyncCrypto.encodePairingCode(commitment, capability), SyncCrypto.isScannedCode(capability))
         } catch (error: IllegalArgumentException) {
@@ -83,6 +88,7 @@ object SyncLinks {
     private fun parseInvite(rawAddress: String, fragment: String): SyncInviteLink? {
         return try {
             val address = SyncServerAddress.parse(rawAddress, allowEmulatorHost = BuildConfig.DEBUG).canonical
+            if (!SyncNetwork.acceptsLink(address)) return null
             val payload = json.parseToJsonElement(String(SyncCrypto.base64UrlDecode(fragment), Charsets.UTF_8)).jsonObject
             if (payload["v"]?.jsonPrimitive?.intOrNull != INVITE_VERSION) return null
             val token = payload["t"]?.jsonPrimitive?.contentOrNull
@@ -93,12 +99,17 @@ object SyncLinks {
                 ?.sortedBy { it.name }
                 .orEmpty()
             SyncRequestHeaders.validate(headers)
-            SyncInviteLink(address, token, web, headers)
-        } catch (error: IllegalArgumentException) {
-            Log.d(TAG, "Rejected invite link: ${error.message}")
+            val hint = payload["n"]?.let {
+                val hint = (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content ?: return null
+                if (!SyncNetwork.acceptsHint(address, hint)) return null
+                hint
+            }
+            SyncInviteLink(address, token, web, headers, hint)
+        } catch (_: IllegalArgumentException) {
+            Log.d(TAG, "Rejected invite link")
             null
-        } catch (error: SyncCryptoException) {
-            Log.d(TAG, "Rejected invite link: ${error.message}")
+        } catch (_: SyncCryptoException) {
+            Log.d(TAG, "Rejected invite link")
             null
         }
     }

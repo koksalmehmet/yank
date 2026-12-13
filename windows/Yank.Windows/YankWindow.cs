@@ -15,6 +15,7 @@ internal sealed partial class YankWindow
 {
     private const string PasteLinkName = "Link the other device shows";
     private const string ConnectFieldName = "Invite link";
+    private const string CloudflareClientIdFieldName = "Cloudflare device client ID";
     private const double TitleBarHeight = 32;
     private const string TrailName = "Trail";
     private const string SidebarFooter = "Istanoz";
@@ -94,6 +95,9 @@ internal sealed partial class YankWindow
     private UIElement? _scrollTarget;
     private string _tryText = "";
     private string _connectText = "";
+    private SyncProvider? _connectProvider;
+    private string? _cloudflareClientIdDraft;
+    private bool _cloudflareAdvancedOpen;
     private string _pairingConfirmDraft = "";
     private bool _offerRenderedExpired;
     private Action? _copyRecoveryKeyAction;
@@ -599,6 +603,7 @@ internal sealed partial class YankWindow
         _host.Server,
         _host.RecoveryKey is null ? "0" : "1",
         _place == Place.Devices && _host.SyncBusy ? "1" : "0",
+        _place == Place.Devices && _host.CanReconnectPrivateSync ? "1" : "0",
         _host.SyncError,
         _host.OfferCode,
         _host.OfferExpiresAt.ToString(CultureInfo.InvariantCulture),
@@ -1249,13 +1254,27 @@ internal sealed partial class YankWindow
             }
         };
 
-        section.Children.Add(Form(new List<UIElement>
+        var rows = new List<UIElement>
         {
             Row("Recovery key", RecoveryControls(newRecovery)),
             EmailRow(),
             BrowserRow(),
             Row("Server", Widgets.Text(_host.Server, TypeScale.Body, secondary: true)),
-        }));
+        };
+        if (_host.CanReconnectPrivateSync)
+        {
+            var reconnect = Widgets.Quiet(_host.SyncBusy ? "Connecting…" : "Reconnect");
+            reconnect.IsEnabled = !_host.SyncBusy;
+            reconnect.Click += async (_, _) => await _host.ReconnectPrivateSyncAsync(CloudflareClientId);
+            rows.Add(Row("Private network", reconnect));
+        }
+
+        section.Children.Add(Form(rows));
+        if (_host.CanReconnectCloudflare)
+        {
+            section.Children.Add(CloudflareAdvanced());
+        }
+
         if (_host.OtherTokens.Count > 0)
         {
             section.Children.Add(OtherTokens(_host.OtherTokens));
@@ -1604,6 +1623,17 @@ internal sealed partial class YankWindow
 
     private UIElement ConnectForm()
     {
+        SyncProvider?[] providers = [null, .. Enum.GetValues<SyncProvider>()
+            .Where(PrivateSyncTransport.IsAvailable).Select(static provider => (SyncProvider?)provider)];
+        var network = Widgets.Select(new ComboBox { Width = ControlWidth, IsEnabled = !_host.SyncBusy });
+        AutomationProperties.SetName(network, "Connection");
+        foreach (var provider in providers)
+        {
+            network.Items.Add(provider?.ToString() ?? "Automatic");
+        }
+
+        network.SelectedIndex = Math.Max(0, Array.IndexOf(providers, _connectProvider));
+
         var link = Field(ConnectFieldName);
         link.AcceptsReturn = true;
         link.TextWrapping = TextWrapping.Wrap;
@@ -1611,13 +1641,18 @@ internal sealed partial class YankWindow
         link.Height = double.NaN;
         link.Text = _connectText;
         link.IsEnabled = !_host.SyncBusy;
-        link.TextChanged += (_, _) => _connectText = link.Text;
+        var help = Widgets.Text("", TypeScale.Small, secondary: true);
+        help.TextWrapping = TextWrapping.Wrap;
+        var advanced = CloudflareAdvanced();
 
         var back = Widgets.Quiet("Back");
         back.IsEnabled = !_host.SyncBusy;
         back.Click += (_, _) =>
         {
             _connectText = "";
+            _connectProvider = null;
+            _cloudflareClientIdDraft = null;
+            _cloudflareAdvancedOpen = false;
             _host.ClearSyncError();
             _connecting = false;
             RefreshSettingsContent(activate: false);
@@ -1628,15 +1663,44 @@ internal sealed partial class YankWindow
         var caption = Widgets.Text(_host.SyncBusy ? "Connecting…" : "Connect", TypeScale.Body, strong: true);
         caption.Foreground = Theme.Canvas;
         primary.Content = caption;
-        primary.Click += (_, _) => _host.Connect(_connectText);
+        primary.Click += (_, _) => _host.Connect(_connectText, _connectProvider, CloudflareClientId);
+
+        void UpdateHelp()
+        {
+            var suggested = _connectProvider is null ? _host.SuggestedSyncProvider(_connectText) : null;
+            var cloudflare = (_connectProvider ?? suggested) == SyncProvider.Cloudflare;
+            advanced.Visibility = cloudflare ? Visibility.Visible : Visibility.Collapsed;
+            help.Text = _connectProvider == SyncProvider.Cloudflare || (cloudflare && string.IsNullOrWhiteSpace(_connectText))
+                ? "For the first device, leave the link blank. Cloudflare will ask for permission to read Workers KV."
+                : suggested is { } provider && provider != SyncProvider.Direct
+                    ? $"This link uses {provider}."
+                    : "Whoever runs the server sends this link. It works once.";
+        }
+
+        network.SelectionChanged += (_, _) =>
+        {
+            if (network.SelectedIndex >= 0)
+            {
+                _connectProvider = providers[network.SelectedIndex];
+                UpdateHelp();
+            }
+        };
+        link.TextChanged += (_, _) =>
+        {
+            _connectText = link.Text;
+            UpdateHelp();
+        };
+        UpdateHelp();
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(back);
         buttons.Children.Add(primary);
 
         var form = new StackPanel { Spacing = Space.Md };
+        form.Children.Add(Row("Connection", network));
         form.Children.Add(link);
-        form.Children.Add(Widgets.Text("Whoever runs the server sends this link. It works once.", TypeScale.Small, secondary: true));
+        form.Children.Add(help);
+        form.Children.Add(advanced);
         if (_host.SyncError.Length > 0)
         {
             form.Children.Add(ErrorText(_host.SyncError));
@@ -1644,6 +1708,40 @@ internal sealed partial class YankWindow
 
         form.Children.Add(buttons);
         return form;
+    }
+
+    private string CloudflareClientId => _cloudflareClientIdDraft ?? _host.CloudflareClientId;
+
+    private Expander CloudflareAdvanced()
+    {
+        var field = Field(CloudflareClientIdFieldName);
+        field.PlaceholderText = "";
+        field.IsSpellCheckEnabled = false;
+        field.IsTextPredictionEnabled = false;
+        field.Text = CloudflareClientId;
+        field.IsEnabled = !_host.SyncBusy;
+        field.TextChanged += (_, _) => _cloudflareClientIdDraft = field.Text;
+
+        var help = Widgets.Text("Leave the client ID blank to use the default.", TypeScale.Small, secondary: true);
+        help.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetHelpText(field, help.Text);
+
+        var content = new StackPanel { Spacing = Space.Sm };
+        content.Children.Add(Widgets.Text(CloudflareClientIdFieldName, TypeScale.Body));
+        content.Children.Add(field);
+        content.Children.Add(help);
+
+        var advanced = new Expander
+        {
+            Header = Widgets.Text("Advanced", TypeScale.Small),
+            Content = content,
+            IsExpanded = _cloudflareAdvancedOpen,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        advanced.Expanding += (_, _) => _cloudflareAdvancedOpen = true;
+        advanced.Collapsed += (_, _) => _cloudflareAdvancedOpen = false;
+        return advanced;
     }
 
     private static TextBlock ErrorText(string message)

@@ -100,6 +100,7 @@ docs/MANUAL-ACTIONS.md
 
 # The pinned transcribe.cpp checkout and its xcframework (docs/transcribe-cpp/README.md)
 /vendor/transcribe.cpp/
+/vendor/Yanknet.xcframework/
 
 # Screenshots and walk captures stay local
 docs/evidence/

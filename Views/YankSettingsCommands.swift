@@ -6,37 +6,77 @@ import SwiftUI
 struct YankSettingsCommands: View {
     let model: YankWindowModel
 
-    private static let toolsTogether: [YankTool.ID] = [.screenText, .colourPicker, .keepAwake]
-
+    private var navigation: YankSettingsNavigation { model.settingsNavigation }
     private var settings: SettingsManager { model.settings }
 
     var body: some View {
-        YankSettingsGroup {
-            SettingsAISection(settings: settings.launcherAI, setting: model.settingsNavigation.selectedRow)
-            YankSettingsToggle("tool.writing", title: "Fix writing and Change tone", isOn: toolBinding([.writing]))
-            if #available(macOS 15.0, *) {
-                LauncherTranslationLanguageRow(settings: settings)
+        let library = model.launcher.toolLibrary
+        if !library.tools.isEmpty {
+            YankSettingsRow("custom", title: "Custom commands") {
+                Text(library.tools.count.formatted()).foregroundStyle(.secondary)
+                Button("Manage…") { navigation.show(.commands, setting: "tools") }
+                    .accessibilityLabel("Manage custom commands")
             }
+        }
+        if let notice = library.notice {
+            HStack {
+                Text(notice)
+                    .foregroundStyle(Color.yankDanger)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Dismiss", action: library.clearNotice)
+            }
+            .padding(.vertical, Space.md)
+        }
+        toolGroup(.sources)
+        toolGroup(.utilities)
+        YankSettingsDisclosure(.intelligence, navigation: navigation, summary: settings.launcherAI.provider.title) {
+            SettingsAISection(settings: settings.launcherAI, setting: navigation.selectedRow)
+            toolToggle(YankTool.tool(.writing))
             YankSettingsToggle(.askHistory, isOn: Binding(
                 get: { settings.askYourHistory }, set: { settings.setAskYourHistory($0) }
             ))
-            YankSettingsToggle("tool.ai", title: "Do: plans that act on files and apps", isOn: toolBinding([.ai]))
-            YankSettingsToggle("tool.commands", title: "Grab text, Pick colour, Keep awake",
-                               isOn: toolBinding(Self.toolsTogether))
-            YankSettingsToggle("tool.files", title: "Search files", isOn: toolBinding([.files]))
-            SettingsDigestSection(settings: settings)
+            toolToggle(YankTool.tool(.ai))
+        }
+        YankSettingsDisclosure(.agents, navigation: navigation, summary: settings.mcpServerEnabled ? "On" : "Off") {
             SettingsAgentsSection(settings: settings, mcpServer: model.status.mcpServer)
         }
-        YankSettingsGroup("While awake") {
-            YankSettingsToggle(.awakeLidClosed, isOn: saved(\.awakeLidClosed, in: settings))
-            YankSettingsToggle(.awakeTellPhone, isOn: saved(\.awakeTellPhone, in: settings))
+        SettingsDigestSection(settings: settings)
+    }
+
+    private func toolGroup(_ detail: YankSettingsDetail) -> some View {
+        let tools = YankTool.all.filter { $0.id.isAvailable && YankSettingsDetail.group(for: $0.id) == detail }
+        let enabled = tools.filter { settings.isToolEnabled($0.id) }.count
+        return YankSettingsDisclosure(detail, navigation: navigation, summary: "\(enabled) of \(tools.count) on") {
+            ForEach(tools) { tool in
+                toolToggle(tool)
+                if tool.id == .translate, #available(macOS 15.0, *) {
+                    LauncherTranslationLanguageRow(settings: settings)
+                }
+                if tool.id == .keepAwake {
+                    YankSettingsToggle(.awakeLidClosed, isOn: saved(\.awakeLidClosed, in: settings))
+                    YankSettingsToggle(.awakeTellPhone, isOn: saved(\.awakeTellPhone, in: settings))
+                }
+            }
         }
     }
 
-    private func toolBinding(_ tools: [YankTool.ID]) -> Binding<Bool> {
-        Binding(
-            get: { tools.allSatisfy { settings.isToolEnabled($0) } },
-            set: { enabled in tools.forEach { settings.setToolEnabled($0, enabled: enabled) } }
-        )
+    private func toolToggle(_ tool: YankTool) -> some View {
+        YankSettingsToggle("tool.\(tool.id.rawValue)", title: tool.settingsTitle, isOn: Binding(
+            get: { settings.isToolEnabled(tool.id) },
+            set: { settings.setToolEnabled(tool.id, enabled: $0) }
+        ))
+    }
+}
+
+extension YankTool {
+    var settingsTitle: String {
+        switch id {
+        case .writing: "Fix writing and change tone"
+        case .ai: "AI commands and plans"
+        case .files: "Search files"
+        case .translate: "Translate text"
+        default: name
+        }
     }
 }

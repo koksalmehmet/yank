@@ -139,7 +139,7 @@ public sealed partial class SyncClient : IDisposable
     private static readonly ConcurrentDictionary<string, AuthFlight> AuthInFlight = new(StringComparer.Ordinal);
 
     public SyncClient(string serverAddress, AccountKeys keys, HttpClient? http = null, IDeviceKeyStore? deviceKeys = null, IGrantStore? grants = null, string? deviceName = null,
-        Func<string, IReadOnlyList<SyncRequestHeader>>? requestHeaders = null)
+        Func<string, IReadOnlyList<SyncRequestHeader>>? requestHeaders = null, HttpMessageHandler? transport = null)
     {
         _origin = ServerAddress.Canonical(serverAddress);
         if (!ServerAddress.AllowsPlainHttp(_origin))
@@ -152,7 +152,7 @@ public sealed partial class SyncClient : IDisposable
             throw new ArgumentException("Signing in needs both a device key store and a grant store.");
         }
 
-        if (http is not null && requestHeaders is not null)
+        if (http is not null && (requestHeaders is not null || transport is not null))
         {
             throw new ArgumentException("Custom headers require a sync transport with redirects disabled.");
         }
@@ -164,7 +164,7 @@ public sealed partial class SyncClient : IDisposable
         _deviceName = DeviceNames.Normalize(deviceName);
         if (http is null)
         {
-            var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+            var handler = transport ?? new SocketsHttpHandler { AllowAutoRedirect = false };
             _http = new HttpClient(handler) { BaseAddress = new Uri(_origin), Timeout = TimeSpan.FromMinutes(2) };
 
             // A large file can take longer than any fixed time on a slow link, so its transfers have no overall limit.

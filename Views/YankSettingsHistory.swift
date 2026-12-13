@@ -7,6 +7,9 @@ import SwiftUI
 struct YankSettingsHistory: View {
     let model: YankWindowModel
 
+    private static let minimumLengthRange = 0...500
+    private static let minimumLengthStep = 10
+    private static let excludedNamesWidth: CGFloat = 240
     private static let secondsPerDay: TimeInterval = 86_400
     private static let lastWeekDays: TimeInterval = 7
 
@@ -25,29 +28,48 @@ struct YankSettingsHistory: View {
     private var isSynced: Bool { settings.syncEnabled || serverSync }
 
     var body: some View {
-        Group {
-            YankSettingsGroup {
-                keepFor
-                YankSettingsToggle(.forgetPrivateClips, isOn: saved(\.forgetPrivateClips, in: settings))
+        VStack(alignment: .leading, spacing: 0) {
+            keepFor
+            YankSettingsToggle(.capture, isOn: Binding(
+                get: { settings.capturePaused }, set: { settings.setCapturePaused($0) }
+            ))
+            YankSettingsRow(.apps) {
+                Text(excludedSummary)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: Self.excludedNamesWidth, alignment: .trailing)
+                    .lineLimit(1)
+                    .help(excludedNames)
+                Button("Edit…") { editingExcludedApps = true }
+                    .accessibilityLabel("Edit excluded apps")
+            }
+            YankSettingsToggle(.forgetPrivateClips, isOn: saved(\.forgetPrivateClips, in: settings))
+            Text(settings.forgetPrivateClips
+                 ? "Copies marked private and detected one-time codes expire on this Mac."
+                 : "Yank skips copies marked private. One-time codes follow the history limit.")
+                .font(.yankBody(TypeScale.control))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, Space.md)
+            if settings.forgetPrivateClips {
+                YankSettingsRow(.privateClipLifetime) {
+                    Picker(LauncherSetting.privateClipLifetime.name, selection: saved(\.privateClipLifetime, in: settings)) {
+                        ForEach(ClipLifetime.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            if settings.askYourHistory { forget }
+            YankSettingsDisclosure(.clipboard, navigation: model.settingsNavigation) {
+                minimumLength
                 autoClear
                 YankSettingsToggle(.cleanLinks, isOn: Binding(get: { settings.cleanLinks },
                                                               set: { settings.setCleanLinks($0) }))
-                YankSettingsRow(.apps) {
-                    Text(excludedSummary)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Button("Edit…") { editingExcludedApps = true }
-                        .accessibilityLabel("Edit apps Yank never keeps from")
-                }
-                YankSettingsToggle(.capture, isOn: Binding(get: { settings.capturePaused }, set: { settings.setCapturePaused($0) }))
-                if settings.askYourHistory { forget }
             }
-            YankSettingsGroup {
-                Button("Clear history…", role: .destructive) { model.clearHistory() }
-                    .id(LauncherSetting.clearHistory.rawValue)
-                    .listRowBackground(highlighted == LauncherSetting.clearHistory.rawValue
-                                       ? AppTheme.active.selectionFill : nil)
-            }
+            Button("Clear history…", role: .destructive) { model.clearHistory() }
+                .padding(.vertical, Space.lg)
+                .background(highlighted == LauncherSetting.clearHistory.rawValue ? Color.yankTint : .clear)
+                .id(LauncherSetting.clearHistory.rawValue)
         }
         .sheet(isPresented: $editingExcludedApps) { excludedAppsSheet }
         .sheet(isPresented: $showingForgetRangeSheet) { forgetRangeSheet }
@@ -82,9 +104,10 @@ struct YankSettingsHistory: View {
     }
 
     private var keepFor: some View {
-        let current = KeepFor.migrated(fromMinutes: settings.retentionMinutes)
-        return YankSettingsRow(.expire) {
-            Picker(LauncherSetting.expire.name, selection: Binding(get: { current }, set: { selectRetention($0) })) {
+        YankSettingsRow(.expire) {
+            Picker(LauncherSetting.expire.name, selection: Binding(
+                get: { KeepFor.migrated(fromMinutes: settings.retentionMinutes) }, set: { selectRetention($0) }
+            )) {
                 ForEach(KeepFor.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             .labelsHidden()
@@ -93,12 +116,27 @@ struct YankSettingsHistory: View {
         }
     }
 
+    private var minimumLength: some View {
+        let length = settings.minCaptureLength
+        let value = length == 0 ? "Off" : "\(length.formatted()) characters"
+        return YankSettingsRow(.short) {
+            Text(value)
+                .monospacedDigit()
+                .accessibilityHidden(true)
+            Stepper(LauncherSetting.short.name, value: saved(\.minCaptureLength, in: settings),
+                    in: Self.minimumLengthRange, step: Self.minimumLengthStep)
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityValue(value)
+        }
+    }
+
     private var autoClear: some View {
         let current = settings.autoClearSeconds
         let choices = SettingsManager.autoClearChoices.contains(current)
             ? SettingsManager.autoClearChoices : (SettingsManager.autoClearChoices + [current]).sorted()
         return YankSettingsRow(.autoClear) {
-            Picker(LauncherSetting.autoClear.name, selection: Binding(get: { current },
+            Picker(LauncherSetting.autoClear.name, selection: Binding(get: { settings.autoClearSeconds },
                                                                       set: { settings.setAutoClearSeconds($0) })) {
                 ForEach(choices, id: \.self) { Text(SettingsManager.autoClearLabel($0)).tag($0) }
             }
@@ -108,6 +146,12 @@ struct YankSettingsHistory: View {
     }
 
     private var excludedSummary: String {
+        let count = settings.excludedBundleIDs.count
+        if count == 0 { return "None" }
+        return count > 2 ? "\(count) apps" : excludedNames
+    }
+
+    private var excludedNames: String {
         settings.excludedBundleIDs
             .map(CaptureExclusionSection.appName(for:))
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
@@ -140,11 +184,7 @@ struct YankSettingsHistory: View {
                 .font(.yankHeading(TypeScale.title))
                 .tracking(-TypeScale.title * 0.02)
                 .accessibilityAddTraits(.isHeader)
-            ScrollView { CaptureExclusionSection(settings: settings) }
-            Button("Done") { editingExcludedApps = false }
-                .buttonStyle(YankButtonStyle(role: .primary))
-                .keyboardShortcut(.defaultAction)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            CaptureExclusionSection(settings: settings)
         }
         .padding(Space.xxxl)
         .frame(width: 420, height: 300)
@@ -152,7 +192,6 @@ struct YankSettingsHistory: View {
     }
 
     private func selectRetention(_ choice: KeepFor) {
-        if settings.historyLimit != .unlimited { settings.setHistoryLimit(.unlimited) }
         switch RetentionChange.requested(choice.minutes, current: settings.retentionMinutes, items: store.items,
                                          syncEnabled: settings.syncEnabled || serverSync, now: Date()) {
         case .unchanged: break

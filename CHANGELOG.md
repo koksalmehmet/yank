@@ -46,6 +46,8 @@ and passes that section to `gh release create --notes-file`.
 
 ### Devices and sync
 
+- Sign in with Cloudflare to find your Yank Worker or Tunnel. You can use your own Cloudflare app registration without rebuilding Yank, or choose Direct and paste an invitation.
+
 - Add a device by showing a code and checking that six digits match, or from an invite link. Remove one device from a row menu. Removing a device changes the account key, so the removed device is locked out.
 - Make a separate recovery key and replace it later. Devices show when they were last seen, and the ones that must pair again are named before you remove one.
 - Turn on Send to Yank by email from Devices, and revoke other inbox tokens.

@@ -1,0 +1,10 @@
+services:
+  yank-sync:
+    build:
+      args:
+        NETWORK: cloudflare
+    environment:
+      YANK_CLOUDFLARE_OPERATOR_ID: ${YANK_CLOUDFLARE_OPERATOR_ID:-}
+      YANK_CLOUDFLARE_DOMAIN: ${YANK_CLOUDFLARE_DOMAIN:-}
+    ports:
+      - "127.0.0.1:45793:45793"

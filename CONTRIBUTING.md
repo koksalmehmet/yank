@@ -10,6 +10,11 @@ Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 - Xcode 26 or later
 - Swift 6
 - Command Line Tools supplied with Xcode
+- Go 1.27.4 or newer and Make to build the embedded networks
+
+XcodeGen and Gradle build the networking libraries from [the same Go modules](server/networks/README.md).
+For Android, set `ANDROID_HOME` and `ANDROID_NDK_HOME` to the installed SDK and NDK.
+Windows builds the helpers with Go. For Linux, follow [the packaging instructions](linux/README.md).
 
 Install the repository-pinned XcodeGen build. The installer verifies the source archive checksum
 and prints the installed executable path:

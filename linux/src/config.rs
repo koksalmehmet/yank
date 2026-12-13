@@ -143,6 +143,8 @@ pub struct Settings {
     pub web_search_url: String,
     pub sync_mode: SyncMode,
     pub sync_server_address: String,
+    pub sync_providers: std::collections::BTreeMap<String, crate::sync::private::SyncProvider>,
+    pub cloudflare_client_id: Option<String>,
     pub web_client_address: String,
     pub sync_account_id_hex: String,
     pub device_id_hex: String,
@@ -216,6 +218,8 @@ impl Default for Settings {
             web_search_url: "https://duckduckgo.com/?q=%s".to_string(),
             sync_mode: SyncMode::Off,
             sync_server_address: String::new(),
+            sync_providers: Default::default(),
+            cloudflare_client_id: None,
             web_client_address: String::new(),
             sync_account_id_hex: String::new(),
             device_id_hex: hex::encode(device_id),
@@ -252,6 +256,10 @@ impl Settings {
 }
 
 impl Settings {
+    pub fn sync_provider(&self, normalized_server: &str) -> crate::sync::private::SyncProvider {
+        self.sync_providers.get(normalized_server).copied().unwrap_or_default()
+    }
+
     pub fn device_id(&self) -> [u8; ID_SIZE] {
         hex::decode(&self.device_id_hex)
             .ok()

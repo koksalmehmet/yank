@@ -19,27 +19,25 @@ struct SettingsAppStyles: View {
         .formal: "Formal", .casual: "Casual", .concise: "Concise", .verbatim: "Word for word"
     ]
 
-    @State private var styles: [AppStyle] = []
-    @State private var loaded = false
+    private var styles: [AppStyle] { settings.macAppStyles }
 
     var body: some View {
         Group {
-            ForEach(styles.indices, id: \.self) { index in
-                YankSettingsRow("speech.appStyle.\(styles[index].app)", title: styles[index].name) {
+            ForEach(styles, id: \.app) { entry in
+                YankSettingsRow("speech.appStyle.\(entry.app)", title: entry.name) {
                     HStack(spacing: Space.sm) {
-                        Picker(styles[index].name, selection: styleBinding(index)) {
+                        Picker(entry.name, selection: styleBinding(entry)) {
                             ForEach(WritingStyle.allCases, id: \.self) { Text(Self.titles[$0] ?? $0.rawValue).tag($0) }
                         }
                         .labelsHidden()
                         .fixedSize()
                         Button {
-                            styles.remove(at: index)
-                            save()
+                            settings.setMacAppStyles(styles.filter { $0.app != entry.app })
                         } label: {
                             Image(systemName: "minus.circle")
                         }
                         .buttonStyle(.borderless)
-                        .accessibilityLabel("Remove the style for \(styles[index].name)")
+                        .accessibilityLabel("Remove the style for \(entry.name)")
                     }
                 }
             }
@@ -47,8 +45,9 @@ struct SettingsAppStyles: View {
                 Menu("Add an app") {
                     ForEach(openApps) { app in
                         Button(app.name) {
-                            styles.append(AppStyle(platform: Self.platform, app: app.id, name: app.name, style: .casual))
-                            save()
+                            let entry = AppStyle(platform: Self.platform, app: app.id, name: app.name, style: .casual)
+                            guard !styles.contains(where: { $0.app == app.id }) else { return }
+                            settings.setMacAppStyles(styles + [entry])
                         }
                     }
                 }
@@ -56,7 +55,6 @@ struct SettingsAppStyles: View {
                 .disabled(openApps.isEmpty)
             }
         }
-        .onAppear(perform: load)
     }
 
     /// The apps that are open and have no style yet.
@@ -70,24 +68,15 @@ struct SettingsAppStyles: View {
         return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    private func styleBinding(_ index: Int) -> Binding<WritingStyle> {
+    private func styleBinding(_ entry: AppStyle) -> Binding<WritingStyle> {
         Binding(
-            get: { styles.indices.contains(index) ? styles[index].style : .casual },
-            set: {
-                guard styles.indices.contains(index) else { return }
-                styles[index].style = $0
-                save()
+            get: { styles.first { $0.app == entry.app }?.style ?? entry.style },
+            set: { value in
+                var updated = styles
+                guard let index = updated.firstIndex(where: { $0.app == entry.app }) else { return }
+                updated[index].style = value
+                settings.setMacAppStyles(updated)
             }
         )
-    }
-
-    private func load() {
-        guard !loaded else { return }
-        loaded = true
-        styles = settings.macAppStyles
-    }
-
-    private func save() {
-        settings.setMacAppStyles(styles)
     }
 }

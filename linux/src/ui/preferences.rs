@@ -11,6 +11,7 @@ use crate::config::{PANEL_COMMAND, RetentionDays};
 use crate::portal::{COMMAND_SHORTCUTS, SHORTCUT_ID_SAVE, command_shortcut_id};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
+use crate::sync::private::SyncProvider;
 use crate::sync::fields::{AUTO_CLEAR_SECONDS, CLEAN_LINKS};
 use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
 use crate::sync::models::InboxToken;
@@ -84,6 +85,7 @@ const REMOVE_DEVICE_BODY: &str = "It stops syncing. Your other devices keep work
 const RECOVERY_KEY_KEPT: &str = "Your recovery key was made. Save it.";
 const INVITE_TITLE: &str = "Connect to your Yank server";
 const INVITE_HINT: &str = "Whoever runs the server sends this link. It works once.";
+const CLOUDFLARE_HINT: &str = "Leave the link blank to find your Yank Worker. Cloudflare asks for permission to read Workers KV in your account.";
 /// Commands that already have a page or a control of their own are not listed again on Commands.
 const COMMANDS_WITH_OWN_CONTROL: [CommandId; 5] = [
     CommandId::OpenPreferences,
@@ -779,6 +781,86 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
 
     let invite_row = adw::EntryRow::builder().title("Invite link").build();
     connect_group.add(&invite_row);
+    let providers = SyncProvider::available();
+    let initial_provider = {
+        let settings = ctx.settings.borrow();
+        if settings.sync_server_address.is_empty() && providers.contains(&SyncProvider::Cloudflare) {
+            SyncProvider::Cloudflare
+        } else {
+            settings.sync_provider(&settings.sync_server_address)
+        }
+    };
+    let labels = providers.iter().copied().map(SyncProvider::label).collect::<Vec<_>>();
+    let provider_row = adw::ComboRow::builder()
+        .visible(providers.len() > 1)
+        .title("Connection")
+        .model(&gtk4::StringList::new(&labels))
+        .selected(providers.iter().position(|provider| *provider == initial_provider).unwrap_or_default() as u32)
+        .build();
+    connect_group.add(&provider_row);
+    let advanced_row = adw::ExpanderRow::builder().title("Advanced").build();
+    let client_id_row = adw::EntryRow::builder()
+        .title("Cloudflare device client ID")
+        .input_hints(gtk4::InputHints::NO_SPELLCHECK | gtk4::InputHints::NO_EMOJI)
+        .build();
+    client_id_row.set_text(ctx.settings.borrow().cloudflare_client_id.as_deref().unwrap_or_default());
+    advanced_row.add_row(&client_id_row);
+    advanced_row.connect_expanded_notify(|row| {
+        row.set_subtitle(if row.is_expanded() {
+            "Leave the client ID blank to use the default."
+        } else {
+            ""
+        });
+    });
+    connect_group.add(&advanced_row);
+    {
+        let providers = providers.clone();
+        let connect_group = connect_group.downgrade();
+        let advanced_row = advanced_row.clone();
+        let update_hint = move |row: &adw::ComboRow| {
+            let cloudflare = providers.get(row.selected() as usize) == Some(&SyncProvider::Cloudflare);
+            advanced_row.set_visible(cloudflare);
+            if let Some(group) = connect_group.upgrade() {
+                group.set_description(Some(if cloudflare { CLOUDFLARE_HINT } else { INVITE_HINT }));
+            }
+        };
+        update_hint(&provider_row);
+        provider_row.connect_selected_notify(update_hint);
+    }
+    {
+        let providers = providers.clone();
+        let provider_row = provider_row.clone();
+        let manual_selection = Rc::new(Cell::new(false));
+        let setting_detected_provider = Rc::new(Cell::new(false));
+        {
+            let manual_selection = manual_selection.clone();
+            let setting_detected_provider = setting_detected_provider.clone();
+            provider_row.connect_selected_notify(move |_| {
+                if !setting_detected_provider.get() {
+                    manual_selection.set(true);
+                }
+            });
+        }
+        invite_row.connect_changed(move |entry| {
+            if manual_selection.get() {
+                return;
+            }
+            let text = entry.text();
+            let detected = if text.trim().is_empty() {
+                initial_provider
+            } else if let Some(link) = parse_link(&text) {
+                link.preferred_provider().unwrap_or_default()
+            } else if let Some(note) = parse_recovery_note(&text) {
+                SyncProvider::infer(&note.server_address).unwrap_or_default()
+            } else {
+                return;
+            };
+            let index = providers.iter().position(|provider| *provider == detected).unwrap_or_default();
+            setting_detected_provider.set(true);
+            provider_row.set_selected(index as u32);
+            setting_detected_provider.set(false);
+        });
+    }
 
     let connect_error_row = adw::ActionRow::builder()
         .title("Could not connect")
@@ -824,6 +906,10 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
     submit_btn.add_css_class("suggested-action");
     submit_btn.add_css_class("yank-primary-btn");
     submit_btn.set_valign(gtk4::Align::Center);
+    submit_btn
+        .bind_property("sensitive", &provider_row, "sensitive")
+        .sync_create()
+        .build();
     let submit_row = adw::ActionRow::builder().title("Account").build();
     submit_row.add_suffix(&submit_btn);
     connect_group.add(&submit_row);
@@ -1054,15 +1140,29 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
             }
             err_r.set_visible(false);
             let pasted = invite_r.text().to_string();
-            match (parse_recovery_note(&pasted), parse_link(&pasted)) {
+            let provider = providers.get(provider_row.selected() as usize).copied().unwrap_or_default();
+            let recovery = parse_recovery_note(&pasted);
+            let link = parse_link(&pasted);
+            if provider == SyncProvider::Cloudflare
+                && (pasted.trim().is_empty() || recovery.is_some() || link.is_some())
+            {
+                if let Err(err) = ctx_sub.save_cloudflare_client_id(&client_id_row.text()) {
+                    err_r.set_subtitle(&err);
+                    err_r.set_visible(true);
+                    advanced_row.set_expanded(true);
+                    client_id_row.grab_focus();
+                    return;
+                }
+                client_id_row.set_text(
+                    ctx_sub.settings.borrow().cloudflare_client_id.as_deref().unwrap_or_default(),
+                );
+            }
+            match (recovery, link) {
                 (None, Some(SyncLink::Pairing(link))) => {
                     let (server, code) = (link.server_address, link.code);
                     busy.set(true);
                     btn.set_sensitive(false);
                     btn.set_label("Connecting…");
-                    let btn_conf = btn.clone();
-                    let busy_conf = busy.clone();
-                    let err_conf = err_r.clone();
                     let stat_conf = confirm_r.clone();
                     let copy_conf = copy_confirm_btn.clone();
                     let code_slot = confirm_code.clone();
@@ -1077,18 +1177,8 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                     ctx_sub.join_with_pairing_code(
                         server,
                         code,
-                        move |res| match res {
-                            Ok(step) => {
-                                show_join_step(&stat_conf, &copy_conf, &code_slot, &timer_slot, step);
-                            }
-                            Err(err) => {
-                                busy_conf.set(false);
-                                btn_conf.set_sensitive(true);
-                                btn_conf.set_label("Connect");
-                                err_conf.set_subtitle(&err);
-                                err_conf.set_visible(true);
-                            }
-                        },
+                        provider,
+                        move |step| show_join_step(&stat_conf, &copy_conf, &code_slot, &timer_slot, step),
                         move |res| {
                             busy_done.set(false);
                             btn_done.set_sensitive(true);
@@ -1124,6 +1214,8 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                     btn.set_label("Connecting…");
                     ctx_sub.enroll_with_invite(
                         invite,
+                        provider,
+                        false,
                         enrollment_handler(
                             btn,
                             &busy,
@@ -1134,6 +1226,20 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                             "Connect",
                         ),
                     );
+                }
+                (None, None) if pasted.trim().is_empty() && provider == SyncProvider::Cloudflare => {
+                    busy.set(true);
+                    btn.set_sensitive(false);
+                    btn.set_label("Connecting…");
+                    ctx_sub.enroll_with_cloudflare(enrollment_handler(
+                        btn,
+                        &busy,
+                        &err_r,
+                        &dlg,
+                        &ctx_sub,
+                        &apply_vis,
+                        "Connect",
+                    ));
                 }
                 (None, None) => {
                     err_r.set_subtitle(NOT_A_CONNECT_LINK);
@@ -1149,7 +1255,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                     let err_c = err_r.clone();
                     let dlg_res = dlg.clone();
                     let vis_c = apply_vis.clone();
-                    ctx_sub.join_with_recovery(server, key, move |res| {
+                    ctx_sub.join_with_recovery(server, key, provider, move |res| {
                         busy_c.set(false);
                         btn_c.set_sensitive(true);
                         btn_c.set_label("Connect");

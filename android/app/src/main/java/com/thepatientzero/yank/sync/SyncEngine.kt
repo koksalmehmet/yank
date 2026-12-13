@@ -202,7 +202,7 @@ class SyncEngine(
     private val repository: ClipRepository,
     private val settingsStore: SettingsStore,
     private val vault: SyncSeedVault,
-    private val http: SyncHttpClient = SyncHttpClient(vault, deviceName = { repository.deviceName }),
+    private val http: SyncHttpClient = SyncHttpClient(vault, SyncNetwork(context), deviceName = { repository.deviceName }),
 ) {
     private val clipDao = database.clipDao()
     private val snippetDao = database.snippetDao()
@@ -328,6 +328,35 @@ class SyncEngine(
 
     fun parseAddress(raw: String): SyncServerAddress =
         SyncServerAddress.parse(raw, allowEmulatorHost = BuildConfig.DEBUG)
+
+    internal fun networkProvider(address: String): SyncNetworkProvider = http.network.providerFor(address)
+
+    internal fun networkProvider(link: SyncLink): SyncNetworkProvider =
+        http.network.providerFor(link.serverAddress, (link as? SyncInviteLink)?.networkHint)
+
+    internal fun cloudflareClientId(): String = http.network.cloudflareClientId()
+
+    internal suspend fun setCloudflareClientId(value: String) = http.network.setCloudflareClientId(value)
+
+    internal suspend fun connectFirstDevice(
+        invite: SyncInviteLink?,
+        provider: SyncNetworkProvider,
+        openSignIn: (String) -> Unit,
+    ) {
+        check(vault.loadConfig() == null) { "This device already has an account." }
+        val link = if (invite == null) {
+            require(provider == SyncNetworkProvider.Cloudflare) { "Enter an invite link." }
+            http.network.discoverCloudflareInvite(openSignIn)
+        } else {
+            connectNetwork(invite.serverAddress, provider, openSignIn)
+            invite
+        }
+        createAccountFromInvite(link)
+    }
+
+    internal suspend fun connectNetwork(address: String, provider: SyncNetworkProvider, openSignIn: (String) -> Unit) {
+        http.network.connect(parseAddress(address).canonical, provider, openSignIn)
+    }
 
     /** Sets up the first device of a server from its single-use invite link, so nothing is typed. */
     suspend fun createAccountFromInvite(link: SyncInviteLink): String {

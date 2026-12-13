@@ -11,7 +11,7 @@ public sealed class SyncRequestHeader(string name, string value)
         "Authorization", "DPoP", "Host", "Content-Type", "Content-Length", "Transfer-Encoding",
         "Connection", "Cookie", "Yank-Enrol", "Yank-Salt", "Yank-Epoch", "Yank-OIDC", "If-Match", "If-None-Match",
         "If-Modified-Since", "If-Unmodified-Since", "If-Range", "Origin", "Range",
-        "Expect", "Keep-Alive", "TE", "Trailer", "Upgrade",
+        "Expect", "Keep-Alive", "TE", "Trailer", "Upgrade", "Yank-Local-Session",
     };
 
     public string Name { get; } = name;
