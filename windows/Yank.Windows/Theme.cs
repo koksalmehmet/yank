@@ -446,15 +446,20 @@ internal static class Widgets
         control.FontSize = TypeScale.Body;
     }
 
-    public static Image Tile(double size, bool reverse = true)
+    public static BitmapImage TileSource(bool reverse)
     {
         var file = reverse ? "mark-reverse.png" : "mark.png";
         var path = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Mark", file);
+        return new BitmapImage(new Uri(path));
+    }
+
+    public static Image Tile(double size, bool reverse = true)
+    {
         var mark = new Image
         {
             Width = size,
             Height = size,
-            Source = new BitmapImage(new Uri(path)),
+            Source = TileSource(reverse),
             Stretch = Stretch.Uniform,
         };
         AutomationProperties.SetAccessibilityView(mark, AccessibilityView.Raw);

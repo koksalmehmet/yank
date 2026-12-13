@@ -41,16 +41,23 @@ internal sealed class Notifier
         _title = Widgets.Text("", TypeScale.Body, strong: true);
         var root = new StackPanel { Padding = new Thickness(16), Spacing = 12 };
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        header.Children.Add(Widgets.Tile(Metrics.NoticeTileSize, reverse: Theme.Dark));
+        var mark = Widgets.Tile(Metrics.NoticeTileSize, reverse: Theme.Dark);
+        header.Children.Add(mark);
         header.Children.Add(Widgets.Text("Yank", TypeScale.Small, secondary: true));
         root.Children.Add(header);
         root.Children.Add(_title);
         root.Children.Add(_buttons);
-        _fallback.Content = new Border
+        var card = new Border
         {
             Background = Theme.Card,
             Child = root,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
+        };
+        _fallback.Content = card;
+        Theme.Changed += () =>
+        {
+            card.RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light;
+            mark.Source = Widgets.TileSource(reverse: Theme.Dark);
         };
         _hide.Tick += (_, _) => _fallback.AppWindow.Hide();
         _fallback.AppWindow.Closing += (_, args) => args.Cancel = true;
@@ -125,10 +132,6 @@ internal sealed class Notifier
         }
 
         _buttons.Visibility = actions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        if (_fallback.Content is FrameworkElement root)
-        {
-            root.RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light;
-        }
 
         Native.GetCursorPos(out var cursor);
         var area = Native.WorkAreaAt(cursor.X, cursor.Y);
