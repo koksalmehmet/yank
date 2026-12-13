@@ -9,7 +9,7 @@ Cloudflare builds Yank and creates its storage in your account. You don’t need
 ## Deploy and connect
 
 1. Click **Deploy to Cloudflare** and sign in. Connect GitHub or GitLab so Cloudflare can save a copy of the server code.
-2. Choose your Cloudflare account. Keep the Worker name **yank-sync** and select **Deploy**. If you already have a Worker with that name, stop unless you intend to update it.
+2. Choose your Cloudflare account. Set **Project name** to `yank-sync`, replacing `server`. Yank looks for that exact name. If a Worker already uses it, stop unless you intend to update it. Otherwise select **Deploy**.
 3. In Yank, open **Devices → Add device** and choose your own server. Select **Cloudflare**, leave the link blank and sign in. Choose only the account that hosts your Worker.
 4. Approve read access to Workers KV for that account. Yank finds the Worker and retrieves its private first-device invitation. To add more devices, use a pairing link from Yank.
 

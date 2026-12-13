@@ -25,7 +25,8 @@
   <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/koksalmehmet/yank/tree/preview/server"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" width="260"></a>
 </p>
 
-<p align="center">Experimental · For small personal libraries · <a href="server/worker/README.md">Connect your first device</a></p>
+<p align="center">Set <strong>Project name</strong> to <code>yank-sync</code> before deploying. <a href="server/worker/README.md">Connect your first device</a></p>
+<p align="center">Experimental · For small personal libraries</p>
 
 ---
 
