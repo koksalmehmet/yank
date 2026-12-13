@@ -85,6 +85,7 @@ struct IOSPairingScanner: View {
     let cancel: () -> Void
     let unavailable: () -> Void
     let scanned: (IOSScannedLink) -> Void
+    var network: SyncNetwork? = nil
     @State private var invalid = false
     @State private var finished = false
 
@@ -102,6 +103,7 @@ struct IOSPairingScanner: View {
     var body: some View {
         VStack(spacing: Space.xxxl) {
             IOSAddDeviceHeader(close: cancel)
+            if let network { SyncNetworkPicker(network: network).padding(.horizontal, Space.xl) }
             Spacer(minLength: 0)
             Text("Scan the code on your other device")
                 .font(.yank(.title3))

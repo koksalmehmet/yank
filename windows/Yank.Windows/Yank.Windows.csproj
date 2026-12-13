@@ -39,5 +39,18 @@
     <Content Include="Assets\Mark\*.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Fonts\**\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Native\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <SyncProvider Include="tailscale;netbird" />
+    <SyncProvider Include="cloudflare" Condition="'$(YANK_CLOUDFLARE_CLIENT_ID)' != ''">
+      <Flags>-ldflags="-X main.clientID=$(YANK_CLOUDFLARE_CLIENT_ID)"</Flags>
+    </SyncProvider>
+    <Content Include="@(SyncProvider->'Native/yank-%(Identity).exe')" Link="%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="BuildSyncProviders" BeforeTargets="PrepareForBuild">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(YANK_CLOUDFLARE_CLIENT_ID)', '^[a-zA-Z0-9._-]*$'))"
+           Text="Invalid Cloudflare OAuth client ID" />
+    <MakeDir Directories="Native" />
+    <Exec EnvironmentVariables="GOOS=windows;GOARCH=amd64;CGO_ENABLED=0"
+          Command="go -C ../../server/networks/%(SyncProvider.Identity) build -mod=readonly -trimpath %(SyncProvider.Flags) -o &quot;$(MSBuildProjectDirectory)/Native/yank-%(SyncProvider.Identity).exe&quot; ./cmd/yank-%(SyncProvider.Identity)" />
+  </Target>
 </Project>

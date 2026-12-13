@@ -95,15 +95,15 @@ extension YankSyncSettings {
             }
             ForEach(otherAppleDevices(besides: controller.serverDevices?.devices ?? [])) { appleDeviceRow($0) }
             let sync = YankSyncPresentation.status(controller.status, lastSynced: controller.lastSynced, now: .now)
-            if sync.isProblem {
+            if sync.isProblem || controller.network.signInRequired != nil {
                 syncStatusRow(sync.headline, reason: controller.statusMessage ?? sync.reason,
                               symbol: "exclamationmark.circle", isProblem: true)
                 syncRow(.syncNow) {
-                    Button(SyncCopy.tryAgain, action: controller.retry)
+                    Button(controller.network.retryTitle, action: controller.retry)
                         .buttonStyle(.bordered)
                         .focused($syncFocus, equals: .syncNow)
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                        .disabled(busy)
+                        .disabled(busy || controller.network.connecting)
                 }
             }
         }

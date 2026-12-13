@@ -77,6 +77,7 @@ internal sealed partial class Host
     private UISettings _ui = null!;
     private readonly CngDeviceKeyStore _deviceKeys = new();
     private readonly ProtectedGrantStore _grants;
+    private readonly PrivateSyncTransport _privateSync;
     private AccountKeys? _keys;
     private SyncClient? _client;
     private SyncEngine? _engine;
@@ -117,6 +118,7 @@ internal sealed partial class Host
     {
         Database = new YankDatabase(Paths.Database);
         _grants = new ProtectedGrantStore(Database);
+        _privateSync = new PrivateSyncTransport(Database);
     }
 
     public YankDatabase Database { get; }
@@ -124,6 +126,9 @@ internal sealed partial class Host
     public event Action? Changed;
     public bool Quitting { get; private set; }
     public bool SyncNeedsAttention { get; private set; }
+    public bool CanReconnectPrivateSync => SyncNeedsAttention && SavedPrivateProvider is not null;
+    private SyncProvider? SavedPrivateProvider => HasAccount && !_serverEndedAccount && Server.Length > 0
+        ? _privateSync.SavedProvider(new Uri(Server)) : null;
 
     /// <summary>The tray line for devices, in the words of the other platforms. A sync that failed says so only here, never with its raw message.</summary>
     public string DevicesStatus => _syncing ? "Devices: syncing" : SyncNeedsAttention ? "Devices: needs attention" : "Devices: up to date";
@@ -512,6 +517,7 @@ internal sealed partial class Host
         _tray.Remove();
         _hook.Stop();
         _client?.Dispose();
+        _privateSync.Dispose();
         _deviceKeys.Dispose();
         Database.Dispose();
         Application.Current.Exit();
@@ -1259,7 +1265,7 @@ internal sealed partial class Host
     }
 
     /// <summary>Connects with what the person pasted: an invite link, a pairing link or a saved recovery key.</summary>
-    public void Connect(string text)
+    public void Connect(string text, SyncProvider provider)
     {
         if (!RequireUnlocked(SyncLockedMessage))
         {
@@ -1268,22 +1274,56 @@ internal sealed partial class Host
 
         if (SyncLinks.ParseRecoveryNote(text) is { } note)
         {
-            _ = RecoveryAsync(note.ServerAddress, note.Key);
+            _ = RecoveryAsync(note.ServerAddress, note.Key, provider);
             return;
         }
 
         switch (SyncLinks.Parse(text))
         {
             case InviteLink:
-                _ = CreateAccountAsync(text);
+                _ = CreateAccountAsync(text, provider);
                 break;
             case PairingLink:
-                _ = JoinAsync(text);
+                _ = JoinAsync(text, provider);
                 break;
             default:
                 SyncError = ConnectNotRecognised;
                 Changed?.Invoke();
                 break;
+        }
+    }
+
+    public async Task ReconnectPrivateSyncAsync()
+    {
+        if (SyncBusy || !RequireUnlocked(SyncLockedMessage) || !SyncNeedsAttention || SavedPrivateProvider is not { } provider)
+        {
+            return;
+        }
+
+        SyncBusy = true;
+        SyncError = "";
+        Changed?.Invoke();
+        var token = _syncCts?.Token ?? CancellationToken.None;
+        try
+        {
+            await _privateSync.ReconnectAsync(new Uri(Server), provider, token);
+            SyncNow();
+        }
+        catch (OperationCanceledException)
+        {
+            // Sync was turned off or Yank is exiting.
+        }
+        catch (HttpRequestException ex)
+        {
+            SyncError = ex.Message;
+        }
+        finally
+        {
+            SyncBusy = false;
+            if (!Quitting)
+            {
+                Changed?.Invoke();
+            }
         }
     }
 
@@ -2441,7 +2481,7 @@ internal sealed partial class Host
         }
     }
 
-    private async Task CreateAccountAsync(string inviteLink)
+    private async Task CreateAccountAsync(string inviteLink, SyncProvider provider)
     {
         if (SyncBusy)
         {
@@ -2469,6 +2509,7 @@ internal sealed partial class Host
             var server = invite.ServerAddress;
             var token = invite.Token;
             webClient = invite.WebClientAddress;
+            await _privateSync.PrepareAsync(server, provider, CancellationToken.None).ConfigureAwait(false);
             if (invite.Headers.Count > 0)
             {
                 _grants.SaveHeaders(invite.ServerAddress, invite.Headers);
@@ -2538,7 +2579,7 @@ internal sealed partial class Host
         }
     }
 
-    private async Task JoinAsync(string pairingLink)
+    private async Task JoinAsync(string pairingLink, SyncProvider provider)
     {
         if (SyncBusy)
         {
@@ -2573,6 +2614,7 @@ internal sealed partial class Host
         {
             var canonicalServer = ServerAddress.Canonical(server);
             var parsed = Pairing.ReadCode(code);
+            await _privateSync.PrepareAsync(canonicalServer, provider, token).ConfigureAwait(false);
             if (Pairing.IsPairingTwo(parsed.Capability))
             {
                 await JoinTwoAsync(canonicalServer, code, parsed, token).ConfigureAwait(false);
@@ -2598,7 +2640,7 @@ internal sealed partial class Host
             var requestHash = SyncCrypto.Sha256(request);
             var confirmation = Pairing.Confirmation(keys, canonicalServer, publicKey, mlkemPublic);
 
-            relayClient = new SyncClient(canonicalServer, AccountKeys.CreateNew(), requestHeaders: _grants.LoadHeaders);
+            relayClient = OpenPairingClient(canonicalServer);
             await relayClient.PostPairing("request", SyncCrypto.Hex(keys.Id), request, token).ConfigureAwait(false);
 
             _queue.TryEnqueue(() =>
@@ -2703,7 +2745,7 @@ internal sealed partial class Host
         try
         {
             var keys = Pairing.KeysFor(offer.Commitment);
-            client = new SyncClient(offer.ServerAddress, AccountKeys.CreateNew(), requestHeaders: _grants.LoadHeaders);
+            client = OpenPairingClient(offer.ServerAddress);
             while (!token.IsCancellationRequested && NowSeconds() < offer.ExpiresAt)
             {
                 var messages = await client.FetchPairing(SyncCrypto.Hex(keys.Id), "request", token).ConfigureAwait(false);
@@ -2863,7 +2905,11 @@ internal sealed partial class Host
     }
 
     private SyncClient OpenAccountClient(string server, AccountKeys keys) =>
-        new(server, keys, deviceKeys: _deviceKeys, grants: _grants, requestHeaders: _grants.LoadHeaders);
+        new(server, keys, deviceKeys: _deviceKeys, grants: _grants, requestHeaders: _grants.LoadHeaders,
+            transport: _privateSync.ForServer(server));
+
+    private SyncClient OpenPairingClient(string server) =>
+        new(server, AccountKeys.CreateNew(), requestHeaders: _grants.LoadHeaders, transport: _privateSync.ForServer(server));
 
     // The server already has this account, so a later sign-in failure must not drop the seed.
     private void PersistAcceptedSeed(string server, AccountKeys keys)

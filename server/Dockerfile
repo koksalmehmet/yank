@@ -5,6 +5,7 @@ RUN go mod download
 COPY cmd/yank-sync ./cmd/yank-sync
 COPY cmd/yank-send ./cmd/yank-send
 COPY internal/syncserver ./internal/syncserver
+COPY internal/syncapp ./internal/syncapp
 RUN CGO_ENABLED=0 go build -trimpath -o /yank-sync ./cmd/yank-sync \
     && CGO_ENABLED=0 go build -trimpath -o /yank-send ./cmd/yank-send \
     && mkdir -p /var/lib/yank-sync \

@@ -358,7 +358,7 @@ internal sealed partial class Host
         await NewKeyChain(client, engine).EnsureRecoveryAsync(recovery, () => DiscardPendingRecovery(keys.AccountId), token).ConfigureAwait(false);
     }
 
-    private async Task RecoveryAsync(string server, string recovery)
+    private async Task RecoveryAsync(string server, string recovery, SyncProvider provider)
     {
         if (SyncBusy)
         {
@@ -373,6 +373,7 @@ internal sealed partial class Host
         try
         {
             var secret = KeyChain.ParseRecovery(recovery);
+            await _privateSync.PrepareAsync(server, provider, CancellationToken.None).ConfigureAwait(false);
             AccountKeys account;
             byte[]? authority = null;
             using (var fetch = OpenAccountClient(server, AccountKeys.CreateNew()))
@@ -461,7 +462,7 @@ internal sealed partial class Host
         try
         {
             var keys = Pairing.KeysFor(offer.Commitment);
-            client = new SyncClient(offer.ServerAddress, AccountKeys.CreateNew(), requestHeaders: _grants.LoadHeaders);
+            client = OpenPairingClient(offer.ServerAddress);
             while (!token.IsCancellationRequested && NowSeconds() < offer.ExpiresAt)
             {
                 var messages = await client.FetchPairing(SyncCrypto.Hex(keys.Id), "request", token).ConfigureAwait(false);

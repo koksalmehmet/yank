@@ -1,2 +1,5 @@
 bin/
 obj/
+Yank.Windows/Native/yank-tailscale.exe
+Yank.Windows/Native/yank-netbird.exe
+Yank.Windows/Native/yank-cloudflare.exe

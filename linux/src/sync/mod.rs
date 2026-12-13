@@ -9,6 +9,7 @@ pub mod links;
 pub mod models;
 pub mod notices;
 pub mod pairing;
+pub mod private;
 pub mod reseal;
 pub mod rotation;
 pub mod saved;
@@ -42,6 +43,7 @@ use crate::sync::models::{
     WEBHOOK_TOKEN_KIND, WEBHOOK_TOKEN_NAME, to_millis,
 };
 use crate::sync::secret_store::SecretStoreError;
+use crate::sync::private::SyncProvider;
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
@@ -296,34 +298,23 @@ pub fn now_unix_seconds() -> u64 {
 pub async fn revoke_on_disconnect(
     server_address: &str,
     account_id_hex: &str,
-    client: Option<SyncClient>,
+    provider: SyncProvider,
 ) {
-    if account_id_hex.is_empty() {
+    if server_address.is_empty() || account_id_hex.is_empty() {
         return;
     }
-    let client = match client {
-        Some(client) => client,
-        None => {
-            if server_address.is_empty() {
-                return;
-            }
-            match SyncClient::new(server_address) {
-                Ok(client) => client,
-                Err(_) => return,
-            }
-        }
-    };
-    client.revoke_own_grant(account_id_hex).await;
+    if let Ok(client) = SyncClient::reconnect(server_address, provider) {
+        client.revoke_own_grant(account_id_hex).await;
+    }
 }
 
 impl SyncSession {
     pub fn from_chain(
-        server_address: &str,
+        client: SyncClient,
         chain: &[u8],
         device_id: [u8; ID_SIZE],
         device_name: String,
     ) -> Result<Self, SyncError> {
-        let client = SyncClient::new(server_address)?;
         client.remember_device_name(&device_name);
         let keys = derive_account_keys(chain)?;
         Ok(Self {
@@ -449,13 +440,13 @@ impl SyncSession {
     }
 
     pub async fn create_new_account(
-        server_address: &str,
+        client: SyncClient,
         enrol_token: &str,
         device_id: [u8; ID_SIZE],
         device_name: String,
         chain: &[u8],
     ) -> Result<Self, SyncError> {
-        let mut session = Self::from_chain(server_address, chain, device_id, device_name)?;
+        let mut session = Self::from_chain(client, chain, device_id, device_name)?;
         let _ = session.refresh_server_info().await;
         match session.client.create_account(&session.keys, enrol_token).await {
             Ok(()) => Ok(session),
@@ -472,15 +463,15 @@ impl SyncSession {
     /// chain, sealed to the recovery key, and admits the device at once on the recovery proof. An account made
     /// before that, whose recovery key is its first key, signs in as it always did.
     pub async fn join_with_recovery_key(
-        server_address: &str,
+        client: SyncClient,
         recovery_key: &str,
         device_id: [u8; ID_SIZE],
         device_name: String,
     ) -> Result<Self, SyncError> {
         let recovery = decode_recovery_key(recovery_key)?;
         let recovered = recovery_keys(&recovery)?;
-        let stored = SyncClient::new(server_address)?
-            .fetch_recovery_blob(&URL_SAFE_NO_PAD.encode(recovered.handle))
+        client.connect_from_form().await?;
+        let stored = client.fetch_recovery_blob(&URL_SAFE_NO_PAD.encode(recovered.handle))
             .await?;
         let mut session = match &stored {
             Some(stored) => {
@@ -488,9 +479,9 @@ impl SyncSession {
                     .decode(&stored.blob)
                     .map_err(|_| SyncError::NoAccountForRecoveryKey)?;
                 let chain = open_recovery_blob(&blob, &recovered)?;
-                Self::from_chain(server_address, &chain, device_id, device_name)?
+                Self::from_chain(client, &chain, device_id, device_name)?
             }
-            None => Self::from_chain(server_address, &recovery, device_id, device_name)?,
+            None => Self::from_chain(client, &recovery, device_id, device_name)?,
         };
         let _ = session.refresh_server_info().await;
         let signed_in = if stored.is_some() {
@@ -511,14 +502,15 @@ impl SyncSession {
     }
 
     pub async fn start_pairing_join(
-        server_address: &str,
+        client: &SyncClient,
         pairing_code: &str,
         device_name: &str,
     ) -> Result<PairingRequestState, SyncError> {
-        let client = SyncClient::new(server_address)?;
+        let capability = pairing_code_capability(pairing_code)?;
+        client.connect_from_form().await?;
         let now = now_unix_seconds();
-        let state = if is_pairing2(pairing_code_capability(pairing_code)?) {
-            pairing::create_hello(&client, pairing_code, device_name, now).await?
+        let state = if is_pairing2(capability) {
+            pairing::create_hello(client, pairing_code, device_name, now).await?
         } else {
             create_pairing_request(pairing_code, client.base_url(), now)?
         };
@@ -529,15 +521,18 @@ impl SyncSession {
     }
 
     pub async fn poll_pairing_join(
+        client: &SyncClient,
         request: &PairingRequestState,
         device_id: [u8; ID_SIZE],
         device_name: String,
     ) -> Result<PairingJoin, SyncError> {
+        if request.server_address != client.base_url() {
+            return Err(SyncError::PairingOtherServer);
+        }
         let now = now_unix_seconds();
         if now >= request.expires {
             return Err(SyncError::Crypto(CryptoError::PairingExpired));
         }
-        let client = SyncClient::new(&request.server_address)?;
         let messages = client
             .fetch_pairing_messages(&hex::encode(request.keys.pairing_id), "response")
             .await?;
@@ -565,18 +560,19 @@ impl SyncSession {
                 _ => return Err(SyncError::PairingResponseConflict),
             }
         };
-        let session = Self::finish_join(request, &chain, device_id, device_name).await?;
+        let session = Self::finish_join(client.clone(), request, &chain, device_id, device_name).await?;
         Ok(PairingJoin::Joined(Box::new(session)))
     }
 
     /// Signs in with the key chain a pairing delivered, checks that it opens the account and publishes this device.
     async fn finish_join(
+        client: SyncClient,
         request: &PairingRequestState,
         chain: &[u8],
         device_id: [u8; ID_SIZE],
         device_name: String,
     ) -> Result<Self, SyncError> {
-        let mut session = Self::from_chain(&request.server_address, chain, device_id, device_name)?;
+        let mut session = Self::from_chain(client, chain, device_id, device_name)?;
         let _ = session.refresh_server_info().await;
         session
             .client

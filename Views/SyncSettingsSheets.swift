@@ -76,7 +76,9 @@ struct SyncSwitchRouteSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Cancel", action: cancel)
+                    .buttonStyle(YankButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button(actionTitle, action: confirm)
                     .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
@@ -152,6 +154,7 @@ struct SyncAddDeviceSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel)
+                    .buttonStyle(YankButtonStyle())
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
                 if expired {
@@ -173,6 +176,7 @@ struct SyncAddDeviceSheet: View {
             HStack {
                 Spacer()
                 Button("Don’t add", action: cancel)
+                    .buttonStyle(YankButtonStyle())
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
                 Button("Add device", action: confirm)
@@ -423,40 +427,64 @@ struct SyncRemoveDeviceSheet: View {
 }
 
 struct SyncConnectSheet: View {
+    @Bindable var network: SyncNetwork
     @Binding var text: String
     let problem: String?
     let busy: Bool
     let back: () -> Void
     let connect: () -> Void
+    let clearProblem: () -> Void
     @FocusState private var focused: Bool
+
+    private var canConnect: Bool {
+        !busy && !network.connecting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         SyncSheet(title: "Connect to your Yank server") {
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("Invite link").font(.yankBody(TypeScale.caption)).foregroundStyle(.secondary)
-                TextField("Invite link", text: $text, prompt: Text("https://"))
+                SyncNetworkPicker(network: network)
+                    .padding(.bottom, Space.sm)
+                Text("Invite or pairing link").font(.yankBody(TypeScale.caption)).foregroundStyle(.secondary)
+                TextField("Invite or pairing link", text: $text, prompt: Text("https://"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .disableAutocorrection(true)
                     .focused($focused)
-                    .onSubmit(connect)
-                Text("Whoever runs the server sends this link. It works once.")
-                    .font(.yankBody(TypeScale.caption))
-                    .foregroundStyle(.secondary)
-                if let problem {
-                    Text(problem).foregroundStyle(Color.yankDanger).fixedSize(horizontal: false, vertical: true)
+                    .onSubmit { if canConnect { connect() } }
+                    .onChange(of: text) { clearProblem() }
+                    .onChange(of: network.choice) { clearProblem() }
+                Group {
+                    if let problem {
+                        Text(problem).foregroundStyle(Color.yankDanger)
+                    } else {
+                        Text(network.choice == .direct
+                             ? "Paste your invitation, pairing link or saved recovery key."
+                             : "Sign in to \(network.choice.title) to find the server in your link.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .font(.yankBody(TypeScale.caption))
+                .fixedSize(horizontal: false, vertical: true)
             }
             .disabled(busy)
-            HStack {
+            HStack(spacing: Space.md) {
                 Spacer()
-                Button("Back", action: back)
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(busy)
-                Button("Connect", action: connect)
+                if network.connecting {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel") { network.stop() }
+                        .buttonStyle(YankButtonStyle())
+                        .keyboardShortcut(.cancelAction)
+                } else {
+                    Button("Back", action: back)
+                        .buttonStyle(YankButtonStyle())
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(busy)
+                }
+                Button(network.choice == .direct ? "Connect" : "Continue with \(network.choice.title)", action: connect)
                     .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
-                    .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canConnect)
             }
         }
         .task { focused = true }

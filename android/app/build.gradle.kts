@@ -8,6 +8,9 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val cloudflareClientId = providers.gradleProperty("yankCloudflareClientId").orElse("").get()
+require(cloudflareClientId.all { it.isLetterOrDigit() || it in ".-_" }) { "Invalid Cloudflare OAuth client ID" }
+
 android {
     namespace = "com.thepatientzero.yank"
     compileSdk = 37
@@ -19,6 +22,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
+        buildConfigField("String", "YANK_CLOUDFLARE_CLIENT_ID", "\"$cloudflareClientId\"")
         // The speech engine is built for 64-bit ARM phones only. Other devices still run the app; the dictation
         // controls say the engine is not on this device (SpeechEngine.isAvailable).
         externalNativeBuild {
@@ -67,12 +71,18 @@ android {
 
 // The speech model catalogue is one file shared by every platform, docs/speech-models.json. It is copied into the app's assets at
 // build time, so the repository holds no second copy.
+val speechAssets = layout.buildDirectory.dir("generated/assets/speechModels")
 val copySpeechModels = tasks.register<Copy>("copySpeechModels") {
     from(rootProject.file("../docs/speech-models.json"))
-    into(layout.buildDirectory.dir("generated/assets/speechModels"))
+    into(speechAssets)
 }
 
-android.sourceSets.getByName("main").assets.srcDir(copySpeechModels.map { it.destinationDir })
+android.sourceSets.getByName("main").assets.directories.add(speechAssets.get().asFile.path)
+val buildSyncNetwork = tasks.register<Exec>("buildSyncNetwork") {
+    workingDir(rootProject.file("../server/networks/mobile"))
+    commandLine("make", "android")
+}
+tasks.named("preBuild").configure { dependsOn(copySpeechModels, buildSyncNetwork) }
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
@@ -115,4 +125,6 @@ dependencies {
     implementation(libs.tink.android)
     implementation(libs.zxing.core)
     implementation(libs.bouncycastle.bcprov)
+    implementation(libs.okhttp)
+    implementation(files("libs/yanknet.aar"))
 }

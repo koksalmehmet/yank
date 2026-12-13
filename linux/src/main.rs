@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+// Allow rustc to compute nested async sync request layouts.
+#![recursion_limit = "256"]
+
 mod agent_cli;
 mod atspi;
 mod audio;

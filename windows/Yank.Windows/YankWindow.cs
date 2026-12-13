@@ -94,6 +94,7 @@ internal sealed partial class YankWindow
     private UIElement? _scrollTarget;
     private string _tryText = "";
     private string _connectText = "";
+    private int _connectProvider;
     private string _pairingConfirmDraft = "";
     private bool _offerRenderedExpired;
     private Action? _copyRecoveryKeyAction;
@@ -599,6 +600,7 @@ internal sealed partial class YankWindow
         _host.Server,
         _host.RecoveryKey is null ? "0" : "1",
         _place == Place.Devices && _host.SyncBusy ? "1" : "0",
+        _place == Place.Devices && _host.CanReconnectPrivateSync ? "1" : "0",
         _host.SyncError,
         _host.OfferCode,
         _host.OfferExpiresAt.ToString(CultureInfo.InvariantCulture),
@@ -1249,13 +1251,22 @@ internal sealed partial class YankWindow
             }
         };
 
-        section.Children.Add(Form(new List<UIElement>
+        var rows = new List<UIElement>
         {
             Row("Recovery key", RecoveryControls(newRecovery)),
             EmailRow(),
             BrowserRow(),
             Row("Server", Widgets.Text(_host.Server, TypeScale.Body, secondary: true)),
-        }));
+        };
+        if (_host.CanReconnectPrivateSync)
+        {
+            var reconnect = Widgets.Quiet(_host.SyncBusy ? "Connecting…" : "Reconnect");
+            reconnect.IsEnabled = !_host.SyncBusy;
+            reconnect.Click += async (_, _) => await _host.ReconnectPrivateSyncAsync();
+            rows.Add(Row("Private network", reconnect));
+        }
+
+        section.Children.Add(Form(rows));
         if (_host.OtherTokens.Count > 0)
         {
             section.Children.Add(OtherTokens(_host.OtherTokens));
@@ -1604,6 +1615,26 @@ internal sealed partial class YankWindow
 
     private UIElement ConnectForm()
     {
+        SyncProvider[] providers = File.Exists(Path.Combine(AppContext.BaseDirectory, "yank-cloudflare.exe"))
+            ? [SyncProvider.Direct, SyncProvider.Tailscale, SyncProvider.NetBird, SyncProvider.Cloudflare]
+            : [SyncProvider.Direct, SyncProvider.Tailscale, SyncProvider.NetBird];
+        if (_connectProvider >= providers.Length) _connectProvider = 0;
+        var network = Widgets.Select(new ComboBox { Width = ControlWidth, IsEnabled = !_host.SyncBusy });
+        AutomationProperties.SetName(network, "Connection");
+        foreach (var provider in providers)
+        {
+            network.Items.Add(provider.ToString());
+        }
+
+        network.SelectedIndex = _connectProvider;
+        network.SelectionChanged += (_, _) =>
+        {
+            if (network.SelectedIndex >= 0)
+            {
+                _connectProvider = network.SelectedIndex;
+            }
+        };
+
         var link = Field(ConnectFieldName);
         link.AcceptsReturn = true;
         link.TextWrapping = TextWrapping.Wrap;
@@ -1618,6 +1649,7 @@ internal sealed partial class YankWindow
         back.Click += (_, _) =>
         {
             _connectText = "";
+            _connectProvider = 0;
             _host.ClearSyncError();
             _connecting = false;
             RefreshSettingsContent(activate: false);
@@ -1628,13 +1660,14 @@ internal sealed partial class YankWindow
         var caption = Widgets.Text(_host.SyncBusy ? "Connecting…" : "Connect", TypeScale.Body, strong: true);
         caption.Foreground = Theme.Canvas;
         primary.Content = caption;
-        primary.Click += (_, _) => _host.Connect(_connectText);
+        primary.Click += (_, _) => _host.Connect(_connectText, providers[_connectProvider]);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(back);
         buttons.Children.Add(primary);
 
         var form = new StackPanel { Spacing = Space.Md };
+        form.Children.Add(Row("Connection", network));
         form.Children.Add(link);
         form.Children.Add(Widgets.Text("Whoever runs the server sends this link. It works once.", TypeScale.Small, secondary: true));
         if (_host.SyncError.Length > 0)

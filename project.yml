@@ -9,6 +9,7 @@ options:
     iOS: "17.0"
   createIntermediateGroups: true
   groupSortPosition: top
+  preGenCommand: make -C server/networks/mobile apple
 
 settings:
   base:
@@ -45,6 +46,7 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         LSUIElement: true
         YankPreviewBuild: $(YANK_PREVIEW_BUILD)
+        YankCloudflareClientID: $(YANK_CLOUDFLARE_CLIENT_ID)
         NSAppleEventsUsageDescription: Yank uses Automation to list and run your shortcuts, list and switch browser tabs, read the files selected in Finder, empty the Trash, restart, shut down, or log out.
         NSCalendarsFullAccessUsageDescription: Yank shows your upcoming meetings when you ask for them.
         NSHumanReadableCopyright: Copyright © 2026 koksalmehmet. Licensed under AGPL-3.0.
@@ -79,6 +81,9 @@ targets:
       - path: docs/speech-models.json
     # App Intents metadata extraction expects an explicit framework link even without shortcuts.
     dependencies:
+      - sdk: libresolv.tbd
+      - framework: vendor/Yanknet.xcframework
+        embed: false
       - sdk: AppIntents.framework
       - sdk: JavaScriptCore.framework
       - sdk: Translation.framework
@@ -135,6 +140,7 @@ targets:
       - Shared/SyncDeviceRows.swift
       - Shared/SyncDebugFixtures.swift
       - Shared/ServerSyncAccountController.swift
+      - Shared/SyncNetwork.swift
       - Shared/EmailSwitch.swift
       - Shared/BrowserSaveSwitch.swift
       - Shared/SyncCodeViews.swift
@@ -243,6 +249,9 @@ targets:
       - path: iOS/Assets.xcassets
       - path: docs/speech-models.json
     dependencies:
+      - sdk: libresolv.tbd
+      - framework: vendor/Yanknet.xcframework
+        embed: false
       - package: TranscribeCpp
       - sdk: AppIntents.framework
       - target: YankKeyboard

@@ -14,11 +14,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** A link the app opens: from a QR code, a copied link or a shared one. */
-sealed interface SyncLink
+sealed interface SyncLink {
+    val serverAddress: String
+}
 
 /** `<server address>/pair#<code>`: the other device offers this phone a place in its account. */
 data class SyncPairingLink(
-    val serverAddress: String,
+    override val serverAddress: String,
     val pairingCode: String,
     /** The code is shown by a new device and meant for an existing device to scan. */
     val shownByNewDevice: Boolean,
@@ -26,7 +28,7 @@ data class SyncPairingLink(
 
 /** `<server address>/invite#<payload>`: a single-use link that sets up the first device of a server. */
 data class SyncInviteLink(
-    val serverAddress: String,
+    override val serverAddress: String,
     val token: String,
     val webClientAddress: String?,
     val headers: List<SyncRequestHeader>,

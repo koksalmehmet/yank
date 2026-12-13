@@ -42,6 +42,7 @@ struct YankAddDeviceSheet: View {
             HStack(spacing: Space.md) {
                 Spacer()
                 Button("Cancel", action: onCancel)
+                    .buttonStyle(YankButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 Button("Continue") { onContinue(choice) }
                     .buttonStyle(YankButtonStyle(role: .primary))

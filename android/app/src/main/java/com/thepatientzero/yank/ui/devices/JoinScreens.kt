@@ -5,6 +5,7 @@ package com.thepatientzero.yank.ui.devices
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,11 +13,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -28,11 +31,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.KeyboardType
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncInviteLink
 import com.thepatientzero.yank.sync.SyncLinks
+import com.thepatientzero.yank.sync.SyncNetworkProvider
+import com.thepatientzero.yank.ui.components.GroupRow
+import com.thepatientzero.yank.ui.components.YankChoiceRow
 import com.thepatientzero.yank.ui.components.YankField
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
@@ -53,11 +60,21 @@ fun RecoveryKeyScreen(
     onDone: () -> Unit,
 ) {
     val view = LocalView.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val colors = LocalYankColors.current
 
     var server by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
+    var providerChoice by remember { mutableStateOf<SyncNetworkProvider?>(null) }
+    val savedProvider = remember(server) {
+        try {
+            syncEngine.networkProvider(syncEngine.parseAddress(server).canonical)
+        } catch (_: IllegalArgumentException) {
+            SyncNetworkProvider.Direct
+        }
+    }
+    val provider = providerChoice ?: savedProvider
     var showKey by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -80,6 +97,7 @@ fun RecoveryKeyScreen(
             YankField(
                 label = "Server",
                 value = server,
+                enabled = !busy,
                 onValueChange = {
                     server = it
                     errorText = null
@@ -90,6 +108,7 @@ fun RecoveryKeyScreen(
             YankField(
                 label = "Recovery key",
                 value = key,
+                enabled = !busy,
                 onValueChange = { next ->
                     val note = extractPastedRecoveryNote(next)
                     if (note != null) {
@@ -111,17 +130,24 @@ fun RecoveryKeyScreen(
                     }
                 },
             )
+            NetworkProviderPicker(provider, enabled = !busy) {
+                providerChoice = it
+                errorText = null
+            }
             errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
         }
         PrimaryButton(
             label = if (busy) "Connecting…" else "Continue",
             enabled = !busy && server.isNotBlank() && key.isNotBlank(),
             onClick = {
+                val address = server
+                val recoveryKey = key
                 busy = true
                 errorText = null
                 scope.launch {
                     try {
-                        syncEngine.recoverAccount(server, key)
+                        syncEngine.connectNetwork(address, provider, uriHandler::openUri)
+                        syncEngine.recoverAccount(address, recoveryKey)
                         performYankHaptic(view, YankHaptic.CONFIRM)
                         onDone()
                     } catch (cancelled: CancellationException) {
@@ -149,10 +175,15 @@ fun ConnectServerScreen(
     onDone: () -> Unit,
 ) {
     val view = LocalView.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val colors = LocalYankColors.current
 
     var invite by remember { mutableStateOf("") }
+    var providerChoice by remember { mutableStateOf<SyncNetworkProvider?>(null) }
+    val inviteLink = remember(invite) { SyncLinks.parse(invite) as? SyncInviteLink }
+    val provider = providerChoice ?: inviteLink?.let { syncEngine.networkProvider(it.serverAddress) }
+        ?: SyncNetworkProvider.Direct
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -186,13 +217,16 @@ fun ConnectServerScreen(
                 fontSize = YankType.meta,
                 color = colors.text2,
             )
+            NetworkProviderPicker(provider, enabled = !busy) {
+                providerChoice = it
+                errorText = null
+            }
             errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
         }
         PrimaryButton(
             label = if (busy) "Connecting…" else "Connect",
             enabled = !busy && invite.isNotBlank(),
             onClick = {
-                val inviteLink = SyncLinks.parse(invite) as? SyncInviteLink
                 if (inviteLink == null) {
                     errorText = "That is not an invite link"
                     performYankHaptic(view, YankHaptic.REJECT)
@@ -202,6 +236,7 @@ fun ConnectServerScreen(
                 errorText = null
                 scope.launch {
                     try {
+                        syncEngine.connectNetwork(inviteLink.serverAddress, provider, uriHandler::openUri)
                         syncEngine.createAccountFromInvite(inviteLink)
                         performYankHaptic(view, YankHaptic.CONFIRM)
                         onDone()
@@ -219,5 +254,35 @@ fun ConnectServerScreen(
                 .navigationBarsPadding()
                 .padding(start = YankSpace.s4, end = YankSpace.s4, bottom = YankSpace.s5),
         )
+    }
+}
+
+@Composable
+internal fun NetworkProviderPicker(
+    selected: SyncNetworkProvider,
+    enabled: Boolean = true,
+    onChoose: (SyncNetworkProvider) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        GroupRow(
+            title = "Connect using",
+            value = selected.label,
+            showChevron = enabled,
+            divider = false,
+            onClick = if (enabled) { { expanded = true } } else null,
+        )
+        DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+            Column(Modifier.selectableGroup()) {
+                for (provider in SyncNetworkProvider.available) {
+                    YankChoiceRow(selected = provider == selected, onClick = {
+                        expanded = false
+                        onChoose(provider)
+                    }) {
+                        Text(provider.label, fontSize = YankType.body)
+                    }
+                }
+            }
+        }
     }
 }

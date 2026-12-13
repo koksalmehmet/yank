@@ -1,0 +1,20 @@
+services:
+  yank-sync:
+    build:
+      context: .
+      dockerfile: networks/Dockerfile
+      args:
+        NETWORK: ${YANK_NETWORK:-tailscale}
+        YANK_CLOUDFLARE_OPERATOR_ID: ${YANK_CLOUDFLARE_OPERATOR_ID:-}
+    volumes:
+      - yank-private:/state
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    stop_grace_period: 25s
+    restart: unless-stopped
+
+volumes:
+  yank-private:

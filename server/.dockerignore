@@ -9,6 +9,14 @@
 !cmd/yank-send/
 !cmd/yank-send/*.go
 !internal/
+!internal/syncapp/
+!internal/syncapp/*.go
+!internal/mesh/
+!internal/mesh/*.go
+!networks/
+!networks/**/go.mod
+!networks/**/go.sum
+!networks/**/*.go
 !internal/syncserver/
 !internal/syncserver/*.go
 !internal/relay/

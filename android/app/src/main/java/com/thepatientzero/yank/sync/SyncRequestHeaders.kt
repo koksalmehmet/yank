@@ -79,5 +79,6 @@ object SyncRequestHeaders {
         "yank-oidc",
         "yank-salt",
         "yank-epoch",
+        "yank-local-session",
     )
 }

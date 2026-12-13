@@ -171,6 +171,12 @@ internal fun RecordingPlayer(item: SavedItemEntity, saved: SavedRepository, sync
         }
     }
 
+    fun cannotPlay(created: MediaPlayer, error: Exception) {
+        Log.w(VOICE_TAG, "Could not play the recording: ${error.message}")
+        created.release()
+        message = "This phone cannot play this recording. Open it in another app."
+    }
+
     fun play() {
         message = null
         val current = player
@@ -207,12 +213,6 @@ internal fun RecordingPlayer(item: SavedItemEntity, saved: SavedRepository, sync
         } catch (error: SecurityException) {
             cannotPlay(created, error)
         }
-    }
-
-    private fun cannotPlay(created: MediaPlayer, error: Exception) {
-        Log.w(VOICE_TAG, "Could not play the recording: ${error.message}")
-        created.release()
-        message = "This phone cannot play this recording. Open it in another app."
     }
 
     fun pause() {

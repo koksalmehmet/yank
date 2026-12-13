@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+#if canImport(Security)
+import Security
+#endif
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -36,6 +39,26 @@ public protocol SyncHTTPTransport: Sendable {
 }
 
 final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+    let localCertificate: Data?
+
+    init(localCertificate: Data? = nil) {
+        self.localCertificate = localCertificate
+    }
+
+    #if canImport(Security)
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let localCertificate else { return completionHandler(.performDefaultHandling, nil) }
+        let space = challenge.protectionSpace
+        guard space.host == "127.0.0.1", space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = space.serverTrust, let leaf = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let first = leaf.first, SecCertificateCopyData(first) as Data == localCertificate else {
+            return completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+    #endif
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
@@ -46,14 +69,17 @@ final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
 public final class URLSessionSyncTransport: SyncHTTPTransport {
     private let session: URLSession
 
-    public init() {
+    public convenience init() { self.init(localCertificate: nil) }
+
+    init(localCertificate: Data?) {
         let configuration = URLSessionConfiguration.ephemeral
+        if localCertificate != nil { configuration.connectionProxyDictionary = [:] }
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        session = URLSession(configuration: configuration, delegate: RefuseRedirects(), delegateQueue: nil)
+        session = URLSession(configuration: configuration, delegate: RefuseRedirects(localCertificate: localCertificate), delegateQueue: nil)
     }
 
     deinit { session.invalidateAndCancel() }

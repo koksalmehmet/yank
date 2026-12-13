@@ -7,3 +7,5 @@ app/build/
 .kotlin/
 captures/
 .cxx/
+/app/libs/yanknet.aar
+/app/libs/yanknet-sources.jar

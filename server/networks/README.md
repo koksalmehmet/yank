@@ -1,0 +1,47 @@
+# Connect your own server
+
+Choose one network per deployment. Tailscale and NetBird keep the sync listener inside your network. A Cloudflare Tunnel publishes an HTTPS address through Cloudflare. Anyone can reach that address, and Yank checks device authorization. Cloudflare account discovery by itself does not restrict incoming requests.
+
+## Tailscale or NetBird
+
+From the server directory, set `YANK_NETWORK` to `tailscale` or `netbird`. Give each deployment a separate Compose project name so it has its own private state.
+
+```sh
+export YANK_NETWORK=tailscale
+export COMPOSE_FILE=compose.private.yml
+export COMPOSE_PROJECT_NAME=yank-$YANK_NETWORK
+docker compose up -d --build
+docker compose exec yank-sync /yank-sync sign-in
+```
+
+Open the sign-in link and approve the server with your network account. If the server is already connected there is no pending link. Keep the state volume private. It contains the network identity and encrypted data. The firewall policy for your network must allow clients to reach the Yank peer on TCP 443.
+
+## Cloudflare Tunnel
+
+Use a Cloudflare-managed domain. The server asks for your consent to create a dedicated `yank-sync` tunnel and a proxied `yank-sync.<domain>` DNS record. It won't replace a conflicting route. The login callback must reach the server's loopback port 45793. For a remote machine, forward that port over your existing SSH connection before signing in.
+
+```sh
+export COMPOSE_FILE=compose.private.yml:compose.cloudflare.yml
+export COMPOSE_PROJECT_NAME=yank-cloudflare
+export YANK_CLOUDFLARE_DOMAIN=example.com
+export YANK_CLOUDFLARE_OPERATOR_ID=your-public-operator-id
+docker compose up -d --build
+docker compose exec yank-sync /yank-sync sign-in
+```
+
+If you already have a dedicated remotely managed `yank-sync` tunnel, omit the domain. Its only hostname must forward to `http://127.0.0.1:8080`, followed by a catch-all `http_status:404`, with private routing disabled. Use that same configuration if Cloudflare created a tunnel but failed to save the route. The bundled cloudflared connector resumes from the state volume.
+
+## Add your devices
+
+After signing in, run `docker compose exec yank-sync /yank-sync invite`. Keep the resulting one-time link private. It expires in 24 hours. In Yank, open Devices, choose Add device and the server option, select the same network and paste the link. Sign in with the same provider account. On subsequent devices, use a pairing link from a connected device and compare the numbers. A provider login alone cannot decrypt a clipboard.
+
+The native apps carry the network code. A web browser requires an already reachable HTTPS server. On a private network, Yank checks the peer against the identity in your link. Losing the server's network identity changes that address.
+
+## Building the apps
+
+XcodeGen and Gradle invoke the [mobile Makefile](mobile/Makefile). It builds the version of gomobile pinned in `go.mod`, the universal Apple framework and the Android arm64 library. The Windows x64 build packages its own helpers. For Linux see [the desktop packaging notes](../../linux/README.md).
+
+Cloudflare requires two [registered public OAuth clients](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/) with PKCE and redirect URL `http://127.0.0.1:45793/cloudflare/callback`. Use separate registrations for the operator and devices. Public distribution requires Cloudflare approval for users outside the registering account. Never put a client secret in an app.
+
+- The operator registration uses `account-settings.read argotunnel.write`. Include `zone.read dns.write` to create DNS routes. Supply its public ID as the Compose build argument above.
+- The device registration uses `account-settings.read argotunnel.read workers-scripts.read`. Supply its public ID through the Apple build setting or Windows and Linux environment variable `YANK_CLOUDFLARE_CLIENT_ID`, or the Android Gradle property `yankCloudflareClientId`. Without registration, use Direct for public HTTPS addresses.

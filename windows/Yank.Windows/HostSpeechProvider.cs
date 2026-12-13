@@ -285,7 +285,7 @@ internal sealed partial class Host
         while (pcm.Position < pcm.Length)
         {
             var bytes = MemoryMarshal.AsBytes(buffer.AsSpan());
-            var count = pcm.ReadAtLeast(bytes, bytes.Length, throwIfEndOfStream: false) / sizeof(short);
+            var count = pcm.ReadAtLeast(bytes, bytes.Length, false) / sizeof(short);
             var end = count;
             if (pcm.Position < pcm.Length)
             {

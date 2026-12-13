@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>YankCloudflareClientID</key>
+	<string>$(YANK_CLOUDFLARE_CLIENT_ID)</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Yank uses the local network to send text to your paired computers.</string>
 	<key>NSBonjourServices</key>

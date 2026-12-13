@@ -75,6 +75,21 @@ func DefaultConfig() Config {
 	}
 }
 
+// LoadPrivateConfig uses only one-time invitations. The legacy reusable
+// enrollment token is generated afresh and never shown or stored.
+func LoadPrivateConfig() (Config, error) {
+	unused, err := NewInviteToken()
+	if err != nil {
+		return Config{}, err
+	}
+	return loadConfig(func(key string) (string, bool) {
+		if key == "YANK_SYNC_ENROL_TOKEN" {
+			return unused, true
+		}
+		return os.LookupEnv(key)
+	})
+}
+
 func LoadConfig() (Config, error) {
 	return loadConfig(os.LookupEnv)
 }

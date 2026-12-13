@@ -8,6 +8,8 @@
 	<array>
 		<string>_yank._tcp</string>
 	</array>
+	<key>YankCloudflareClientID</key>
+	<string>$(YANK_CLOUDFLARE_CLIENT_ID)</string>
 	<key>ATSApplicationFontsPath</key>
 	<string>Fonts</string>
 	<key>CFBundleDevelopmentRegion</key>

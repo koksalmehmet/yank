@@ -11,7 +11,7 @@ public struct SyncRequestHeader: Codable, Equatable, Sendable, CustomStringConve
     private static let reservedNames: Set<String> = [
         "authorization", "dpop", "host", "content-type", "content-length", "content-encoding",
         "transfer-encoding", "connection", "cookie", "keep-alive", "te", "trailer", "upgrade", "expect",
-        "origin", "if-match", "if-none-match", "if-range", "range", "yank-enrol", "yank-oidc", "yank-salt", "yank-epoch"
+        "origin", "if-match", "if-none-match", "if-range", "range", "yank-local-session", "yank-enrol", "yank-oidc", "yank-salt", "yank-epoch"
     ]
 
     public let name: String

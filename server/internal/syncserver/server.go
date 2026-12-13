@@ -134,18 +134,19 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 func (s *Server) RunMaintenance(ctx context.Context) {
 	ticker := time.NewTicker(maintenanceInterval)
 	defer ticker.Stop()
-	s.sweep()
+	s.Maintain()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.sweep()
+			s.Maintain()
 		}
 	}
 }
 
-func (s *Server) sweep() {
+// Maintain runs one cleanup pass. Request-driven hosts cannot run a background ticker.
+func (s *Server) Maintain() {
 	now := s.now()
 	if err := s.store.purge(now); err != nil {
 		s.logger.Print("account or library cleanup failed")

@@ -126,6 +126,7 @@ fn is_reserved_header_name(name: &str) -> bool {
             | "range"
             | "yank-enrol"
             | "yank-oidc"
+            | "yank-local-session"
             | "yank-salt"
             | "yank-epoch"
     ) || lower.starts_with("sec-")

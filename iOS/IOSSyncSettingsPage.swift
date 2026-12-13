@@ -101,6 +101,7 @@ struct IOSSyncSettingsPage: View {
                 }
             }
         }
+        .networkSignIn(flow == nil ? server?.network : nil)
         .navigationTitle("Your devices")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -282,10 +283,10 @@ struct IOSSyncSettingsPage: View {
                 deviceRow(name: IOSDeviceWords.name, detail: thisDeviceDetail, isThisDevice: true, device: nil)
             }
             ForEach(otherAppleDevices(besides: server.serverDevices?.devices ?? [])) { device in appleDeviceRow(device) }
-            if connectionStatus.isProblem {
+            if connectionStatus.isProblem || server.network.signInRequired != nil {
                 problemRow(connectionStatus.reason ?? connectionStatus.headline)
-                Button(SyncCopy.tryAgain, action: server.retry)
-                    .disabled(accountBusy)
+                Button(server.network.retryTitle, action: server.retry)
+                    .disabled(accountBusy || server.network.connecting)
             }
         } footer: {
             if let notice = dialog.removalNotice { Text(notice) }

@@ -23,7 +23,8 @@ use crate::sync::{
         is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
     },
     links::{InviteLink, PairingLink},
-    client::OUT_OF_SPACE_MESSAGE,
+    client::{OUT_OF_SPACE_MESSAGE, SyncClient},
+    private::SyncProvider,
     models::{InboxToken, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
@@ -501,6 +502,7 @@ impl AppContext {
     pub fn quit_application(&self) {
         self.keep_meeting_at_quit();
         drop(self.stop_sync_worker());
+        drop(self.sync_session.borrow_mut().take());
         let _ = self.bg_hold.borrow_mut().take();
         self.app.quit();
     }
@@ -1093,6 +1095,7 @@ impl AppContext {
         let worker = self.stop_sync_worker();
         let revoke_server = old_server.clone().unwrap_or_default();
         let revoke_account = old_account.clone().unwrap_or_default();
+        let provider = self.settings.borrow().sync_provider(&revoke_server);
         let this = self.clone();
         self.run_background(
             async move {
@@ -1108,7 +1111,7 @@ impl AppContext {
                 if let Some(session) = revoke_session {
                     session.revoke_own_grant().await;
                 } else {
-                    crate::sync::revoke_on_disconnect(&revoke_server, &revoke_account, None).await;
+                    crate::sync::revoke_on_disconnect(&revoke_server, &revoke_account, provider).await;
                 }
             },
             move |()| {
@@ -1193,6 +1196,7 @@ impl AppContext {
     pub fn enroll_with_invite<F: FnOnce(Result<(String, SyncPersistence), String>) + 'static>(
         &self,
         invite: InviteLink,
+        provider: SyncProvider,
         on_done: F,
     ) {
         if let Some(address) = invite.web_client_address.as_deref()
@@ -1208,13 +1212,13 @@ impl AppContext {
             ..
         } = invite;
         if headers.is_empty() {
-            self.enroll_account(server_address, token, on_done);
+            self.enroll_account(server_address, token, provider, on_done);
             return;
         }
         let this = self.clone();
         let server = server_address.clone();
         self.save_custom_headers(server_address, headers, move |saved| match saved {
-            Ok(_) => this.enroll_account(server, token, on_done),
+            Ok(_) => this.enroll_account(server, token, provider, on_done),
             Err(err) => on_done(Err(err)),
         });
     }
@@ -1223,6 +1227,7 @@ impl AppContext {
         &self,
         server_address: String,
         enrol_token: String,
+        provider: SyncProvider,
         on_done: F,
     ) {
         let norm = match normalize_server_address(&server_address) {
@@ -1265,6 +1270,7 @@ impl AppContext {
             run_enroll(
                 tx,
                 norm,
+                provider,
                 enrol_token,
                 device_id,
                 device_name,
@@ -1291,6 +1297,7 @@ impl AppContext {
                     return glib::ControlFlow::Continue;
                 }
                 this.update_settings(|s| {
+                    s.sync_providers.insert(server.clone(), provider);
                     s.sync_server_address = server;
                     s.sync_account_id_hex = account;
                     s.pending_account_creation = true;
@@ -1396,19 +1403,19 @@ impl AppContext {
         &self,
         server_address: String,
         recovery_key: String,
+        provider: SyncProvider,
         on_done: F,
     ) {
         let device_id = self.settings.borrow().device_id();
         let device_name = self.settings.borrow().device_name.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
-            let res = SyncSession::join_with_recovery_key(
-                &server_address,
-                &recovery_key,
-                device_id,
-                device_name,
-            )
-            .await;
+            let res = match SyncClient::new(&server_address, provider) {
+                Ok(client) => {
+                    SyncSession::join_with_recovery_key(client, &recovery_key, device_id, device_name).await
+                }
+                Err(err) => Err(SyncError::Api(err)),
+            };
             match res {
                 Ok(session) => match persistence_of_stored_seed(
                     secret_store::store_seed(
@@ -1457,12 +1464,13 @@ impl AppContext {
     }
 
     pub fn join_with_pairing_code<
-        FStep: Fn(Result<JoinStep, String>) + 'static,
+        FStep: Fn(JoinStep) + 'static,
         FResult: FnOnce(Result<SyncPersistence, String>) + 'static,
     >(
         &self,
         server_address: String,
         pairing_code: String,
+        provider: SyncProvider,
         on_step: FStep,
         on_result: FResult,
     ) {
@@ -1474,10 +1482,17 @@ impl AppContext {
         let (step_tx, mut step_rx) = tokio::sync::mpsc::unbounded_channel();
         let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
         let handle = self.runtime.spawn(async move {
-            let req = match SyncSession::start_pairing_join(&server_address, &pairing_code, &device_name).await {
+            let client = match SyncClient::new(&server_address, provider) {
+                Ok(client) => client,
+                Err(err) => {
+                    let _ = done_tx.send(Err(err.to_string()));
+                    return;
+                }
+            };
+            let req = match SyncSession::start_pairing_join(&client, &pairing_code, &device_name).await {
                 Ok(r) => r,
                 Err(err) => {
-                    let _ = step_tx.send(Err(err.to_string()));
+                    let _ = done_tx.send(Err(err.to_string()));
                     return;
                 }
             };
@@ -1489,7 +1504,7 @@ impl AppContext {
                     expires: req.expires,
                 }
             };
-            let _ = step_tx.send(Ok(first_step));
+            let _ = step_tx.send(first_step);
             let mut digits_shown = false;
 
             loop {
@@ -1500,7 +1515,7 @@ impl AppContext {
                     return;
                 }
                 tokio::time::sleep(Duration::from_secs(PAIRING_POLL_INTERVAL_SECONDS)).await;
-                match SyncSession::poll_pairing_join(&req, device_id, device_name.clone()).await {
+                match SyncSession::poll_pairing_join(&client, &req, device_id, device_name.clone()).await {
                     Ok(PairingJoin::Joined(session)) => {
                         match persistence_of_stored_seed(
                             secret_store::store_seed(
@@ -1522,10 +1537,10 @@ impl AppContext {
                     Ok(PairingJoin::Check(digits)) => {
                         if !digits_shown {
                             digits_shown = true;
-                            let _ = step_tx.send(Ok(JoinStep::Compare {
+                            let _ = step_tx.send(JoinStep::Compare {
                                 digits,
                                 expires: req.expires,
-                            }));
+                            });
                         }
                     }
                     Ok(PairingJoin::Waiting) => {}
@@ -2045,6 +2060,7 @@ impl AppContext {
         let pending_setup = session.pending_setup;
         self.update_settings(|s| {
             s.sync_mode = SyncMode::SelfHosted;
+            s.sync_providers.insert(verified_addr.clone(), session.client.provider());
             s.sync_server_address = verified_addr;
             s.sync_account_id_hex = verified_account;
             s.pending_account_creation = false;
@@ -2364,11 +2380,28 @@ fn logged<T>(what: &str, res: Result<T, SyncError>) -> Option<T> {
 async fn run_enroll(
     tx: tokio::sync::mpsc::UnboundedSender<EnrollNote>,
     norm: String,
+    provider: SyncProvider,
     enrol_token: String,
     device_id: [u8; ID_SIZE],
     device_name: String,
     reuse_account: Option<String>,
 ) {
+    let client = match async {
+        let client = SyncClient::new(&norm, provider)?;
+        client.connect_from_form().await?;
+        Ok::<_, crate::sync::client::SyncApiError>(client)
+    }.await {
+        Ok(client) => client,
+        Err(err) => {
+            let _ = tx.send(EnrollNote::Done(Err(EnrollFailure {
+                message: err.to_string(),
+                clear_draft: false,
+                server: norm,
+                account: reuse_account.unwrap_or_default(),
+            })));
+            return;
+        }
+    };
     let seed = if let Some(account) = reuse_account.as_deref() {
         match secret_store::load_seed(&norm, account).await {
             Ok(Some(seed)) => seed,
@@ -2449,7 +2482,7 @@ async fn run_enroll(
         return;
     }
     let mut session = match SyncSession::create_new_account(
-        &norm,
+        client,
         &enrol_token,
         device_id,
         device_name,
@@ -3145,6 +3178,7 @@ pub fn run_application() -> glib::ExitCode {
                 && !s.sync_account_id_hex.is_empty()
                 && let Ok(norm_addr) = normalize_server_address(&s.sync_server_address)
             {
+                let provider = s.sync_provider(&norm_addr);
                 let expected_account = s.sync_account_id_hex.clone();
                 let addr_load = norm_addr.clone();
                 let acct_load = expected_account.clone();
@@ -3160,7 +3194,10 @@ pub fn run_application() -> glib::ExitCode {
                 let start_worker = s.sync_stopped != ACCOUNT_GONE;
                 glib::timeout_add_local(Duration::from_millis(80), move || match seed_rx.try_recv() {
                     Ok(Ok(Some(seed))) => {
-                        match SyncSession::from_chain(&norm_addr, &seed, dev_id, dev_name.clone()) {
+                        let session = SyncClient::reconnect(&norm_addr, provider)
+                            .map_err(SyncError::from)
+                            .and_then(|client| SyncSession::from_chain(client, &seed, dev_id, dev_name.clone()));
+                        match session {
                             Ok(mut session) if session.account_id_hex() == expected_account => {
                                 session.pending_setup = pending_setup;
                                 if start_worker {

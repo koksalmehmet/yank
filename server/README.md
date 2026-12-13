@@ -10,6 +10,12 @@ passkeys and `github.com/coreos/go-oidc/v3` for the optional OIDC gate.
 - `cmd/yank-relay` forwards optional Apple push notifications. See the [relay guide](RELAY.md).
 - `cmd/yank-send` seals text and posts it to an inbox. `yank-send mcp` is a local agent tool on the same machine. See [Send to the inbox](#send-to-the-inbox).
 
+## Choose where to run Yank
+
+- [Use your own server with Tailscale, NetBird or Cloudflare Tunnel](networks/README.md). The container handles the network connection.
+- [Run the server in a Cloudflare Worker](worker/README.md). This experimental option is for small personal libraries. It needs no separate host.
+- Use the regular HTTPS service below if you already manage the network yourself.
+
 ## Run the sync server
 
 From this directory, build and start the binary. The example generates a new enrolment token.

@@ -28,7 +28,7 @@ var errInviteExpiry = errors.New("an invite lasts between one second and 30 days
 
 // forbiddenInviteHeaders are headers the sync protocol or the HTTP stack owns.
 var forbiddenInviteHeaders = map[string]struct{}{
-	"Authorization": {}, "Dpop": {}, "Host": {}, "Origin": {}, "Content-Length": {},
+	"Yank-Local-Session": {}, "Authorization": {}, "Dpop": {}, "Host": {}, "Origin": {}, "Content-Length": {},
 	"Content-Type": {}, "Connection": {}, "Transfer-Encoding": {}, "Cookie": {},
 }
 

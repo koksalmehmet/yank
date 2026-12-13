@@ -11,6 +11,7 @@ use crate::config::{PANEL_COMMAND, RetentionDays};
 use crate::portal::{COMMAND_SHORTCUTS, SHORTCUT_ID_SAVE, command_shortcut_id};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
+use crate::sync::private::SyncProvider;
 use crate::sync::fields::{AUTO_CLEAR_SECONDS, CLEAN_LINKS};
 use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
 use crate::sync::models::InboxToken;
@@ -779,6 +780,19 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
 
     let invite_row = adw::EntryRow::builder().title("Invite link").build();
     connect_group.add(&invite_row);
+    let saved_provider = {
+        let settings = ctx.settings.borrow();
+        settings.sync_provider(&settings.sync_server_address)
+    };
+    let providers = SyncProvider::available();
+    let labels = providers.iter().copied().map(SyncProvider::label).collect::<Vec<_>>();
+    let provider_row = adw::ComboRow::builder()
+        .visible(providers.len() > 1)
+        .title("Connection")
+        .model(&gtk4::StringList::new(&labels))
+        .selected(providers.iter().position(|provider| *provider == saved_provider).unwrap_or_default() as u32)
+        .build();
+    connect_group.add(&provider_row);
 
     let connect_error_row = adw::ActionRow::builder()
         .title("Could not connect")
@@ -824,6 +838,10 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
     submit_btn.add_css_class("suggested-action");
     submit_btn.add_css_class("yank-primary-btn");
     submit_btn.set_valign(gtk4::Align::Center);
+    submit_btn
+        .bind_property("sensitive", &provider_row, "sensitive")
+        .sync_create()
+        .build();
     let submit_row = adw::ActionRow::builder().title("Account").build();
     submit_row.add_suffix(&submit_btn);
     connect_group.add(&submit_row);
@@ -1054,15 +1072,13 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
             }
             err_r.set_visible(false);
             let pasted = invite_r.text().to_string();
+            let provider = providers.get(provider_row.selected() as usize).copied().unwrap_or_default();
             match (parse_recovery_note(&pasted), parse_link(&pasted)) {
                 (None, Some(SyncLink::Pairing(link))) => {
                     let (server, code) = (link.server_address, link.code);
                     busy.set(true);
                     btn.set_sensitive(false);
                     btn.set_label("Connecting…");
-                    let btn_conf = btn.clone();
-                    let busy_conf = busy.clone();
-                    let err_conf = err_r.clone();
                     let stat_conf = confirm_r.clone();
                     let copy_conf = copy_confirm_btn.clone();
                     let code_slot = confirm_code.clone();
@@ -1077,18 +1093,8 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                     ctx_sub.join_with_pairing_code(
                         server,
                         code,
-                        move |res| match res {
-                            Ok(step) => {
-                                show_join_step(&stat_conf, &copy_conf, &code_slot, &timer_slot, step);
-                            }
-                            Err(err) => {
-                                busy_conf.set(false);
-                                btn_conf.set_sensitive(true);
-                                btn_conf.set_label("Connect");
-                                err_conf.set_subtitle(&err);
-                                err_conf.set_visible(true);
-                            }
-                        },
+                        provider,
+                        move |step| show_join_step(&stat_conf, &copy_conf, &code_slot, &timer_slot, step),
                         move |res| {
                             busy_done.set(false);
                             btn_done.set_sensitive(true);
@@ -1124,6 +1130,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                     btn.set_label("Connecting…");
                     ctx_sub.enroll_with_invite(
                         invite,
+                        provider,
                         enrollment_handler(
                             btn,
                             &busy,
@@ -1149,7 +1156,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::Dialog) -> adw::Preference
                     let err_c = err_r.clone();
                     let dlg_res = dlg.clone();
                     let vis_c = apply_vis.clone();
-                    ctx_sub.join_with_recovery(server, key, move |res| {
+                    ctx_sub.join_with_recovery(server, key, provider, move |res| {
                         busy_c.set(false);
                         btn_c.set_sensitive(true);
                         btn_c.set_label("Connect");
