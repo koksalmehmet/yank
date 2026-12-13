@@ -4,6 +4,6 @@ node_modules/
 dist/
 Yank*.txt
 .wrangler/
-wasm_exec.js
-yank.wasm
+worker/wasm_exec.js
+worker/yank.wasm
 .dev.vars*

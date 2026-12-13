@@ -1,31 +1,43 @@
 # Host a personal Yank server on Cloudflare
 
-This experimental target runs the Go sync handlers as WebAssembly on a Worker. One SQLite-backed Durable Object stores the encrypted records, files, device grants and single-use invitations. A public HTTPS endpoint on workers.dev replaces the need for a separate machine, domain or tunnel. Device approval and encryption still apply.
+<p align="center">
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/koksalmehmet/yank/tree/main/server"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" width="260"></a>
+</p>
 
-Use a fresh Cloudflare account or an unused Worker name `yank-sync`. Deploying with this name updates that account's existing Worker if it has one. The configuration uses no paid-only binding. A local build does not establish that your workload fits [Workers Free limits](https://developers.cloudflare.com/workers/platform/limits/) or [Durable Objects Free limits](https://developers.cloudflare.com/durable-objects/platform/pricing/). The free tier can refuse requests after a limit is reached. Use a self-hosted instance for larger libraries.
+Cloudflare builds Yank and creates its storage in your account. You don’t need a separate server, domain or tunnel. This option is experimental and intended for one small personal library.
 
-## Deploy
+## Deploy and connect
 
-Use a current Node.js LTS release, npm, Go 1.27.4 or newer and a Cloudflare account with a workers.dev subdomain. From this directory, install dependencies and sign in to your own account.
+1. Click **Deploy to Cloudflare** and sign in. Connect GitHub or GitLab so Cloudflare can save a copy of the server code.
+2. Choose your Cloudflare account. Keep the Worker name **yank-sync** and select **Deploy**. If you already have a Worker with that name, stop unless you intend to update it.
+3. Open the deployed address, such as `https://yank-sync.example.workers.dev`. This creates a private invitation. The public page never displays it.
+4. Select **Open Workers KV**. In the namespace for **YANK_SETUP**, copy the value of **First device**. Anyone with this link can use it once, so keep it private.
+5. In Yank, open **Devices → Add device**, choose your own server, select **Direct** and paste the link. Direct uses HTTPS. To add more devices, share a pairing link from Yank.
+
+The invitation expires after 24 hours. If you haven’t connected a device yet, reopen the deployed address after expiry to create a new invitation. Reloading the page won’t replace a valid link.
+
+## Limits
+
+The Worker runs the Go sync server as WebAssembly. One SQLite-backed Durable Object stores encrypted records, files, device grants and invitation hashes. Each change is written to SQLite before the server acknowledges it.
+
+A file can be up to 2 MiB and an account up to 8 MiB. Each request is limited to 3 MiB and a page holds up to four records. Push notifications are unavailable. The configuration uses free-tier resources. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/pricing/) still apply. For larger libraries, [use your own server](../README.md).
+
+## Optional command-line deployment
+
+From the directory containing `cloudflare.config.ts` (`server/` in Yank), use a current Node.js LTS release, npm and Go 1.27.4 or newer.
 
 ```sh
 npm ci
 npx cf auth login
+npx cf build && npx cf deploy --prebuilt
 ```
 
-Replace `example` below with your workers.dev subdomain. The invite command writes a private link to a new text file in this directory and passes just its hash into the build. Keep the file private.
+Open the deployed URL and follow steps 4 and 5 above. For local development, use `npx cf dev`. The build compiles WebAssembly automatically. Local state stays in the ignored `.cloudflare` directory.
+
+To keep the initial invitation on your computer instead of in Workers KV, run the following **before** the first build, replacing `example` with your workers.dev subdomain.
 
 ```sh
-cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" .
-GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o yank.wasm .
-export YANK_INVITE_DIGEST="$(node invite.mjs https://yank-sync.example.workers.dev)"
-npx cf build && npx cf deploy
+export YANK_INVITE_DIGEST="$(node worker/invite.mjs https://yank-sync.example.workers.dev)"
 ```
 
-Confirm that the deployed address matches the link. In Yank, open Devices, choose Add device, select your server, then paste the link. Use Cloudflare to verify account ownership when your build includes [Cloudflare sign-in](../networks/README.md). Direct also works over HTTPS. The link is valid for one account and expires 24 hours after the first request starts the server. Add later devices from the first one.
-
-For upgrades use the same Worker and Durable Object class. Omit the invite command and unset `YANK_INVITE_DIGEST` unless you want another account. Redeploying the same digest does not renew the link.
-
-## Limits and local use
-
-The working set is held in memory and written to SQLite in chunks before acknowledging a change. This target limits a file to 2 MiB, an account to 8 MiB, a page to four records and a request to 3 MiB. It has no push relay. Keep to one personal account per deployment. Local development uses `npx cf dev` after building the WebAssembly module. Local state stays in the ignored `.cloudflare` directory.
+The command saves a private link in a new `Yank-*.txt` file. Only its hash goes into the build. Paste the link from that file in step 5. It expires 24 hours after the server starts. Keep the same Worker name and Durable Object class for upgrades. Unset `YANK_INVITE_DIGEST` before rebuilding. Redeploying the same hash does not renew the link.

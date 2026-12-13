@@ -1,5 +1,5 @@
 import { bindings, defineConfig, exports } from "cf/config";
-import * as entrypoint from "./index.js" with { type: "cf-worker" };
+import * as entrypoint from "./worker/index.js" with { type: "cf-worker" };
 
 export default defineConfig({
   worker: {
@@ -8,6 +8,9 @@ export default defineConfig({
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
     exports: { Yank: exports.durableObject({ storage: "sqlite" }) },
-    env: { INVITE_DIGEST: bindings.text(process.env.YANK_INVITE_DIGEST ?? "") },
+    env: {
+      INVITE_DIGEST: bindings.text(process.env.YANK_INVITE_DIGEST ?? ""),
+      YANK_SETUP: bindings.kv(),
+    },
   },
 });

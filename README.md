@@ -19,6 +19,14 @@
 > keyboard and Share extensions ship through the App Store. The launcher and server sync
 > are unreleased. The Windows app is unreleased. See the [Windows build guide](docs/WINDOWS-BUILD.md).
 
+<p align="center"><strong>Host your own Yank sync server</strong></p>
+
+<p align="center">
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/koksalmehmet/yank/tree/main/server"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" width="260"></a>
+</p>
+
+<p align="center">Experimental · For small personal libraries · <a href="server/worker/README.md">Connect your first device</a></p>
+
 ---
 
 ## Why Yank?

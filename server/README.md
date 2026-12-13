@@ -12,6 +12,12 @@ passkeys and `github.com/coreos/go-oidc/v3` for the optional OIDC gate.
 
 ## Choose where to run Yank
 
+<p align="center">
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/koksalmehmet/yank/tree/main/server"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" width="260"></a>
+</p>
+
+For Cloudflare hosting, keep the Worker name `yank-sync`. Open the deployed address for instructions to [connect your first device](worker/README.md).
+
 - [Use your own server with Tailscale, NetBird or Cloudflare Tunnel](networks/README.md). The container handles the network connection.
 - [Run the server in a Cloudflare Worker](worker/README.md). This experimental option is for small personal libraries. It needs no separate host.
 - Use the regular HTTPS service below if you already manage the network yourself.
