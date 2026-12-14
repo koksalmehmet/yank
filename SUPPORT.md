@@ -30,7 +30,12 @@ details, pairing codes, recovery keys, enrolment tokens, or other sensitive data
 - Choose **Settings** from Yank’s menu or reopen Yank from Finder.
 - Press **⌘F** to find a setting. Look in **General** for the Yank key and Mac permissions,
   **History** for capture and retention, and **Commands** for search sources and AI.
-- Open **Devices** to choose a sync route or add a device.
+- To stop saving web addresses and file paths, open **History → Clipboard options** and
+  turn off **Remember where clips come from**. Confirm to remove saved locations from this Mac.
+- When **Ask your history** is on, choose **History → Forget…** to exclude items from
+  answers. Your clips stay in history. Use **Clear history…** to remove clips.
+- Open **Devices → Add device** to choose **iCloud** or **Your Yank server**.
+  Both work with a Mac, iPhone or iPad.
 - With Settings open, use the **Yank** menu for **About Yank** and **Check for Updates…**.
 
 ## iPhone and iPad help

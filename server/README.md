@@ -62,8 +62,7 @@ with the server’s configuration and data directory. Keep the invitation privat
 
 Open **Devices → Add device**.
 
-- On Mac, select the option labelled **Through your Yank server** and click
-  **Continue**, even if the other device is an iPhone or iPad. Paste the invitation.
+- On Mac, choose **Your Yank server**, click **Continue** and paste the invitation.
 - On iPhone or iPad, choose **Paste link** or scan the code from another device.
 - If a client asks for an address and enrolment token, use the values from your deployment.
 

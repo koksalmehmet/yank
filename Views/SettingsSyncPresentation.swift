@@ -11,7 +11,7 @@ extension YankSyncState {
         if let removingDevice { return "Remove \(removingDevice.name)?" }
         if showMakeNewRecoveryKey { return SyncNewRecoveryKeySheet.title }
         if showSeparateRecoveryKey { return SyncSeparateRecoveryKeySheet.title }
-        if showAddDevice { return "What are you adding?" }
+        if showAddDevice { return YankAddDeviceSheet.title }
         if showConnect { return "Connect to your Yank server" }
         if showICloudAdd { return "iPhone, iPad or another Mac" }
         if showTurnOffEmail { return SyncTurnOffEmailSheet.title }
@@ -54,7 +54,8 @@ extension YankSyncSettings {
         } else if state.showAddDevice {
             YankAddDeviceSheet(
                 onCancel: { state.showAddDevice = false },
-                onContinue: { continueAddingDevice($0) }
+                onContinue: { continueAddingDevice($0) },
+                choice: syncRoute == .yourServer ? .server : .icloud
             )
         } else if state.showConnect, let controller = syncController {
             SyncConnectSheet(

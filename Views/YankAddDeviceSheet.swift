@@ -8,31 +8,33 @@ enum YankAddDeviceChoice: CaseIterable {
 
     var title: String {
         switch self {
-        case .icloud: "iPhone, iPad or another Mac"
-        case .server: "Windows, Android, Linux or a browser"
+        case .icloud: "iCloud"
+        case .server: "Your Yank server"
         }
     }
 
     var detail: String {
         switch self {
-        case .icloud: "Through iCloud. Nothing to set up."
-        case .server: "Through your Yank server."
+        case .icloud: "Mac, iPhone and iPad with the same Apple Account."
+        case .server: "Mac, iPhone, iPad, Windows, Android, Linux and the web."
         }
     }
 }
 
 struct YankAddDeviceSheet: View {
+    static let title = "How do you want to sync?"
+
     let onCancel: () -> Void
     let onContinue: (YankAddDeviceChoice) -> Void
 
-    @State private var choice = YankAddDeviceChoice.icloud
+    @State var choice: YankAddDeviceChoice
 
     private static let width: CGFloat = 420
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xl) {
-            Text("What are you adding?")
-                .font(.yankBody(TypeScale.input, weight: .semibold))
+            Text(Self.title)
+                .font(.yankHeading(TypeScale.title))
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: Space.sm) {
                 ForEach(YankAddDeviceChoice.allCases, id: \.self) { option in
@@ -62,9 +64,11 @@ struct YankAddDeviceSheet: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.xxs) {
                     Text(option.title)
+                        .font(.yankBody(TypeScale.body, weight: .bold))
                     Text(option.detail)
                         .font(.yankBody(TypeScale.caption))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.yankTextTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }

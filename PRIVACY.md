@@ -28,8 +28,12 @@ the clip's identifier. Values over 2,048 characters are skipped. Sources are kep
 private file at `~/Library/Application Support/Yank/ClipSources/sources.json` on the
 Mac. On iPhone and iPad, synced sources are stored in the private App Group container.
 Yank asks the system to exclude source files from device backups. Either sync route
-encrypts these locations when syncing the clip. Removing saved locations from this Mac does
-not erase locations already synced to iCloud, your server or another device.
+encrypts these locations when syncing the clip.
+
+To stop saving locations, turn off **Settings → History → Clipboard options → Remember
+where clips come from**. Once you confirm, Yank removes saved locations from this Mac.
+Your clips stay in history. Locations already synced to iCloud, your server or another
+device stay there.
 
 On iPhone and iPad, you choose between automatic foreground capture and explicit-only
 capture. Automatic mode checks the latest eligible clipboard generation (plain text, or an image
