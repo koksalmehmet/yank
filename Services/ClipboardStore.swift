@@ -360,15 +360,17 @@ final class ClipboardStore {
         return clipSources.source(for: id)
     }
 
-    func setRememberClipSources(_ enabled: Bool) {
+    func setRememberClipSources(_ enabled: Bool) throws {
         guard rememberClipSources != enabled else { return }
-        rememberClipSources = enabled
         if !enabled {
+            rememberClipSources = false
             cancelClipSourceLookups()
             clipSources = ClipSourceStore()
-            clipSourceFile.save(clipSources)
         }
-        NotificationCenter.default.post(name: .yankClipSourcesChanged, object: self)
+        defer { NotificationCenter.default.post(name: .yankClipSourcesChanged, object: self) }
+        // Retry any failed removal before allowing old locations to load again.
+        try clipSourceFile.saveDurably(clipSources)
+        rememberClipSources = enabled
     }
 
     func makeClipSourceRequest(pid: pid_t?) -> ClipSourceRequest? {

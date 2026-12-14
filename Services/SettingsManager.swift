@@ -269,7 +269,6 @@ final class SettingsManager {
         cleanPasteMode = .always
         cleanPasteApps = []
         smartPaste = true
-        rememberClipSources = true
         soundEffectsEnabled = false
         hapticFeedbackEnabled = true
         for key in Self.removedSettingKeys { defaults.removeObject(forKey: key) }
@@ -298,6 +297,7 @@ final class SettingsManager {
         defaults.set(hapticFeedbackEnabled, forKey: hapticFeedbackKey)
         defaults.set(soundEffectsEnabled, forKey: soundEffectsKey)
         defaults.set(soundEffectChoice.rawValue, forKey: soundEffectChoiceKey)
+        defaults.set(rememberClipSources, forKey: rememberClipSourcesKey)
         defaults.set(askYourHistory, forKey: askYourHistoryKey)
         defaults.set(rememberWorkedOnText, forKey: rememberWorkedOnTextKey)
         defaults.set(syncRoute.rawValue, forKey: SettingsKeys.syncRoute)
@@ -322,6 +322,11 @@ final class SettingsManager {
         capturePaused = value
         save()
         NotificationCenter.default.post(name: Self.toolDidChange, object: YankTool.ID.clipboard)
+    }
+
+    func setRememberClipSources(_ enabled: Bool) {
+        rememberClipSources = enabled
+        save()
     }
 
     /// One switch: what Yank remembers and what you can ask about it go on and off together.

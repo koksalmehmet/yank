@@ -78,7 +78,7 @@ enum YankSettingsDetail: String, CaseIterable {
         case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiSpeechModel, .aiKey, .aiRemoveKeys,
              .aiServiceKind, .aiAgent, .aiFindAgents, .askHistory: return .intelligence
         case .awakeLidClosed, .awakeTellPhone, .translateTo: return .utilities
-        case .short, .autoClear, .cleanLinks: return .clipboard
+        case .short, .autoClear, .cleanLinks, .rememberClipSources: return .clipboard
         case .mcpAgents: return .agents
         default: return nil
         }

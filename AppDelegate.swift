@@ -106,7 +106,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.prepareYankWindowUpgrade()
             settings.finishUpgradeSetup()
             clipboardStore.captureSettings = settings.captureSettings
-            clipboardStore.setRememberClipSources(settings.rememberClipSources)
             UpdateService.shared.checkIfJustUpdated()
         }
 

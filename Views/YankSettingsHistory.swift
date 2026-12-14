@@ -19,6 +19,8 @@ struct YankSettingsHistory: View {
     @State private var forgetRangeStart = Calendar.current.startOfDay(for: .now)
     @State private var forgetRangeEnd = Date.now
     @State private var editingExcludedApps = false
+    @State private var confirmRemovingSources = false
+    @State private var sourceRemovalFailed = false
     @Environment(\.yankSettingsHighlight) private var highlighted
 
     private var settings: SettingsManager { model.settings }
@@ -61,6 +63,7 @@ struct YankSettingsHistory: View {
             }
             if settings.askYourHistory { forget }
             YankSettingsDisclosure(.clipboard, navigation: model.settingsNavigation) {
+                sourcePreference
                 minimumLength
                 autoClear
                 YankSettingsToggle(.cleanLinks, isOn: Binding(get: { settings.cleanLinks },
@@ -158,9 +161,50 @@ struct YankSettingsHistory: View {
             .joined(separator: ", ")
     }
 
+    @ViewBuilder
+    private var sourcePreference: some View {
+        YankSettingsToggle(.rememberClipSources, isOn: Binding(
+            get: { settings.rememberClipSources },
+            set: { enabled in
+                if enabled {
+                    changeSourcePreference(true)
+                } else {
+                    confirmRemovingSources = true
+                }
+            }
+        ))
+        .alert("Stop remembering clip sources?", isPresented: $confirmRemovingSources) {
+            Button("Cancel", role: .cancel) {}
+            Button("Turn Off", role: .destructive) { changeSourcePreference(false) }
+        } message: {
+            Text("Yank will remove saved web addresses and file paths from this Mac. Your clips stay in history. Synced copies stay on your other devices and services.")
+        }
+        .alert("Some saved locations may remain on disk", isPresented: $sourceRemovalFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Recording stays off until Yank can remove the saved locations. Yank will retry when you open it or turn recording back on.")
+        }
+        Text("Save web addresses and file paths so you can reopen the original.")
+            .font(.yankBody(TypeScale.control))
+            .foregroundStyle(Color.yankTextTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, Space.md)
+    }
+
+    private func changeSourcePreference(_ enabled: Bool) {
+        if !enabled { settings.setRememberClipSources(false) }
+        do {
+            try store.setRememberClipSources(enabled)
+            if enabled { settings.setRememberClipSources(true) }
+        } catch {
+            sourceRemovalFailed = true
+        }
+    }
+
+    @ViewBuilder
     private var forget: some View {
         let apps = memory.rememberedApps(in: store)
-        return YankSettingsRow(.forgetApp, title: "Forget memory") {
+        YankSettingsRow(.forgetApp, title: "Ask your history") {
             Menu("Forget…") {
                 if !apps.isEmpty {
                     Menu("An app") {
@@ -174,8 +218,13 @@ struct YankSettingsHistory: View {
                 Button("Choose range…") { openForgetRangeSheet() }
             }
             .fixedSize()
-            .help("Clips stay in clipboard history.")
+            .accessibilityHint("Forgotten items stay in clipboard history.")
         }
+        Text("Forget items used to answer questions. Clips stay in clipboard history.")
+            .font(.yankBody(TypeScale.control))
+            .foregroundStyle(Color.yankTextTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, Space.md)
     }
 
     private var excludedAppsSheet: some View {

@@ -6,7 +6,7 @@ import AppKit
 enum LauncherSetting: String, CaseIterable {
     case login, icon, launcher, caret, appLock, appLockTimeout
     case expire, apps, capture, forgetPrivateClips, privateClipLifetime, clearHistory, forgetApp, forgetTimeRange
-    case short, autoClear, cleanLinks, awakeLidClosed, awakeTellPhone
+    case short, autoClear, cleanLinks, rememberClipSources, awakeLidClosed, awakeTellPhone
     case ai, aiHideSecrets, aiAddress, aiModel, aiSpeechModel, aiKey, aiRemoveKeys, translateTo, askHistory, mcpAgents
     case openFolder, integrations
     case aiServiceKind, aiAgent, aiFindAgents
@@ -18,7 +18,7 @@ enum LauncherSetting: String, CaseIterable {
     private static let shown: Set<LauncherSetting> = [
         .login, .icon, .launcher, .appLock, .appLockTimeout, .privateClipLifetime,
         .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange,
-        .short, .autoClear, .cleanLinks, .awakeLidClosed, .awakeTellPhone,
+        .short, .autoClear, .cleanLinks, .rememberClipSources, .awakeLidClosed, .awakeTellPhone,
         .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiSpeechModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
         .aiServiceKind, .aiAgent, .aiFindAgents,
         .dictateOnHold, .speechProvider, .speechModel, .speechLanguage, .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles,
@@ -48,6 +48,7 @@ enum LauncherSetting: String, CaseIterable {
         case .short: "Minimum text length"
         case .autoClear: "Clear the Mac clipboard after"
         case .cleanLinks: "Clean links when copied"
+        case .rememberClipSources: "Remember where clips come from"
         case .awakeLidClosed: "Keep working with the lid closed, on power"
         case .awakeTellPhone: "Tell my iPhone when it ends or stalls"
         case .apps: "Excluded apps"
@@ -104,6 +105,7 @@ enum LauncherSetting: String, CaseIterable {
         case .expire: ["retention", "history limit", "delete old copies"]
         case .short: ["minimum length", "ignore short copies", "characters", "clipboard"]
         case .autoClear: ["clear clipboard", "auto clear", "erase clipboard", "passwords", "timer", "wipe"]
+        case .rememberClipSources: ["clip sources", "links", "URLs", "file paths", "locations", "privacy"]
         case .cleanLinks: ["tracking", "utm", "fbclid", "strip", "parameters", "privacy", "link"]
         case .awakeLidClosed: ["keep awake", "clamshell", "sleep", "agent", "lid"]
         case .awakeTellPhone: ["keep awake", "notify", "alert", "agent", "phone", "finished", "stalled"]
@@ -158,7 +160,7 @@ enum LauncherSetting: String, CaseIterable {
              .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles, .phonesType:
             .general
         case .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange, .paste,
-             .caret, .privateClipLifetime, .short, .autoClear, .cleanLinks:
+             .caret, .privateClipLifetime, .short, .autoClear, .cleanLinks, .rememberClipSources:
             .history
         case .recoveryKey, .syncStatus, .waitingClips, .addDevice, .removeDevice, .openWeb:
             .devices
